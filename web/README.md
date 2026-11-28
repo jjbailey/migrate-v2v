@@ -14,7 +14,7 @@ environments in those vaults.
 
 Migrate and launch both begin with a vault project selector. Migration then
 asks for the source vCenter and VM. Launch loads the selected project's
-available subnets, security groups, key pairs, flavors, zones, machine
+available subnets, security groups, key pairs, VM sizes, flavors, zones, machine
 types, and networks using the same `bin/*-project-facts.py` tools as the
 dialogs. Suggestions can be typed over when a known value is absent. AWS
 security groups depend on the selected subnet; GCP machine types and

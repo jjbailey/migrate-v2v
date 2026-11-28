@@ -50,6 +50,21 @@ if cur and not any(row.split("\t")[0] == cur for row in out):
 print("\n".join(out))' "$facts" "$current" 2> /dev/null
 }
 
+load_azure_vm_size_choices()
+{
+    local project=$1 flag=$2 current=$4 facts
+    facts=$(project_facts_json azure-project-facts.py "$project" "$flag") || return 1
+    python3 -c '
+import json, sys
+current = sys.argv[1]
+for size in json.load(sys.stdin).get("vm_sizes", []):
+    name = size["name"]
+    label = ", ".join(f"{size[key]} {unit}" for key, unit in
+                      (("vcpus", "vCPU"), ("memory_gib", "GiB")) if size.get(key))
+    print(name, label or "VM size", "ON" if name == current else "OFF", sep="\t")
+' "$current" <<< "$facts" 2> /dev/null
+}
+
 AZURE_TARGET_PROJECT=$(choose_target "Which Azure subscription should this VM launch into?" "$MIGRATE_V2V_VAULT_DIR/azure.yml" azure_projects "${AZURE_TARGET_PROJECT:-}") || abort
 choose_vm_required azure Azure "$AZURE_TARGET_PROJECT" || abort
 GUEST_PROBE=${GUEST_PROBE:-false}
@@ -58,7 +73,11 @@ if yesno "Wait for SSH TCP port 22 after launch?\n\nThis checks network reachabi
 fi
 
 INSTANCE_NAME=$(input "Azure VM name (blank to derive it from $VM_NAME):" "${INSTANCE_NAME:-}") || abort
-AZURE_VM_SIZE=$(input_required "VM size:" "${AZURE_VM_SIZE:-Standard_B2s_v2}" "The VM size cannot be empty.") || abort
+AZURE_VM_SIZE=$(pick_from_facts load_azure_vm_size_choices "Which VM size should the instance use?" \
+    "$AZURE_TARGET_PROJECT" "--vm-sizes" "VM sizes" "${AZURE_VM_SIZE:-}" "Standard_B2s_v2" "VM size:") || abort
+if [ -z "${AZURE_VM_SIZE//[[:space:]]/}" ] ; then
+    AZURE_VM_SIZE=$(input_required "VM size:" "" "The VM size cannot be empty.") || abort
+fi
 
 # The playbook creates these in the vault's resource group only when missing,
 # so the defaults give every launch one shared network.

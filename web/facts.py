@@ -70,7 +70,8 @@ def query(cloud, project, *flags):
         _cache_store(key, data, now)
     return data
 
-def _rows(data, section, value="name", detail=()):
+def _rows(data, section, value="name", detail=(), units=None):
+    units = units or {}
     rows = []
     for item in (data or {}).get(section) or []:
         if not isinstance(item, dict):
@@ -78,7 +79,7 @@ def _rows(data, section, value="name", detail=()):
         name = str(item.get(value) or "").strip()
         if not name:
             continue
-        extra = ", ".join(str(item.get(field)) for field in detail if item.get(field))
+        extra = ", ".join(f"{item[field]}{units.get(field, '')}" for field in detail if item.get(field))
         rows.append((name, f"{name} · {extra}" if extra else name))
     return rows
 
@@ -113,8 +114,18 @@ def choices(cloud, project, current):
         if keys is None:
             unavailable.append("key pairs")
     elif cloud == "azure":
-        keys = query(cloud, project, "--keypairs")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            keys_future = pool.submit(query, cloud, project, "--keypairs")
+            sizes_future = pool.submit(query, cloud, project, "--vm-sizes")
+            keys = keys_future.result()
+            sizes = sizes_future.result()
         options["AZURE_SSH_KEY_NAME"] = _rows(keys, "keypairs", detail=("type", "fingerprint"))
+        options["AZURE_VM_SIZE"] = _rows(sizes, "vm_sizes", detail=("vcpus", "memory_gib"),
+                                        units={"vcpus": " vCPU", "memory_gib": " GiB"})
+        if options["AZURE_VM_SIZE"]:
+            defaults["AZURE_VM_SIZE"] = ""
+        else:
+            unavailable.append("VM sizes")
         if keys is None:
             unavailable.append("SSH keys")
     elif cloud == "gcp":

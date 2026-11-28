@@ -20,3 +20,4 @@
       method: "{{ 'vddk' if export_format == 'datastore' else 'standard' }}"
       destination: "{{ migration_destination_scope }}"
   register: migration_run_guard
+

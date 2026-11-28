@@ -414,6 +414,9 @@ the AWS bootstrap is a one-time administrative step.
   security groups, public IPs, NICs, managed disks, and VMs. Contributor
   on the resource group covers all of it. The resource group must already
   exist, and an existing storage account is used exactly as it is configured.
+  Listing VM sizes in the launch forms also uses subscription-level
+  `Microsoft.Compute/skus/read`. Without it, the forms accept a size manually.
+  [Azure Compute permissions](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/compute#microsoftcompute)
 
 - **GCP** (`service_account_key`): in the project selected by `gcp_project`,
   list, upload, and delete objects in `gcs_bucket`; create, read, and delete
@@ -875,7 +878,11 @@ VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub ./bin/launch-azure-instance.sh
   create the NSG. Each VM gets its
   own NIC and, unless `AZURE_NO_PUBLIC_IP=true`, a static Standard public IP.
 
-- `AZURE_VM_SIZE` defaults to `Standard_B2s_v2`. The VM name follows
+- The launch dialog and web form suggest VM sizes for the chosen subscription
+  and its configured region, with vCPU and memory details. You can also enter
+  a size manually. Run `./bin/azure-project-facts.py <subscription> --vm-sizes`
+  to see the list. The wrapper defaults `AZURE_VM_SIZE` to `Standard_B2s_v2`.
+  The VM name follows
   `INSTANCE_NAME` or `VM_NAME`, lowercased to letters, digits, and hyphens.
   An existing VM of that name is reused only when its tags mark it as a
   launch of the same migration. When there is no such VM but its
@@ -1965,7 +1972,7 @@ migrate-v2v/
 │   ├── ansible-run.sh           # ansible-playbook wrapper that supplies the vault password
 │   ├── append-*-catalog.py      # Migration and deployment catalog appenders
 │   ├── aws-project-facts.py     # Subnets, security groups, keypairs for one AWS account/region
-│   ├── azure-project-facts.py   # SSH public key resources for one Azure subscription
+│   ├── azure-project-facts.py   # SSH public keys and regional VM sizes for Azure
 │   ├── check-artifact-space.py  # Estimates local artifact space from a source VM (preflight check)
 │   ├── enable-cbt.py            # Enables Changed Block Tracking without a power cycle
 │   ├── gcp-project-facts.py     # Zones, machine types, networks, subnetworks for one GCP project
