@@ -94,14 +94,17 @@ offer arbitrary shell arguments or a terminal.
 The **Maintenance** page shows concise migration and launch catalog entries
 grouped by cloud provider in a print-friendly view, with a separate option
 to inspect both catalog files as raw JSON. It can also clear finished job
-records and their output logs; queued, running, and failed or interrupted
-migration jobs with pending recovery actions are retained. **Manage failed jobs**
-reads retained run IDs from job output and queues resume actions for Azure, GCP,
-and OpenStack migrations, or discard actions for Azure and OpenStack
-datastore-direct runs.
-The action is created as a new queued job, preserving the original job and its
-log. Runs without an explicit resume or discard hint in the saved output are
-shown without an action.
+records and their output logs. Jobs awaiting recovery or interruption review
+are retained. **Manage failed jobs** uses the saved run ID and local
+checkpoint to offer resume for Azure, GCP, and OpenStack and discard for
+datastore-direct Azure and OpenStack. Older jobs may identify the run in
+their output. For those runs, verify the original source and destination before
+confirming recovery. To recover an older run by entering its ID manually,
+use the CLI with `-e allow_legacy_run_scope=true`.
+
+Recovery creates a new queued job and preserves the original record and log.
+If an interrupted job has no recovery action, check its vCenter and cloud
+artifacts, then use **Mark reviewed** to allow its history to be cleared.
 
 ## Files selected in the forms
 

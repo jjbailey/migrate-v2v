@@ -64,6 +64,13 @@
     - name: Initialize the Azure migration
       ansible.builtin.import_tasks: tasks/migration/azure/initialize.yml
 
+    - name: Allocate this attempt's conversion workspace
+      ansible.builtin.import_tasks: tasks/migration/common/prepare-conversion.yml
+
+    - name: Use this attempt's conversion workspace
+      ansible.builtin.set_fact:
+        azure_staging_dir: "{{ migration_conversion_workspace.path }}"
+
     - name: Execute the Azure migration
       block:
         - name: Validate requested resume artifacts

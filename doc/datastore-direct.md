@@ -247,6 +247,12 @@ mistyped `DISCARD_RUN_ID` or `VM_NAME`, or a run already discarded.
 (Passing `-e discard_failed_artifacts=true` to a new run does not touch an
 earlier one.)
 
+Resume and discard verify the original source, method, artifact directory, and
+cloud destination before touching retained resources. Completed runs are
+protected from discard. For an older run with no recorded scope, verify its
+original settings and add `-e allow_legacy_run_scope=true` to the CLI recovery
+command. This records the scope for future recovery attempts.
+
 A resume reads the disks the way the failed run did, using the
 `transfer_backend` its manifest records; `auto` follows the recorded value
 rather than choosing again. Asking for the other backend explicitly fails, as

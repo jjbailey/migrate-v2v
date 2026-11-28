@@ -1466,6 +1466,18 @@ playbook prints the run ID; resume it later with:
   -e gcp_target_project=my-project -e 'resume_run_id=<run-id>'
 ```
 
+Resume uses the original source, migration method, artifact path, and resolved
+cloud destination. Azure, GCP, and OpenStack store that scope and the run's
+completion status under `ARTIFACT_ROOT/.migration-runs`. Keep that directory
+with the artifact tree. For a retained run created before this state was
+recorded, verify the original settings and add `-e allow_legacy_run_scope=true`
+to the CLI recovery command. This records the verified settings for subsequent
+attempts.
+
+If an Azure or OpenStack standard migration was interrupted during a disk
+conversion, wait for the previous conversion to exit before resuming. Each
+attempt uses its own conversion staging directory.
+
 AWS does not resume with `resume_run_id`; a failed import is canceled while
 its staged OVA remains in S3 for a follow-up import. Set
 `discard_failed_artifacts=true` to delete the S3 object on failure.

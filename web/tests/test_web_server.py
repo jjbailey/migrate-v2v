@@ -12,6 +12,7 @@ Handler.do_GET/do_POST directly, with the socket replaced by buffers.
 
 import hashlib
 import io
+import json
 import os
 import subprocess
 import tempfile
@@ -274,7 +275,7 @@ class JobPageTests(IsolatedState):
         self.assertNotIn('id="aws"', body)
         self.assertEqual(body.count("<svg"), 8)
 
-    def test_clear_finished_jobs_keeps_queued_and_running(self):
+    def test_clear_finished_jobs_keeps_active_and_unreviewed_migrations(self):
         ids = {status: app.enqueue("operator", "migrate", "aws", "standard",
                                    {"VM_NAME": f"vm-{status}", "AWS_TARGET_PROJECT": "site"})
                for status in ("queued", "running", "completed", "failed", "interrupted")}
@@ -290,12 +291,59 @@ class JobPageTests(IsolatedState):
         response = self.request("POST", "/maintenance/jobs/clear",
                                 {"_csrf": "test-csrf", "confirm": "yes"}, cookie=cookie)
         self.assertEqual(response.status, 303)
-        self.assertEqual(response.header("Location"), "/maintenance/jobs?cleared=3&log_errors=0")
+        self.assertEqual(response.header("Location"), "/maintenance/jobs?cleared=2&log_errors=0")
         with app.db() as conn:
             left = {row["status"] for row in conn.execute("SELECT status FROM jobs")}
-        self.assertEqual(left, {"queued", "running"})
+        self.assertEqual(left, {"queued", "running", "interrupted"})
         self.assertTrue((self.state / f"job-{ids['running']}.log").exists())
+        interrupted_log = self.state / f"job-{ids['interrupted']}.log"
+        self.assertTrue(interrupted_log.exists())
         self.assertFalse((self.state / f"job-{ids['failed']}.log").exists())
+        review = self.request("POST", f"/maintenance/failed/{ids['interrupted']}/review",
+                              {"_csrf": "test-csrf", "confirm_review": "yes"}, cookie=cookie)
+        self.assertEqual(review.status, 303)
+        self.assertEqual(app.clear_finished_jobs(), (1, 0))
+        self.assertFalse(interrupted_log.exists())
+
+    def test_interrupted_datastore_run_recovers_without_log_hints(self):
+        job_id = app.enqueue("operator", "migrate", "openstack", "vddk",
+                             {"VM_NAME": "vm", "OS_PROJECT_NAME": "site"})
+        with app.db() as conn:
+            conn.execute("UPDATE jobs SET status='interrupted' WHERE id=?", (job_id,))
+            row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        run_id = json.loads(row["values_json"])["_migration_run_id"]
+        run_dir = self.root / "retained"
+        run_dir.mkdir()
+        checkpoint = app.run_state_path(self.root, "openstack", run_id)
+        checkpoint.parent.mkdir()
+        state = {"identity": {"run_dir": "retained"}, "status": "started"}
+        checkpoint.write_text(json.dumps(state))
+        self.assertEqual(app.recovery_actions(row),
+                         {"resume_run_id": "", "discard_run_id": run_id})
+        (run_dir / "artifact-manifest.json").write_text("{}")
+        self.assertEqual(app.recovery_actions(row),
+                         {"resume_run_id": run_id, "discard_run_id": run_id})
+        self.assertEqual(app.clear_finished_jobs(), (0, 0))
+        checkpoint.write_text(json.dumps({**state, "status": "discarded"}))
+        self.assertEqual(app.clear_finished_jobs(), (1, 0))
+
+    def test_legacy_recovery_requires_confirmation(self):
+        job_id = app.enqueue("operator", "migrate", "openstack", "vddk",
+                             {"VM_NAME": "vm", "OS_PROJECT_NAME": "site"})
+        with app.db() as conn:
+            conn.execute("UPDATE jobs SET status='failed', values_json=? WHERE id=?",
+                         (json.dumps({"VM_NAME": "vm", "OS_PROJECT_NAME": "site"}), job_id))
+        (self.state / f"job-{job_id}.log").write_text("Resume with -e resume_run_id=123")
+        cookie = self.session()
+        route = f"/maintenance/failed/{job_id}/resume"
+        unconfirmed = self.request("POST", route, {"_csrf": "test-csrf"}, cookie=cookie)
+        self.assertEqual(unconfirmed.status, 400)
+        confirmed = self.request("POST", route,
+                                 {"_csrf": "test-csrf", "confirm_legacy": "yes"}, cookie=cookie)
+        self.assertEqual(confirmed.status, 303)
+        with app.db() as conn:
+            values, = conn.execute("SELECT values_json FROM jobs WHERE status='queued'").fetchone()
+        self.assertTrue(json.loads(values)["_recovery_adopt_legacy"])
 
 class InputPathTests(IsolatedState):
 
@@ -504,6 +552,17 @@ class WorkerTests(IsolatedState):
             self.start_worker()
             self.wait_for(job_id, app.TERMINAL_JOB_STATUSES)
         self.assertIn(f"secret=unset vault={self.vaults}", self.log(job_id))
+
+    def test_worker_assigns_and_passes_run_id_for_older_queued_jobs(self):
+        self.wrapper('printf "%s\n" "$2"')
+        values = {"VM_NAME": "vm", "AZURE_TARGET_PROJECT": "site"}
+        job_id = app.enqueue("operator", "migrate", "azure", "standard", values)
+        with app.db() as conn:
+            conn.execute("UPDATE jobs SET values_json=? WHERE id=?", (json.dumps(values), job_id))
+        self.start_worker()
+        row = self.wait_for(job_id, ("completed",))
+        run_id = json.loads(row["values_json"])["_migration_run_id"]
+        self.assertIn(json.dumps({"migration_new_run_id": run_id}), self.log(job_id))
 
     def test_a_job_that_cannot_start_fails_and_the_queue_moves_on(self):
         with patch.object(app, "wrapper_path", return_value=self.root / "missing-wrapper"):
