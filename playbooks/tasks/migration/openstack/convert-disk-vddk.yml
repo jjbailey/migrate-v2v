@@ -2,148 +2,33 @@
 # playbooks/tasks/migration/openstack/convert-disk-vddk.yml
 # vim: set tabstop=2 shiftwidth=2 expandtab:
 
-# Start one disk's stream-and-convert in the background and remember its job
-# ID. The datastore-direct counterpart of convert-disk.yml: instead of reading
-# an exported VMDK, nbdkit serves the source VM's frozen disk over a Unix socket
-# and qemu-img converts that raw stream to QCOW2. The caller decides when to
-# collect the job, which is what lets a conversion overlap the previous disk's
-# upload.
+# Start one disk's stream-and-convert to QCOW2 in the background and remember
+# its job ID. The nbdkit/qemu-img work and the backends are in
+# common/convert-disk-vddk.yml.
 #
-# Backends (vddk_backend_effective, chosen in preflight):
-#   vddk  nbdkit's vddk plugin and VixDiskLib open the disk as the migration
-#         snapshot froze it (vCenter login, ticket, NFC to the ESXi host).
-#   curl  nbdkit's curl plugin reads the -flat.vmdk from vCenter's /folder
-#         endpoint with Range requests. A snapshot leaves the base file
-#         untouched, so this too is a point-in-time image.
-#
-# Expects: openstack_convert_disk (a manifest disk entry), the vCenter facts and
-# datacenter (plus source_vm_moref and source_snapshot_moref for vddk), or
-# vddk_local=true (a local file, for tests).
+# Expects: openstack_convert_disk (a manifest disk entry) and what the common
+# file lists.
 
-- name: Write the vCenter password where nbdkit can read it without argv
-  # Per disk, and removed by that disk's own conversion shell when it ends: a
-  # shared file could be deleted by the previous disk's shell while the next
-  # disk's nbdkit still had to read it, and a single file would outlive every
-  # conversion in the run.
-  ansible.builtin.copy:
-    content: "{{ vcenter_password }}"
-    dest: "{{ vddk_socket_dir }}/password-{{ openstack_convert_disk.index }}"
-    mode: "0600"
-  when: not (vddk_local | bool)
-  no_log: true
-
-- name: Configure two NFC sessions per disk for OpenVDDK
-  # nbdkit passes this file to VixDiskLib_InitEx. The new OpenVDDK build
-  # reads each NBD/NBDSSL disk over two sessions; VMware's library does not
-  # implement this OpenVDDK-specific key. Keep it out of the curl/file paths.
-  ansible.builtin.copy:
-    content: |
-      OpenVDDK.nbd.sessions = "2"
-    dest: "{{ vddk_socket_dir }}/config-{{ openstack_convert_disk.index }}"
-    mode: "0600"
-  when:
-    - not (vddk_local | bool)
-    - vddk_backend_effective == 'vddk'
-
-- name: Assemble the nbdkit plugin and arguments for this disk
+- name: Stream and convert this disk to QCOW2
+  ansible.builtin.include_tasks: ../common/convert-disk-vddk.yml
   vars:
-    # "[datastore] dir/disk.vmdk" is served as dir/disk-flat.vmdk.
-    vddk_datastore: "{{ openstack_convert_disk.path | regex_replace('^\\[([^\\]]+)\\].*$', '\\1') }}"
-    vddk_relative: "{{ openstack_convert_disk.path | regex_replace('^\\[[^\\]]+\\]\\s*(.*)\\.vmdk$', '\\1') }}-flat.vmdk"
-    vddk_password_arg: "password=+{{ vddk_socket_dir }}/password-{{ openstack_convert_disk.index }}"
-    vddk_args_vddk: >-
-      {{ (['libdir=' ~ (vddk_libdir_effective | default(vddk_libdir))]
-          if ((vddk_libdir_effective | default(vddk_libdir)) | length > 0) else [])
-         + ['config=' ~ vddk_socket_dir ~ '/config-' ~ openstack_convert_disk.index,
-            'server=' ~ vcenter_hostname,
-            'user=' ~ vcenter_username,
-            vddk_password_arg,
-            'thumbprint=' ~ vddk_thumbprint,
-            'vm=moref=' ~ (source_vm_moref | default('')),
-            'snapshot=' ~ (source_snapshot_moref | default('')),
-            'transports=' ~ vddk_transports,
-            'file=' ~ openstack_convert_disk.path] }}
-    vddk_args_curl: >-
-      {{ ['url=https://' ~ vcenter_hostname ~ '/folder/' ~ (vddk_relative | urlencode)
-            ~ '?dcPath=' ~ (datacenter | urlencode) ~ '&dsName=' ~ (vddk_datastore | urlencode),
-          'user=' ~ vcenter_username,
-          vddk_password_arg,
-          'sslverify=' ~ ('true' if (validate_certs | bool) else 'false')]
-         + (['cainfo=' ~ vddk_ca_bundle] if (vddk_ca_bundle | length > 0) else []) }}
-  ansible.builtin.set_fact:
-    vddk_plugin: >-
-      {{ 'file' if (vddk_local | bool) else vddk_backend_effective }}
-    vddk_plugin_args: >-
-      {{ ['file=' ~ openstack_convert_disk.path] if (vddk_local | bool)
-         else (vddk_args_vddk if vddk_backend_effective == 'vddk'
-               else vddk_args_curl) }}
-  no_log: true
-
-- name: Start this disk's stream and QCOW2 conversion atomically
-  # nbdkit -r keeps the export read-only. -f keeps it in the foreground,
-  # backgrounded by this shell: a forked nbdkit drops its stderr and logs to
-  # syslog, so why a read failed (certificate, URL, login) would never reach
-  # the conversion's failure message. Its log is kept in the run directory,
-  # and it writes the pidfile once the socket is listening. The EXIT trap
-  # stops it. The temporary name plus the final mv means an interrupted run
-  # never leaves a short qcow2 that looks complete; -m/-W let qemu-img keep
-  # several coroutines in flight, as in convert-disk.yml; -c
-  # (openstack_convert_compress) compresses clusters in the same single pass.
-  # A compressed conversion reads the source one cluster at a time, and each
-  # read becomes a /folder request with about half a second of vCenter
-  # overhead, so with the default 64 KiB clusters it crawled at ~1.3 MiB/s;
-  # 2 MiB clusters measured ~26 MiB/s against ~32 MiB/s uncompressed.
-  vars:
-    # A list; a string from a bare -e key=value is read as a YAML list when it
-    # looks like one, else split on whitespace.
-    openstack_convert_argv: >-
-      {{ openstack_convert_args if (openstack_convert_args is not string)
-         else ((openstack_convert_args | from_yaml) if (openstack_convert_args | trim).startswith('[')
-               else openstack_convert_args.split()) }}
-  # Every value is shell-quoted: run directories and disk paths come from
-  # operator settings and can hold spaces.
-  ansible.builtin.shell: |
-    set -eu
-    socket={{ (vddk_socket_dir ~ '/disk-' ~ openstack_convert_disk.index ~ '.sock') | quote }}
-    pidfile={{ (vddk_socket_dir ~ '/disk-' ~ openstack_convert_disk.index ~ '.pid') | quote }}
-    password={{ (vddk_socket_dir ~ '/password-' ~ openstack_convert_disk.index) | quote }}
-    log={{ (migration_run_dir ~ '/nbdkit-disk-' ~ openstack_convert_disk.index ~ '.log') | quote }}
-    temporary={{ (openstack_staging_dir ~ '/disk-' ~ openstack_convert_disk.index ~ '.qcow2.tmp') | quote }}
-    rm -f "$socket" "$pidfile" "$temporary"
-    {{ vddk_nbdkit_bin | quote }} -f -r -U "$socket" --pidfile "$pidfile" \
-      {{ vddk_plugin | quote }} {{ vddk_plugin_args | map('quote') | join(' ') }} \
-      2> "$log" &
-    nbdkit_pid=$!
-    trap 'kill "$nbdkit_pid" 2> /dev/null || true; rm -f "$password" || true' EXIT
-    waited=0
-    until [ -s "$pidfile" ] ; do
-      if ! kill -0 "$nbdkit_pid" 2> /dev/null ; then
-        echo "nbdkit exited before serving $socket: $(cat "$log")" >&2
-        exit 1
-      fi
-      if [ "$waited" -ge 600 ] ; then
-        echo "nbdkit did not serve $socket within 60s: $(cat "$log")" >&2
-        exit 1
-      fi
-      sleep 0.1
-      waited=$((waited + 1))
-    done
-    if ! {{ qemu_img_bin | quote }} convert {{ openstack_convert_argv | map('string') | map('quote') | join(' ') }} \
-      {{ '-c -o cluster_size=2M' if (openstack_convert_compress | bool) else '' }} \
-      -f raw -O qcow2 "nbd+unix:///?socket=$socket" "$temporary" ; then
-      echo "nbdkit log ($log): $(cat "$log")" >&2
-      exit 1
-    fi
-    mv -f "$temporary" {{ (openstack_staging_dir ~ '/disk-' ~ openstack_convert_disk.index ~ '.qcow2') | quote }}
-  async: "{{ openstack_convert_async_timeout | int }}"
-  poll: 0
-  register: openstack_convert_started
-  changed_when: true
-  no_log: true
+    vddk_convert_disk: "{{ openstack_convert_disk }}"
+    vddk_convert_dest: "{{ openstack_staging_dir }}/disk-{{ openstack_convert_disk.index }}.qcow2"
+    # -c (openstack_convert_compress) compresses clusters in the same single
+    # pass. A compressed conversion reads the source one cluster at a time,
+    # and each read becomes a /folder request with about half a second of
+    # vCenter overhead, so with the default 64 KiB clusters it crawled at
+    # ~1.3 MiB/s; 2 MiB clusters measured ~26 MiB/s against ~32 MiB/s
+    # uncompressed. -m/-W in openstack_convert_args let qemu-img keep several
+    # coroutines in flight, as in convert-disk.yml.
+    vddk_convert_output: >-
+      -O qcow2{{ ' -c -o cluster_size=2M' if (openstack_convert_compress | bool) else '' }}
+    vddk_convert_args: "{{ openstack_convert_args }}"
+    vddk_convert_async_timeout: "{{ openstack_convert_async_timeout }}"
 
 - name: Remember this disk's conversion job
   ansible.builtin.set_fact:
     openstack_convert_jobs: >-
       {{ openstack_convert_jobs
-         | combine({openstack_convert_disk.index | string: openstack_convert_started.ansible_job_id}) }}
+         | combine({openstack_convert_disk.index | string: vddk_convert_started.ansible_job_id}) }}
 

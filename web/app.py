@@ -36,14 +36,16 @@ except ImportError:  # direct python3 web/app.py invocation
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
-from catalog_common import read_snapshot, timestamp_sort_key
-from vault_common import ansible_vault_bin  # noqa: E402
+from catalog_common import (DEFAULT_ARTIFACT_ROOT, PROJECT_FIELDS, REGION_FIELD,  # noqa: E402
+                            default_catalog_path, read_snapshot, timestamp_sort_key)
+from vault_common import ansible_vault_bin, default_vault_path  # noqa: E402
 
-ARTIFACT_ROOT = Path(os.environ.get("ARTIFACT_ROOT", "/work/migrate-v2v"))
+# Same resolution as the bin/ scripts: an empty variable counts as unset.
+ARTIFACT_ROOT = Path(os.environ.get("ARTIFACT_ROOT") or DEFAULT_ARTIFACT_ROOT).expanduser()
 STATE = Path(os.environ.get("WEB_STATE_DIR", str(ARTIFACT_ROOT / "web-state")))
 INPUT_DIR = Path(os.environ.get("WEB_INPUT_DIR", str(ARTIFACT_ROOT / "web-inputs")))
-VAULT_DIR = Path(os.environ.get("MIGRATE_V2V_VAULT_DIR", str(ARTIFACT_ROOT / "vaults")))
-CATALOG_DIR = Path(os.environ.get("MIGRATE_V2V_CATALOG_DIR", str(ARTIFACT_ROOT / "catalogs")))
+VAULT_DIR = default_vault_path("")
+CATALOG_DIR = default_catalog_path("")
 PASSFILE = Path(os.environ.get("VAULT_PASSWORD_FILE", "/run/secrets/migrate-v2v-vault-password"))
 USERS = STATE / "users.json"
 KEY = STATE / "session.key"
@@ -264,12 +266,7 @@ def catalog_migrations(cloud, project=None):
         entries = read_snapshot(CATALOG_DIR / "migration-catalog.json", "migrations").get("migrations", [])
     except (OSError, ValueError):
         return []
-    project_fields = {
-        "aws": ("aws_project", "aws_account_id"),
-        "azure": ("azure_subscription_id",),
-        "gcp": ("gcp_project",),
-        "openstack": ("openstack_project", "openstack_project_id"),
-    }.get(cloud, ())
+    project_fields = PROJECT_FIELDS.get(cloud, ())
     selected = []
     project_selected = []
     for entry in entries:
@@ -304,15 +301,9 @@ def launch_nic_macs(cloud, project, migration_id):
     return []
 
 def catalog_migration_label(cloud, entry):
-    project_fields = {
-        "aws": ("aws_project", "aws_account_id"),
-        "azure": ("azure_subscription_id",),
-        "gcp": ("gcp_project",),
-        "openstack": ("openstack_project", "openstack_project_id"),
-    }.get(cloud, ())
+    project_fields = PROJECT_FIELDS.get(cloud, ())
     project = next((str(entry.get(field)) for field in project_fields if entry.get(field)), "project unknown")
-    region_field = {"aws": "aws_region", "azure": "azure_location",
-                    "gcp": "gcp_import_location", "openstack": "openstack_region"}.get(cloud)
+    region_field = REGION_FIELD.get(cloud)
     region = str(entry.get(region_field) or "region unknown")
     source = str(entry.get("source_vcenter_key") or "source vCenter unknown")
     date = str(entry.get("migrated_at") or "undated")[:10]
@@ -1436,21 +1427,11 @@ def catalog_field(fields, label, value):
 
 def migration_summary_fields(entry):
     cloud = str(entry.get("target_platform") or "").lower()
-    project_keys = {
-        "aws": ("aws_project", "aws_account_id"),
-        "azure": ("azure_subscription_id",),
-        "gcp": ("gcp_project",),
-        "openstack": ("openstack_project", "openstack_project_id"),
-    }.get(cloud, ())
+    project_keys = PROJECT_FIELDS.get(cloud, ())
     project_values = list(dict.fromkeys(
         str(entry[key]) for key in project_keys if entry.get(key)))
     project = ", ".join(project_values)
-    region = {
-        "aws": entry.get("aws_region"),
-        "azure": entry.get("azure_location"),
-        "gcp": entry.get("gcp_import_location"),
-        "openstack": entry.get("openstack_region"),
-    }.get(cloud)
+    region = entry.get(REGION_FIELD[cloud]) if cloud in REGION_FIELD else None
     fields = []
     for label, value in (
         ("Status", entry.get("status")),

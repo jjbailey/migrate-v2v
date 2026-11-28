@@ -22,16 +22,8 @@ source "$script_dir/launch-dialog-common.sh"
 # of prompting inside the dialog.
 load_aws_subnet_choices()
 {
-    local project=$1 current=${2:-} facts args=()
-    [ -x "$script_dir/aws-project-facts.py" ] || return 1
-    [ -n "$project" ] && args+=("$project")
-    args+=(--subnets)
-    if command -v timeout > /dev/null 2>&1 ; then
-        facts=$(timeout 60 "$script_dir/aws-project-facts.py" "${args[@]}" --json < /dev/null 2> /dev/null) || return 1
-    else
-        facts=$("$script_dir/aws-project-facts.py" "${args[@]}" --json < /dev/null 2> /dev/null) || return 1
-    fi
-    [ -n "$facts" ] || return 1
+    local project=$1 current=${2:-} facts
+    facts=$(project_facts_json aws-project-facts.py "$project" --subnets) || return 1
     python3 -c '
 import json, sys
 try:
@@ -86,15 +78,8 @@ print("\n".join(out))' "$facts" "$current" 2> /dev/null
 load_aws_security_group_choices()
 {
     local project=$1 subnet=${2:-} facts args=()
-    [ -x "$script_dir/aws-project-facts.py" ] || return 1
-    [ -n "$project" ] && args+=("$project")
     [ -n "$subnet" ] && args+=(--subnet "$subnet")
-    if command -v timeout > /dev/null 2>&1 ; then
-        facts=$(timeout 60 "$script_dir/aws-project-facts.py" "${args[@]}" --json < /dev/null 2> /dev/null) || return 1
-    else
-        facts=$("$script_dir/aws-project-facts.py" "${args[@]}" --json < /dev/null 2> /dev/null) || return 1
-    fi
-    [ -n "$facts" ] || return 1
+    facts=$(project_facts_json aws-project-facts.py "$project" "${args[@]}") || return 1
     python3 -c '
 import json, sys
 try:
@@ -127,16 +112,8 @@ print("\n".join(out))' "$facts" 2> /dev/null
 # to manual entry.
 load_aws_keypair_choices()
 {
-    local project=$1 current=${2:-} facts args=()
-    [ -x "$script_dir/aws-project-facts.py" ] || return 1
-    [ -n "$project" ] && args+=("$project")
-    args+=(--keypairs)
-    if command -v timeout > /dev/null 2>&1 ; then
-        facts=$(timeout 60 "$script_dir/aws-project-facts.py" "${args[@]}" --json < /dev/null 2> /dev/null) || return 1
-    else
-        facts=$("$script_dir/aws-project-facts.py" "${args[@]}" --json < /dev/null 2> /dev/null) || return 1
-    fi
-    [ -n "$facts" ] || return 1
+    local project=$1 current=${2:-} facts
+    facts=$(project_facts_json aws-project-facts.py "$project" --keypairs) || return 1
     python3 -c '
 import json, sys
 try:
@@ -327,22 +304,9 @@ say "Launch summary for $VM_NAME
 
 file=$(mktemp "${TMPDIR:-/tmp}/launch-aws.XXXXXX")
 dialog_tmp_files+=("$file")
-{
-    printf '#!/bin/bash\n'
-    emit_runtime_path_exports
-    printf 'export ARTIFACT_ROOT=%s\n' "$(quote "$ARTIFACT_ROOT")"
-    printf 'export MIGRATE_V2V_VAULT_DIR=%s\n' "$(quote "$MIGRATE_V2V_VAULT_DIR")"
-    printf 'export MIGRATE_V2V_CATALOG_DIR=%s\n' "$(quote "$MIGRATE_V2V_CATALOG_DIR")"
-    printf 'export AWS_TARGET_PROJECT=%s\n' "$(quote "$AWS_TARGET_PROJECT")"
-    printf 'export VM_NAME=%s\n' "$(quote "$VM_NAME")"
-    printf 'export MIGRATION_ID=%s\n' "$(quote "$MIGRATION_ID")"
-    printf 'export GUEST_PROBE=%s\n' "$(quote "$GUEST_PROBE")"
-    printf 'export INSTANCE_NAME=%s\n' "$(quote "$INSTANCE_NAME")"
-    printf 'export AWS_SUBNET_ID=%s\n' "$(quote "$AWS_SUBNET_ID")"
-    printf 'export AWS_SECURITY_GROUPS_JSON=%s\n' "$(quote "$AWS_SECURITY_GROUPS_JSON")"
-    printf 'export AWS_INSTANCE_TYPE=%s\n' "$(quote "$AWS_INSTANCE_TYPE")"
-    printf 'export AWS_KEY_NAME=%s\n' "$(quote "$AWS_KEY_NAME")"
-    printf '%s\n' "$(quote "$script_dir/launch-aws-instance.sh")"
-} > "$file"
-chmod +x "$file"
+write_command "$file" launch-aws-instance.sh \
+    "ARTIFACT_ROOT=$ARTIFACT_ROOT" "MIGRATE_V2V_VAULT_DIR=$MIGRATE_V2V_VAULT_DIR" "MIGRATE_V2V_CATALOG_DIR=$MIGRATE_V2V_CATALOG_DIR" \
+    "AWS_TARGET_PROJECT=$AWS_TARGET_PROJECT" "VM_NAME=$VM_NAME" "MIGRATION_ID=$MIGRATION_ID" \
+    "GUEST_PROBE=$GUEST_PROBE" "INSTANCE_NAME=$INSTANCE_NAME" "AWS_SUBNET_ID=$AWS_SUBNET_ID" \
+    "AWS_SECURITY_GROUPS_JSON=$AWS_SECURITY_GROUPS_JSON" "AWS_INSTANCE_TYPE=$AWS_INSTANCE_TYPE" "AWS_KEY_NAME=$AWS_KEY_NAME"
 finish "$file" "$VM_NAME"

@@ -5,8 +5,9 @@
 # Import every prepared disk into Glance (datastore-direct path).
 #
 # A copy of import.yml: the loop is identical, but each disk is streamed from
-# the source VM by import-disk-vddk.yml instead of converted from a local
-# VMDK. Kept separate so the two migration methods can change independently.
+# the source VM (convert-disk-vddk.yml, via the shared import-disk.yml) instead
+# of converted from a local VMDK. Kept separate so the two migration methods can
+# change independently.
 #
 # Resolving which disks already have a Glance image before converting anything
 # lets the convert/upload loop run one conversion ahead of the disk it is
@@ -98,7 +99,9 @@
     - openstack_pending_disks | length > 0
 
 - name: Convert and upload each remaining disk
-  ansible.builtin.include_tasks: import-disk-vddk.yml
+  ansible.builtin.include_tasks: import-disk.yml
+  vars:
+    openstack_convert_tasks: convert-disk-vddk.yml
   loop: "{{ openstack_pending_disks }}"
   loop_control:
     loop_var: openstack_disk

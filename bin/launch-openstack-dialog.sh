@@ -62,16 +62,8 @@ json_array_length()
 # so a missing vault password fails fast instead of prompting in the dialog.
 load_os_section_choices()
 {
-    local project=$1 section=$2 kind=$3 current=${4:-} facts args=()
-    [ -x "$script_dir/openstack-project-facts.py" ] || return 1
-    [ -n "$project" ] && args+=("$project")
-    args+=("$section")
-    if command -v timeout > /dev/null 2>&1 ; then
-        facts=$(timeout 60 "$script_dir/openstack-project-facts.py" "${args[@]}" --json < /dev/null 2> /dev/null) || return 1
-    else
-        facts=$("$script_dir/openstack-project-facts.py" "${args[@]}" --json < /dev/null 2> /dev/null) || return 1
-    fi
-    [ -n "$facts" ] || return 1
+    local project=$1 section=$2 kind=$3 current=${4:-} facts
+    facts=$(project_facts_json openstack-project-facts.py "$project" "$section") || return 1
     python3 -c '
 import json, sys
 facts = json.loads(sys.argv[1])
@@ -113,31 +105,10 @@ if cur and not any(row.split("\t")[0] == cur for row in out):
 print("\n".join(out))' "$facts" "$current" "$kind" 2> /dev/null
 }
 
-# Single-select OpenStack picker with manual fallback. Prints the chosen
-# value. _other is first so a known value can be typed without scrolling a
-# long list ; a failed lookup goes straight to manual entry.
+# Single-select OpenStack picker with manual fallback; see pick_from_facts.
 pick_os_value()
 {
-    local title=$1 project=$2 section=$3 kind=$4 current=$5 default=$6 prompt=$7
-    local choices args=() tag label state
-    [ -n "$current" ] || current=$default
-    choices=$(load_os_section_choices "$project" "$section" "$kind" "$current") || choices=""
-    if [ -z "$choices" ] ; then
-        say "Could not list ${kind} for '${project:-auto-select}'.\\n\\nEnter the value manually instead." 9 || true
-        input "$prompt" "$current" && return
-        return 1
-    fi
-    args=(_other "Type manually (skip the list)" OFF)
-    while IFS=$'\t' read -r tag label state ; do
-        [ -n "$tag" ] || continue
-        args+=("$tag" "$label" "$state")
-    done <<< "$choices"
-    tag=$(radio "$title\\n(Select Type manually to enter a known value.)" "${args[@]}") || return 1
-    if [ "$tag" = _other ] ; then
-        input "$prompt" "$current" && return
-        return 1
-    fi
-    printf %s "$tag"
+    pick_from_facts load_os_section_choices "$@"
 }
 
 # Try to list the security groups PROJECT can use, for the multi-select
@@ -147,16 +118,8 @@ pick_os_value()
 # instead of prompting inside the dialog.
 load_security_group_choices()
 {
-    local project=$1 facts args=()
-    [ -x "$script_dir/openstack-project-facts.py" ] || return 1
-    [ -n "$project" ] && args+=("$project")
-    args+=(--security-groups)
-    if command -v timeout > /dev/null 2>&1 ; then
-        facts=$(timeout 60 "$script_dir/openstack-project-facts.py" "${args[@]}" --json < /dev/null 2> /dev/null) || return 1
-    else
-        facts=$("$script_dir/openstack-project-facts.py" "${args[@]}" --json < /dev/null 2> /dev/null) || return 1
-    fi
-    [ -n "$facts" ] || return 1
+    local project=$1 facts
+    facts=$(project_facts_json openstack-project-facts.py "$project" --security-groups) || return 1
     python3 -c '
 import json, sys
 try:
@@ -491,10 +454,7 @@ say "Launch summary for ${VM_NAME}
 
 file=$(mktemp "${TMPDIR:-/tmp}/launch-openstack.XXXXXX")
 dialog_tmp_files+=("$file")
-{
-    printf '#!/bin/bash\n'
-    emit_runtime_path_exports
-    for pair in "ARTIFACT_ROOT=$ARTIFACT_ROOT" "MIGRATE_V2V_VAULT_DIR=$MIGRATE_V2V_VAULT_DIR" "MIGRATE_V2V_CATALOG_DIR=$MIGRATE_V2V_CATALOG_DIR" \
+write_command "$file" launch-openstack-instance.sh "ARTIFACT_ROOT=$ARTIFACT_ROOT" "MIGRATE_V2V_VAULT_DIR=$MIGRATE_V2V_VAULT_DIR" "MIGRATE_V2V_CATALOG_DIR=$MIGRATE_V2V_CATALOG_DIR" \
         "VM_NAME=$VM_NAME" "MIGRATION_ID=$MIGRATION_ID" "GUEST_PROBE=$GUEST_PROBE" "OS_FLAVOR=$FLAVOR" "OS_KEY_NAME=$KEY_NAME" \
         "OS_NETWORK=$NETWORK" "OS_NETWORK_ID=$NETWORK_ID" "OS_NICS_JSON=$OS_NICS_JSON" \
         "OS_SECURITY_GROUPS_JSON=$SGS_JSON" "OS_SECURITY_GROUP_IDS_JSON=$SG_IDS_JSON" \
@@ -502,10 +462,5 @@ dialog_tmp_files+=("$file")
         "OS_FIXED_IPS_JSON=$FIXED_IPS_JSON" "OS_AUTO_IP=$AUTO_IP" \
         "OS_CONFIG_DRIVE=$CONFIG_DRIVE" "OS_DHCP_USER_DATA=$DHCP_USER_DATA" \
         "OS_USER_DATA=$OS_USER_DATA" "OS_USER_DATA_FILE=$USER_DATA_FILE" "OS_PROJECT_NAME=$PROJECT" \
-        "INSTANCE_NAME=$INSTANCE_NAME" ; do
-        printf 'export %s=%s\n' "${pair%%=*}" "$(quote "${pair#*=}")"
-    done
-    printf '%s\n' "$(quote "$script_dir/launch-openstack-instance.sh")"
-} > "$file"
-chmod +x "$file"
+        "INSTANCE_NAME=$INSTANCE_NAME"
 finish "$file" "$VM_NAME"

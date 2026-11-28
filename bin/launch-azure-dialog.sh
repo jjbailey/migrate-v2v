@@ -21,16 +21,8 @@ source "$script_dir/launch-dialog-common.sh"
 # password fails fast instead of prompting inside the dialog.
 load_azure_keypair_choices()
 {
-    local project=$1 current=${2:-} facts args=()
-    [ -x "$script_dir/azure-project-facts.py" ] || return 1
-    [ -n "$project" ] && args+=("$project")
-    args+=(--keypairs)
-    if command -v timeout > /dev/null 2>&1 ; then
-        facts=$(timeout 60 "$script_dir/azure-project-facts.py" "${args[@]}" --json < /dev/null 2> /dev/null) || return 1
-    else
-        facts=$("$script_dir/azure-project-facts.py" "${args[@]}" --json < /dev/null 2> /dev/null) || return 1
-    fi
-    [ -n "$facts" ] || return 1
+    local project=$1 current=${2:-} facts
+    facts=$(project_facts_json azure-project-facts.py "$project" --keypairs) || return 1
     python3 -c '
 import json, sys
 try:
@@ -152,19 +144,11 @@ say "Launch summary for $VM_NAME
 
 file=$(mktemp "${TMPDIR:-/tmp}/launch-azure.XXXXXX")
 dialog_tmp_files+=("$file")
-{
-    printf '#!/bin/bash\n'
-    emit_runtime_path_exports
-    for pair in "ARTIFACT_ROOT=$ARTIFACT_ROOT" "VM_NAME=$VM_NAME" "MIGRATION_ID=$MIGRATION_ID" "GUEST_PROBE=$GUEST_PROBE" "AZURE_TARGET_PROJECT=$AZURE_TARGET_PROJECT" \
+write_command "$file" launch-azure-instance.sh "ARTIFACT_ROOT=$ARTIFACT_ROOT" "VM_NAME=$VM_NAME" "MIGRATION_ID=$MIGRATION_ID" "GUEST_PROBE=$GUEST_PROBE" "AZURE_TARGET_PROJECT=$AZURE_TARGET_PROJECT" \
         "MIGRATE_V2V_VAULT_DIR=$MIGRATE_V2V_VAULT_DIR" "MIGRATE_V2V_CATALOG_DIR=$MIGRATE_V2V_CATALOG_DIR" \
         "AZURE_VM_SIZE=$AZURE_VM_SIZE" "AZURE_VNET_NAME=$AZURE_VNET_NAME" \
         "AZURE_SUBNET_NAME=$AZURE_SUBNET_NAME" "AZURE_NSG_NAME=$AZURE_NSG_NAME" \
         "AZURE_NO_PUBLIC_IP=$AZURE_NO_PUBLIC_IP" "AZURE_ADMIN_USERNAME=$AZURE_ADMIN_USERNAME" \
         "AZURE_SSH_KEY_NAME=$AZURE_SSH_KEY_NAME" "AZURE_SSH_KEY_FILE=$AZURE_SSH_KEY_FILE" \
-        "INSTANCE_NAME=$INSTANCE_NAME" "AZURE_SSH_SOURCE_PREFIX=$AZURE_SSH_SOURCE_PREFIX" ; do
-        printf 'export %s=%s\n' "${pair%%=*}" "$(quote "${pair#*=}")"
-    done
-    printf '%s\n' "$(quote "$script_dir/launch-azure-instance.sh")"
-} > "$file"
-chmod +x "$file"
+        "INSTANCE_NAME=$INSTANCE_NAME" "AZURE_SSH_SOURCE_PREFIX=$AZURE_SSH_SOURCE_PREFIX"
 finish "$file" "$VM_NAME"

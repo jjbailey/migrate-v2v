@@ -27,6 +27,8 @@
 
 - name: Convert and upload each remaining disk
   ansible.builtin.include_tasks: import-disk.yml
+  vars:
+    openstack_convert_tasks: convert-disk.yml
   loop: "{{ openstack_pending_disks }}"
   loop_control:
     loop_var: openstack_disk

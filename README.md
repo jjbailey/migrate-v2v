@@ -2010,8 +2010,9 @@ migrate-v2v/
 The tree shows the main files, not every one.
 
 The migration playbooks are thin target entry points. Shared vSphere
-preflight, snapshot, clone, export, manifest inspection, catalog append, and
-cleanup tasks live under `playbooks/tasks/migration/common/`. Target-specific
+preflight, snapshot, clone, export, manifest inspection, datastore-direct disk
+streaming, catalog append, and cleanup tasks live under
+`playbooks/tasks/migration/common/`. Target-specific
 tasks live under the sibling `aws/`, `azure/`, `gcp/`, and `openstack/`
 directories. Shared defaults are in `playbooks/vars/migration-common.yml`.
 

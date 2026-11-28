@@ -21,7 +21,7 @@ from azure.mgmt.core.tools import parse_resource_id
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from catalog_common import (add_reconcile_args, read_snapshot,
+from catalog_common import (add_reconcile_args, read_optional_snapshot, read_snapshot,
                             remove_deployment_entries, remove_migration_entries)
 from vault_common import (default_vault_path, environment_source, match_project,
                           vault_projects)
@@ -210,11 +210,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     migration_catalog = read_snapshot(args.migration_catalog, "migrations")
-    # A deployment catalog that was never written is simply empty.
-    if args.deployment_catalog.exists():
-        deployment_catalog = read_snapshot(args.deployment_catalog, "deployments")
-    else:
-        deployment_catalog = {"schema_version": 1, "deployments": []}
+    deployment_catalog = read_optional_snapshot(args.deployment_catalog, "deployments")
     unscoped = [entry for catalog, list_key in (
         (migration_catalog, "migrations"), (deployment_catalog, "deployments"))
         for entry in catalog[list_key]

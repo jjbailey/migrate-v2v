@@ -4,7 +4,7 @@
 
 # One iteration of the guest-conversion stream loop: collect this disk's
 # conversion, then start the next disk's. The same one-ahead shape as
-# import-disk-vddk.yml, without the upload.
+# import-disk.yml, without the upload.
 
 - name: Wait for this disk's conversion to finish
   ansible.builtin.async_status:
