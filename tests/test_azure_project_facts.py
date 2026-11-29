@@ -37,14 +37,21 @@ def key(name, public_key=ED25519, location="westus2"):
                            location=location, id=f"/x/sshPublicKeys/{name}")
 
 class FakeClient:
-    def __init__(self, keys):
+    def __init__(self, keys=(), skus=()):
         self.keys = keys
         self.groups = []
         self.ssh_public_keys = self
+        self.skus = skus
+        self.resource_skus = self
+        self.filters = []
 
     def list_by_resource_group(self, resource_group):
         self.groups.append(resource_group)
         return iter(self.keys)
+
+    def list(self, *, filter):
+        self.filters.append(filter)
+        return iter(self.skus)
 
 class FingerprintTests(unittest.TestCase):
     def test_matches_ssh_keygen(self):
@@ -124,6 +131,34 @@ class KeypairTests(unittest.TestCase):
         text = self.run_main(["a", "--resource-group", "rg-other"], client)
         self.assertEqual(client.groups, ["rg-other"])
         self.assertIn("resource group rg-other): 0", text)
+
+    def test_vm_sizes_exclude_other_regions_and_region_wide_restrictions(self):
+        def sku(name, *, resource_type="virtualMachines", locations=("westus2",), restrictions=()):
+            return SimpleNamespace(
+                name=name, resource_type=resource_type, locations=locations,
+                restrictions=restrictions, capabilities=[
+                    SimpleNamespace(name="vCPUs", value="4"),
+                    SimpleNamespace(name="MemoryGB", value="16"),
+                ])
+
+        client = FakeClient(skus=[
+            sku("Standard_Z", restrictions=[
+                SimpleNamespace(type="Zone", restriction_info=None, values=["1"])]),
+            sku("Standard_B"),
+            sku("Standard_B"),
+            sku("Standard_Disk", resource_type="disks"),
+            sku("Standard_Other", locations=("eastus",)),
+            sku("Standard_Restricted", restrictions=[
+                SimpleNamespace(type="Location", restriction_info=SimpleNamespace(locations=["westus2"]),
+                                values=[])]),
+        ])
+        data = json.loads(self.run_main(["--vm-sizes", "--json"], client))
+        self.assertEqual(client.filters, ["location eq 'westus2'"])
+        self.assertEqual(client.groups, [])
+        self.assertEqual(data["location"], "westus2")
+        self.assertEqual(data["vm_sizes"], [
+            {"name": name, "vcpus": "4", "memory_gib": "16"} for name in ("Standard_B", "Standard_Z")
+        ])
 
 if __name__ == "__main__":
     unittest.main()

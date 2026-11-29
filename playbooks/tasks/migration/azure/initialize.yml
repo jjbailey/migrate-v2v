@@ -18,7 +18,9 @@
 - name: Generate or reuse the Azure migration run ID
   ansible.builtin.set_fact:
     migration_run_id: >-
-      {{ resume_run_id if (resume_run_id | length > 0) else lookup('pipe', 'python3 -c "import time; print(time.time_ns())"') }}
+      {{ resume_run_id if (resume_run_id | length > 0)
+         else (migration_new_run_id if (migration_new_run_id | default('') | length > 0)
+               else lookup('pipe', 'python3 -c "import time; print(time.time_ns())"')) }}
     migration_resume_mode: "{{ resume_run_id | length > 0 }}"
     migration_succeeded: false
     snapshot_cleanup_required: false
@@ -93,6 +95,18 @@
     # their own.
     vddk_socket_dir: "/tmp/.vddk-{{ migration_run_id }}"
   when: export_format == 'datastore'
+
+- name: Identify the resolved Azure destination
+  ansible.builtin.set_fact:
+    migration_destination_scope:
+      subscription: "{{ azure_subscription_id }}"
+      resource_group: "{{ azure_resource_group }}"
+      location: "{{ azure_location }}"
+      storage_account: "{{ azure_storage_account }}"
+      storage_container: "{{ azure_storage_container }}"
+
+- name: Acquire ownership of this migration run
+  ansible.builtin.import_tasks: ../common/claim-run.yml
 
 - name: Create the persistent Azure run directory
   ansible.builtin.file:

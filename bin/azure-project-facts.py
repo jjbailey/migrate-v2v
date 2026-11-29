@@ -2,22 +2,24 @@
 # bin/azure-project-facts.py
 # vim: set tabstop=4 shiftwidth=4 expandtab:
 
-"""List the SSH public key resources one Azure subscription can launch with.
+"""List SSH public keys and regional VM sizes for an Azure subscription.
 
 Credentials come from $MIGRATE_V2V_VAULT_DIR/azure.yml (azure_projects, matched by vault key
 or subscription ID, the same way select-project.yml does). The service
 principal in the vault entry is always used, never a logged-in az CLI
 session, so the listing sees what the launch playbook will see.
 
-With --keypairs (the default and, for now, the only listing), the SSH public
+With --keypairs (the default), the SSH public
 key resources in the vault entry's resource group are listed: name, key
 type, SHA256 fingerprint (as ssh-keygen -l prints it), and location. These
 are what launch-azure-instance.yml resolves AZURE_SSH_KEY_NAME against, the
 way the AWS and OpenStack launches use a registered key pair.
 --resource-group lists another group instead.
+--vm-sizes lists VM sizes offered to the subscription in the vault entry's
+location, excluding region-wide restrictions reported by Azure.
 
-Output is a table by default, or JSON with --json for scripting
-(launch-azure-dialog.sh uses this for its key picker).
+Output is a table by default, or JSON with --json for the launch pickers
+and scripts.
 """
 
 import argparse
@@ -25,6 +27,7 @@ import base64
 import binascii
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -101,6 +104,32 @@ def print_keypairs_table(pairs, resource_group):
         print("\n".join(format_table(
             pairs, ["name", "type", "fingerprint", "location"])))
 
+def gather_vm_sizes(client, location):
+    sizes = {}
+    for sku in client.resource_skus.list(filter=f"location eq '{location}'"):
+        if (sku.resource_type != "virtualMachines" or not sku.name
+                or location not in {region.casefold() for region in sku.locations or []}):
+            continue
+        restricted = False
+        for restriction in sku.restrictions or []:
+            # The launch playbook does not request an availability zone.
+            if (restriction.type or "").casefold() != "location":
+                continue
+            info = restriction.restriction_info
+            regions = (info.locations if info else None) or restriction.values or []
+            if not regions or location in {region.casefold() for region in regions}:
+                restricted = True
+                break
+        if restricted:
+            continue
+        capabilities = {cap.name: cap.value for cap in sku.capabilities or []}
+        sizes[sku.name] = {
+            "name": sku.name,
+            "vcpus": capabilities.get("vCPUsAvailable") or capabilities.get("vCPUs", ""),
+            "memory_gib": capabilities.get("MemoryGB", ""),
+        }
+    return sorted(sizes.values(), key=lambda size: size["name"].casefold())
+
 def make_client(entry):
     try:
         from azure.identity import ClientSecretCredential
@@ -119,11 +148,10 @@ def main(argv=None):
                         help="vault key or subscription ID "
                              "(omit for a single-entry vault)")
     parser.add_argument("--vault", default=str(default_vault_path("azure.yml")))
-    # Accepted for parity with aws/openstack-project-facts and the launch
-    # dialogs, which pass it; keypairs are Azure's only listing, so it is a no-op.
     parser.add_argument("--keypairs", action="store_true",
-                        help="list SSH public key resources (the default and "
-                             "only listing; accepted for CLI parity)")
+                        help="list SSH public key resources (the default)")
+    parser.add_argument("--vm-sizes", action="store_true",
+                        help="list VM sizes in the vault entry's location")
     parser.add_argument("--resource-group",
                         help="override the vault entry's resource_group")
     parser.add_argument("--json", dest="as_json", action="store_true",
@@ -134,24 +162,37 @@ def main(argv=None):
     require_entry(key, entry)
     resource_group = (args.resource_group
                       or str(entry["resource_group"]).strip())
-    client = make_client(entry)
+    location = "".join(str(entry.get("location") or "").casefold().split())
+    if args.vm_sizes and not re.fullmatch(r"[a-z0-9]+", location):
+        raise SystemExit(f"vault entry '{key}' needs a valid Azure location to list VM sizes")
 
+    client = make_client(entry)
     from azure.core.exceptions import AzureError
-    try:
-        pairs = gather_keypairs(client, resource_group)
-    except AzureError as error:
-        raise SystemExit(f"could not list SSH public keys: {error}")
+    data = {"project": key, "subscription_id": str(entry["subscription_id"]),
+            "resource_group": resource_group}
+    if args.keypairs or not args.vm_sizes:
+        try:
+            data["keypairs"] = gather_keypairs(client, resource_group)
+        except AzureError as error:
+            raise SystemExit(f"could not list SSH public keys: {error}")
+    if args.vm_sizes:
+        try:
+            data.update(location=location, vm_sizes=gather_vm_sizes(client, location))
+        except AzureError as error:
+            raise SystemExit(f"could not list VM sizes for {location}: {error}")
 
     if args.as_json:
-        json.dump({"project": key,
-                   "subscription_id": str(entry["subscription_id"]),
-                   "resource_group": resource_group,
-                   "keypairs": pairs},
-                  sys.stdout, indent=2, default=str)
+        json.dump(data, sys.stdout, indent=2, default=str)
         print()
         return 0
     print(f"Azure project: {key}, subscription {entry['subscription_id']}")
-    print_keypairs_table(pairs, resource_group)
+    if "keypairs" in data:
+        print_keypairs_table(data["keypairs"], resource_group)
+    if args.vm_sizes:
+        sizes = data["vm_sizes"]
+        print(f"VM sizes ({location}): {len(sizes)}")
+        if sizes:
+            print("\n".join(format_table(sizes, ["name", "vcpus", "memory_gib"])))
     return 0
 
 if __name__ == "__main__":

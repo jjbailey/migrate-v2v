@@ -11,6 +11,9 @@ set -euo pipefail
 # The dialogs cd into the repository. orig_pwd is where the operator started,
 # so a relative path they gave (or typed) is anchored there, not in the repo.
 orig_pwd=${orig_pwd:-$PWD}
+# script_dir is the caller's bin/ directory; the facts scripts and wrappers
+# below are found there.
+: "${script_dir:?set script_dir before sourcing launch-dialog-common.sh}"
 
 anchor_path()
 {
@@ -213,6 +216,74 @@ print(json.dumps(values, separators=(",", ":")))
 json_lines_array()
 {
     python3 -c 'import json,sys ; print(json.dumps([line for line in sys.stdin.read().splitlines() if line],separators=(",",":")))'
+}
+
+# Run bin/SCRIPT [PROJECT] ARGS... --json and print its output, or return 1
+# when the script is missing, fails, times out, or prints nothing, so the
+# caller falls back to manual entry. PROJECT may be empty for a single-entry
+# vault (the facts script auto-selects). stdin is /dev/null so a missing vault
+# password fails fast instead of prompting inside the dialog.
+project_facts_json()
+{
+    local script=$script_dir/$1 project=$2 facts args=()
+    shift 2
+    [ -x "$script" ] || return 1
+    [ -n "$project" ] && args+=("$project")
+    args+=("$@" --json)
+    if command -v timeout > /dev/null 2>&1 ; then
+        facts=$(timeout 60 "$script" "${args[@]}" < /dev/null 2> /dev/null) || return 1
+    else
+        facts=$("$script" "${args[@]}" < /dev/null 2> /dev/null) || return 1
+    fi
+    [ -n "$facts" ] || return 1
+    printf '%s\n' "$facts"
+}
+
+# Single-select picker over a facts section, with manual fallback. Prints the
+# chosen value. LOADER is called as LOADER PROJECT FLAG KIND CURRENT EXTRA...
+# and prints tag\item\status lines. _other is first so a known value can be
+# typed without scrolling a long list ; a failed lookup goes straight to
+# manual entry.
+pick_from_facts()
+{
+    local loader=$1 title=$2 project=$3 flag=$4 kind=$5 current=$6 default=$7 prompt=$8
+    shift 8
+    local choices args=() tag label state
+    [ -n "$current" ] || current=$default
+    choices=$("$loader" "$project" "$flag" "$kind" "$current" "$@") || choices=""
+    if [ -z "$choices" ] ; then
+        say "Could not list ${kind} for '${project:-auto-select}'.\\n\\nEnter the value manually instead." 9 || true
+        input "$prompt" "$current" && return
+        return 1
+    fi
+    args=(_other "Type manually (skip the list)" OFF)
+    while IFS=$'\t' read -r tag label state ; do
+        [ -n "$tag" ] || continue
+        args+=("$tag" "$label" "$state")
+    done <<< "$choices"
+    tag=$(radio "$title\\n(Select Type manually to enter a known value.)" "${args[@]}") || return 1
+    if [ "$tag" = _other ] ; then
+        input "$prompt" "$current" && return
+        return 1
+    fi
+    printf %s "$tag"
+}
+
+# Write the generated command to FILE: the runtime path exports, one quoted
+# export per NAME=VALUE pair (in order), then bin/WRAPPER.
+write_command()
+{
+    local file=$1 wrapper=$2 pair
+    shift 2
+    {
+        printf '#!/bin/bash\n'
+        emit_runtime_path_exports
+        for pair in "$@" ; do
+            printf 'export %s=%s\n' "${pair%%=*}" "$(quote "${pair#*=}")"
+        done
+        printf '%s\n' "$(quote "$script_dir/$wrapper")"
+    } > "$file"
+    chmod +x "$file"
 }
 
 require_nonempty()

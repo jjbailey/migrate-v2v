@@ -13,12 +13,27 @@ a powered-on VM's disks on VMFS; use the recommended VDDK backend in that case.
 The playbooks run directly on the control host using Ansible and `govc`, plus
 `ovftool` for the standard export workflow.
 
-Runtime artifacts, catalogs, encrypted vaults, and tools downloaded on demand
-live under `/work/migrate-v2v/` by default. Set `MIGRATE_V2V_VAULT_DIR` or
-`MIGRATE_V2V_CATALOG_DIR` to move vaults or catalogs independently. Dialogs
-derive those directory defaults from `ARTIFACT_ROOT`; direct playbook runs
-accept `-e artifact_root=` for migration run directories. See
-[Artifact Root](#artifact-root).
+**Set `ARTIFACT_ROOT` before anything else.** `ARTIFACT_ROOT` (default
+`/work/migrate-v2v`) is the root of all data this project keeps on the control
+host: migration run directories and exported disks, encrypted vaults, the
+migration and deployment catalogs, the web controller's job state and inputs,
+and tools downloaded on demand. Choose its location, with room for your largest
+exported disk set, and export `ARTIFACT_ROOT` before you run the controller
+setup, create vaults, or start a migration. Moving it later means moving the
+vaults, the catalogs, and every run you may still want to resume. The directory
+is owned by the account that runs the web controller. Use that same account,
+not root, for the wrappers, dialogs, and playbooks, because web jobs run as the
+web controller's user and read and write the same tree.
+[`examples/controller-v2v.sh`](examples/controller-v2v.sh) sets this up: run
+as that account, it creates `ARTIFACT_ROOT` owned by the account with mode
+`0750` and writes the same account into the web service's `User=` line.
+
+Everything that reads or writes this data (the wrappers, dialogs, playbooks,
+`bin/` tools, vault helpers, and web controller) finds it under
+`ARTIFACT_ROOT`, so setting it once is enough. To keep one directory elsewhere,
+set its own variable, which wins over the `ARTIFACT_ROOT` default:
+`MIGRATE_V2V_VAULT_DIR`, `MIGRATE_V2V_CATALOG_DIR`, `WEB_STATE_DIR`, or
+`WEB_INPUT_DIR`. See [Artifact Root](#artifact-root).
 Upgrading from a checkout that kept vaults and catalogs in the repository
 needs a one-time move; see [Secrets](#secrets) and
 [Migration Catalog](#migration-catalog).
@@ -111,6 +126,7 @@ the same path so artifacts remain available for resume.
   ```
 
 - Network access from the control host to vCenter and the selected cloud APIs.
+
 - Ansible, the `amazon.aws`, `azure.azcollection`, `community.vmware`, and
   `openstack.cloud` collections; `govc`, `gcloud` (installed on demand by the
   GCP plays if missing), the AWS CLI (`aws`),
@@ -129,6 +145,7 @@ the same path so artifacts remain available for resume.
   the exact versions the workflows are verified against.
   `govc` should be installed as `/usr/local/bin/govc` or otherwise available
   on `PATH`.
+
 - For the datastore-direct Azure and OpenStack migrations
   ([doc/datastore-direct.md](doc/datastore-direct.md)): `nbdkit`, whose `curl`
   plugin is the fallback backend. The `vddk` plugin is an additional
@@ -146,9 +163,11 @@ the same path so artifacts remain available for resume.
   same script runs automatically from preflight when needed. See
   [Installing the vddk backend](doc/datastore-direct.md#installing-the-vddk-backend)
   for `OPENVDDK_INSTALL_DIR` and `OPENVDDK_ARCHIVE` options.
+
 - `dialog` or `whiptail` is required only for the interactive dialogs
   (`bin/*-dialog.sh`; see [Interactive Dialogs](#interactive-dialogs)) and
   should be available on `PATH`.
+
 - Azure migrations use the service principal in the Azure vault under
   `/work/migrate-v2v/vaults/` by default, and the
   `azure.azcollection` collection (pinned in
@@ -160,6 +179,20 @@ the same path so artifacts remain available for resume.
   to inspect what a migration created by hand.
 
 ### One-time Setup
+
+For a first-time host controller and LAN web install, run
+[`examples/controller-v2v.sh`](examples/controller-v2v.sh). If Caddy is
+missing, the script installs it from Caddy's official Debian/Ubuntu package
+repository, then installs the Python environment and Ansible
+collections, sets up the web account and artifact root, and starts the host
+services. It does not install all host migration tools such as `govc`,
+`qemu-img`, or the AWS CLI; install the ones required by your workflows using
+the steps below.
+Run it as the account that will own the controller and `ARTIFACT_ROOT`, not as
+root, and export `ARTIFACT_ROOT` first if you are not using the default
+`/work/migrate-v2v`.
+See [Caddy on the Ansible Control Host](examples/README.md#caddy-on-the-ansible-control-host)
+for trusting the local HTTPS certificate and service details.
 
 Ubuntu 24.04 marks its system Python as externally managed. Keep Ansible and
 the `bin/` Python scripts together in a virtual environment; running the
@@ -241,20 +274,32 @@ The vault helpers (`bin/*-vault.sh`) prefer the `ansible-vault` in
 
 ### Artifact Root
 
-AWS, Azure, GCP, and OpenStack migrations write their run directories under
-one artifact root, `/work/migrate-v2v` by default, laid out as
-`<artifact-root>/<target>/<vm-name>/<run-id>/` (for example
-`/work/migrate-v2v/openstack/my-vm/<run-id>/`). The workspace also holds tools
-downloaded on demand; vaults and catalogs have their own settings
-(`MIGRATE_V2V_VAULT_DIR`, `MIGRATE_V2V_CATALOG_DIR`).
+All control-host data lives under one artifact root, `/work/migrate-v2v` by
+default:
 
-Change it in whichever way matches how you start the migration:
+| Path under the artifact root   | Contents                                                   | Override                                      |
+| ------------------------------ | ---------------------------------------------------------- | --------------------------------------------- |
+| `<target>/<vm-name>/<run-id>/` | migration run directories and exported disks               | `-e migration_run_dir=`                       |
+| `vaults/`                      | encrypted vaults                                           | `MIGRATE_V2V_VAULT_DIR`                       |
+| `catalogs/`                    | migration and deployment catalogs                          | `MIGRATE_V2V_CATALOG_DIR`                     |
+| `tools/`                       | OVF Tool, OpenVDDK, and Google Cloud CLI                   | `OVFTOOL_INSTALL_DIR`, `OPENVDDK_INSTALL_DIR` |
+| `libguestfs-appliance/`        | fixed appliance for datastore-direct OpenStack conversions | `LIBGUESTFS_PATH`                             |
+| `web-state/`, `web-inputs/`    | web controller accounts, jobs, and inputs                  | `WEB_STATE_DIR`, `WEB_INPUT_DIR`              |
+
+A run directory looks like `/work/migrate-v2v/openstack/my-vm/<run-id>/`.
+Override variables are only for keeping one directory outside the root;
+normally you leave them unset.
+
+Exporting `ARTIFACT_ROOT` in the shell profile of the account that owns the
+directory covers every command-line entry point. The web controller instead
+reads it from its systemd unit's `Environment=ARTIFACT_ROOT=` line, which
+`controller-v2v.sh` writes. Per entry point:
 
 | Started with                                         | How to change the artifact root                                                                                                                   |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `bin/migrate-*-vm*.sh` wrappers                      | `ARTIFACT_ROOT=/mnt/migration-storage ./bin/migrate-openstack-vm.sh ...`                                                                          |
 | `bin/*-dialog.sh` front ends                         | export `ARTIFACT_ROOT` before starting the dialog; the generated script records it as an `export ARTIFACT_ROOT=...` line, which you can also edit |
-| `bin/run-playbook.sh` or `ansible-playbook` directly | `-e artifact_root=/mnt/migration-storage`                                                                                                         |
+| `bin/run-playbook.sh` or `ansible-playbook` directly | export `ARTIFACT_ROOT`, or pass `-e artifact_root=/mnt/migration-storage`, which applies to that playbook run only                                |
 | One run only, at an exact path                       | `-e migration_run_dir=/mnt/migration-storage/my-vm-run` (replaces the whole `<root>/<target>/<vm>/<run-id>` path)                                 |
 
 ```bash
@@ -270,16 +315,38 @@ export ARTIFACT_ROOT=/mnt/migration-storage
 
 Notes:
 
-- The directory must be writable by the user running the playbook and have
-  room for the largest exported disk set (see [OpenStack Migration](#openstack-migration));
-  it is created on first use.
+- The directory is owned by the account that runs the web controller (the
+  `User=` in `migrate-v2v-web.service`). Run wrappers, dialogs, and playbooks
+  as that same account so command-line runs and web jobs can read and resume
+  each other's runs. Running them as root or another user leaves files the web
+  controller cannot use. It needs room for the largest exported disk set (see
+  [OpenStack Migration](#openstack-migration)). The playbooks create it on
+  first use, owned by whoever runs them; to set the owner explicitly, create it
+  yourself:
+
+  ```bash
+  sudo install -d -o "$(id -un)" -g "$(id -g)" -m 0750 "$ARTIFACT_ROOT"
+  ```
+
 - A relative `ARTIFACT_ROOT` given to a wrapper is resolved against the
   directory you ran the wrapper from, not the repository.
+
+- `-e artifact_root=` moves everything that playbook run reads and writes,
+  including its vaults, catalogs, and tools. The `bin/` Python tools, such as
+  the catalog reconcilers, cannot see it, so export `ARTIFACT_ROOT` instead
+  when they must find the same data.
+
+- If an older checkout used a non-default `ARTIFACT_ROOT` only for run
+  directories and kept vaults and catalogs in `/work/migrate-v2v`, those now
+  resolve under the new root. Move them there, or set `MIGRATE_V2V_VAULT_DIR`
+  and `MIGRATE_V2V_CATALOG_DIR` to their current locations.
+
 - Resume (`resume_run_id`) and discard (`discard_failed_artifacts`,
   `DISCARD_RUN_ID`) look for the run under the current artifact root, so use
   the same `ARTIFACT_ROOT` / `artifact_root` (or the same `migration_run_dir`)
   as the original run. If you change the root between attempts, move the
   existing `<target>/<vm-name>/<run-id>` tree to the new root first.
+
 - In a container, bind-mount the chosen root at the same path inside the
   container so resume finds the runs from either side.
 
@@ -327,6 +394,7 @@ the AWS bootstrap is a one-time administrative step.
   and source snapshot; review cleanup warnings for anything left behind.
   Datastore-direct migration does not create a clone and retains its snapshot
   after a failed run until the run is successfully resumed or explicitly discarded.
+
 - **AWS**:
   - _Bootstrap_ (`bootstrap-aws-import.yml`, once): create the S3 staging
     bucket and the `vmimport` IAM role and its inline policy
@@ -337,6 +405,7 @@ the AWS bootstrap is a one-time administrative step.
     resulting image and snapshot.
   - _Launch_: `ec2:RunInstances` and tagging, and read access to the images,
     subnets, and security groups you name.
+
 - **Azure** (the `azure_projects` entry): in the subscription selected by
   `azure_target_project`, create the staging storage account when it is
   missing, create blob containers, write and delete page blobs in them, and
@@ -345,6 +414,10 @@ the AWS bootstrap is a one-time administrative step.
   security groups, public IPs, NICs, managed disks, and VMs. Contributor
   on the resource group covers all of it. The resource group must already
   exist, and an existing storage account is used exactly as it is configured.
+  Listing VM sizes in the launch forms also uses subscription-level
+  `Microsoft.Compute/skus/read`. Without it, the forms accept a size manually.
+  [Azure Compute permissions](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/compute#microsoftcompute)
+
 - **GCP** (`service_account_key`): in the project selected by `gcp_project`,
   list, upload, and delete objects in `gcs_bucket`; create, read, and delete
   Compute images; create, read, and delete VM Migration image imports (the
@@ -353,12 +426,14 @@ the AWS bootstrap is a one-time administrative step.
   attach disks, and act as the instance's service account. Predefined roles
   that cover this include Storage Object Admin, Compute Image User/Admin,
   Compute Instance Admin (v1), VM Migration Admin, and Service Account User.
+
 - **OpenStack** (the `openstack_projects` entry): within the target project,
   create, upload, and delete Glance images; create and delete Cinder volumes;
   read networks and security groups; and create Neutron ports and Nova servers.
   Creating ports with explicit MAC addresses (`openstack_preserve_mac=true`)
   is restricted to administrators by default Neutron policy, so that option
   needs either an admin-capable account or a relaxed policy.
+
 - **Control host**: write access to `artifact_root` with enough free space for
   the exported OVA and converted disks, and network reach to vCenter and the
   cloud APIs.
@@ -772,6 +847,7 @@ VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub ./bin/launch-azure-instance.sh
   each data snapshot is copied into a new managed disk (`<vm>-data-<n>`)
   attached at LUN `n-1`, so several launches of one migration never share a
   disk.
+
 - The images are generalized, so Azure provisions the VM: cloud-init with the
   Azure datasource creates `AZURE_ADMIN_USERNAME` (default `azureuser`) with
   an SSH key, which every launch needs. A guest without it fails with
@@ -779,6 +855,7 @@ VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub ./bin/launch-azure-instance.sh
   still reports `provisioningState=Creating`; the launch task waits for Azure's
   provisioning state before it records the deployment. Migration does not
   install or configure cloud-init in the source guest.
+
 - Like the AWS and OpenStack key pairs, the key is an Azure SSH public key
   resource, `AZURE_SSH_KEY_NAME` (default `cloud`), in the vault's resource
   group. A missing key stops the launch before anything is created. Register
@@ -788,6 +865,7 @@ VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub ./bin/launch-azure-instance.sh
   `./bin/azure-project-facts.py <subscription>` lists the key resources with
   their SHA256 fingerprints (as `ssh-keygen -l` prints them), and the launch
   dialog offers them as a picker.
+
 - Networking lives in the vault's resource group: the VNet
   `migrate-v2v-vnet` (`10.80.0.0/16`), subnet `migrate-v2v-subnet`, and NSG
   `migrate-v2v-nsg` (SSH allowed from `azure_ssh_source_prefix`) are created
@@ -799,7 +877,12 @@ VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub ./bin/launch-azure-instance.sh
   rules, so the prefix is required only when a public-IP launch has to
   create the NSG. Each VM gets its
   own NIC and, unless `AZURE_NO_PUBLIC_IP=true`, a static Standard public IP.
-- `AZURE_VM_SIZE` defaults to `Standard_B2s_v2`. The VM name follows
+
+- The launch dialog and web form suggest VM sizes for the chosen subscription
+  and its configured region, with vCPU and memory details. You can also enter
+  a size manually. Run `./bin/azure-project-facts.py <subscription> --vm-sizes`
+  to see the list. The wrapper defaults `AZURE_VM_SIZE` to `Standard_B2s_v2`.
+  The VM name follows
   `INSTANCE_NAME` or `VM_NAME`, lowercased to letters, digits, and hyphens.
   An existing VM of that name is reused only when its tags mark it as a
   launch of the same migration. When there is no such VM but its
@@ -808,6 +891,7 @@ VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub ./bin/launch-azure-instance.sh
   them in place of fresh copies of the snapshots;
   `-e azure_replace_stale_disks=true` deletes the unattached ones and
   continues.
+
 - The launch is recorded in
   `/work/migrate-v2v/catalogs/deployment-catalog.json`.
 
@@ -1160,6 +1244,7 @@ The playbook still supports custom cloud-init user-data for other
 initialization tasks. Set exactly one of:
 
 - `-e openstack_user_data_file=path/to/cloud-config.yml` for your own file;
+
 - `-e openstack_user_data='#cloud-config ...'` for inline content.
 
 The two explicit sources are mutually exclusive. `openstack_dhcp_user_data`
@@ -1317,6 +1402,7 @@ What each kind asks:
   QCOW2 images (`COMPRESS`, default no; yes if `COMPRESS=true` is already set)
   and whether to run `virt-v2v-in-place` on the guest (`GUEST_CONVERT`, default
   no; with an optional `VIRTIO_WIN` path for Windows).
+
 - **Launch dialogs** pick the target project the same way and offer the
   migrated VM from the runtime migration catalog (newest completed
   migration for that platform first; a name can also be typed). They then ask
@@ -1386,6 +1472,18 @@ playbook prints the run ID; resume it later with:
   -e vm_name=my-vm -e datacenter=Datacenter \
   -e gcp_target_project=my-project -e 'resume_run_id=<run-id>'
 ```
+
+Resume uses the original source, migration method, artifact path, and resolved
+cloud destination. Azure, GCP, and OpenStack store that scope and the run's
+completion status under `ARTIFACT_ROOT/.migration-runs`. Keep that directory
+with the artifact tree. For a retained run created before this state was
+recorded, verify the original settings and add `-e allow_legacy_run_scope=true`
+to the CLI recovery command. This records the verified settings for subsequent
+attempts.
+
+If an Azure or OpenStack standard migration was interrupted during a disk
+conversion, wait for the previous conversion to exit before resuming. Each
+attempt uses its own conversion staging directory.
 
 AWS does not resume with `resume_run_id`; a failed import is canceled while
 its staged OVA remains in S3 for a follow-up import. Set
@@ -1466,6 +1564,7 @@ differ by method:
   `capacity_bytes`, `populated_size_bytes` when provided, `format`,
   `ovf_position` (where the descriptor lists the disk), and the OVF attachment
   metadata (`disk_id`, `instance_id`, `address_on_parent`, `parent`).
+
 - **Datastore-direct** (`bin/inspect-vm.py`): `artifact_type` `datastore`, and
   per disk the datastore `path`, `capacity_bytes`, `thin_provisioned`,
   `snapshot_chain_depth` (how many parent files the disk has; the `curl` backend
@@ -1803,46 +1902,61 @@ Common failures:
 
 - Missing AWS `vmimport` role or staging bucket: run
   `playbooks/bootstrap-aws-import.yml` first.
+
 - GCP M2VM rejects the guest OS: verify the source OS is on Google's supported
   list.
+
 - Snapshot quiescing fails because VMware Tools are unavailable: use
   `-e quiesce_snapshot=false`.
+
 - A VM name matches more than one vSphere object: use a unique VM name.
+
 - A retained resume artifact is reported incomplete: remove that disk artifact
   from the run directory and resume; it will be recreated atomically.
+
 - An OpenStack resume fails because an existing Glance image is not `active`
   (an interrupted upload left it `queued`, `saving`, or `killed`): delete that
   image and resume again.
+
 - A migration stops with "disk order is not usable" or "out of manifest disk
   order": the manifest's disks must be numbered 0..n-1 with only disk 0 as the
   boot disk, and imported image names must end `-disk-<index>` in that order.
+
 - AWS refuses to upload because the boot disk is not first in the OVF: see
   `aws_allow_boot_order_mismatch` above.
+
 - Datastore-direct: "nbdkit's vddk plugin is not installed" or "found no
   VixDiskLib" (with `BACKEND=vddk`, or in `auto`'s fall-back-to-curl message):
   build the plugin or link the library as
   [doc/datastore-direct.md](doc/datastore-direct.md) describes, or use
   `BACKEND=curl`.
+
 - Datastore-direct: "vCenter would not serve ... (HTTP 500)" with the curl
   backend: the VM is powered on and its disks are on VMFS, which ESXi locks.
   Power it off, or install the `vddk` backend.
+
 - Datastore-direct: "already has snapshots ... the curl backend cannot read
   them": delete or consolidate the VM's snapshots, or use the `vddk` backend.
+
 - Datastore-direct: a failed run keeps its migration snapshot on the source VM
   as the resume checkpoint. Resume with the printed `resume_run_id`, or discard
   the run (snapshot, run directory, uploaded images) with
   `-e discard_run_id=<id>` (wrapper: `DISCARD_RUN_ID`); a retained snapshot keeps
   growing.
+
 - Datastore-direct with `validate_certs: true`: "Could not verify the
   certificate": install the vCenter's CA on the control host, or pass its SHA-1
   thumbprint with `-e vddk_thumbprint=<thumbprint>`.
+
 - Azure: "not a multiple of 1 MiB": Azure cannot image a disk whose virtual
   size is not a whole number of MiB. Resize the source disk to a whole MiB
   multiple and migrate again.
+
 - Azure: "Storage account ... is in `<region>`, but images are created in
   `<region>`": point the vault's `storage_account` at an account in the same
   region as `location`, because Azure only creates an image from a VHD staged
   in the image's region.
+
 - Azure: an imported UEFI guest will not boot from its Gen1 image: the source
   VM's firmware decides the Hyper-V generation; override it for one run with
   `-e azure_hyper_v_generation=V2` (or `V1` for a BIOS guest).
@@ -1858,7 +1972,7 @@ migrate-v2v/
 │   ├── ansible-run.sh           # ansible-playbook wrapper that supplies the vault password
 │   ├── append-*-catalog.py      # Migration and deployment catalog appenders
 │   ├── aws-project-facts.py     # Subnets, security groups, keypairs for one AWS account/region
-│   ├── azure-project-facts.py   # SSH public key resources for one Azure subscription
+│   ├── azure-project-facts.py   # SSH public keys and regional VM sizes for Azure
 │   ├── check-artifact-space.py  # Estimates local artifact space from a source VM (preflight check)
 │   ├── enable-cbt.py            # Enables Changed Block Tracking without a power cycle
 │   ├── gcp-project-facts.py     # Zones, machine types, networks, subnetworks for one GCP project
@@ -1915,8 +2029,9 @@ migrate-v2v/
 The tree shows the main files, not every one.
 
 The migration playbooks are thin target entry points. Shared vSphere
-preflight, snapshot, clone, export, manifest inspection, catalog append, and
-cleanup tasks live under `playbooks/tasks/migration/common/`. Target-specific
+preflight, snapshot, clone, export, manifest inspection, datastore-direct disk
+streaming, catalog append, and cleanup tasks live under
+`playbooks/tasks/migration/common/`. Target-specific
 tasks live under the sibling `aws/`, `azure/`, `gcp/`, and `openstack/`
 directories. Shared defaults are in `playbooks/vars/migration-common.yml`.
 
@@ -1941,19 +2056,30 @@ operations are performed. Run it before submitting changes.
 ### Documentation
 
 - [web/README.md](web/README.md) - controller website, local accounts, and job queue
+
 - [doc/windows.md](doc/windows.md) - Windows guests: OpenStack guest conversion and virtio-win drivers
+
 - [web/docker.md](web/docker.md) - running the controller in Docker Compose
+
 - [web/caddy.md](web/caddy.md) - HTTPS with Caddy, in the container or on the control host
+
 - [doc/vaults.md](doc/vaults.md) - vault file layouts in one place
+
 - [doc/workflow.md](doc/workflow.md) - illustrated migration workflow
   ([SVG](doc/workflow.svg))
+
 - [doc/datastore-direct.md](doc/datastore-direct.md) - the datastore-direct OpenStack
   and Azure migrations: how they work, requirements, limits
+
 - [doc/ubuntu-24.04-container-dependencies.md](doc/ubuntu-24.04-container-dependencies.md)
   Pinned runtime-image recipe for the web controller
+
 - [doc/mk-vs-mv2v.md](doc/mk-vs-mv2v.md) - how migrate-v2v differs from Migratekit
+
 - [MAINTENANCE-TERMS.md](MAINTENANCE-TERMS.md) - maintenance and support terms
+
 - [migrate-v2v presentation](doc/migrate_v2v_presentation.pptx) - project presentation slides
+
 - [migrate-v2v presentation video](doc/migrate_v2v_presentation.mp4) - recorded video of the project presentation
 
 ## License

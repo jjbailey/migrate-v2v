@@ -1,0 +1,23 @@
+---
+# playbooks/tasks/migration/common/claim-run.yml
+# vim: set tabstop=2 shiftwidth=2 expandtab:
+
+# Claim the run before creating its workspace or entering any cleanup block.
+- name: Claim the migration run and verify its source and destination
+  migration_run:
+    operation: claim
+    artifact_root: "{{ artifact_root }}"
+    run_id: "{{ migration_run_id | string }}"
+    target: "{{ migration_target }}"
+    run_dir: "{{ migration_run_dir }}"
+    catalog: "{{ migration_catalog_path }}"
+    recovering: "{{ migration_resume_mode | bool }}"
+    allow_legacy: "{{ allow_legacy_run_scope | default(false) | bool }}"
+    identity:
+      vm_name: "{{ vm_name | string }}"
+      vcenter: "{{ vcenter_hostname }}"
+      datacenter: "{{ datacenter }}"
+      method: "{{ 'vddk' if export_format == 'datastore' else 'standard' }}"
+      destination: "{{ migration_destination_scope }}"
+  register: migration_run_guard
+

@@ -20,12 +20,28 @@ import stat
 import tempfile
 from pathlib import Path
 
-DEFAULT_CATALOG_DIR = Path("/work/migrate-v2v/catalogs")
+DEFAULT_ARTIFACT_ROOT = "/work/migrate-v2v"
+
+# Catalog fields that identify a row's cloud project/account and region,
+# per target_platform. Used by list-image-catalog.py and the web UI.
+PROJECT_FIELDS = {
+    "aws": ("aws_project", "aws_account_id"),
+    "azure": ("azure_subscription_id",),
+    "gcp": ("gcp_project",),
+    "openstack": ("openstack_project", "openstack_project_id"),
+}
+REGION_FIELD = {
+    "aws": "aws_region",
+    "azure": "azure_location",
+    "gcp": "gcp_import_location",
+    "openstack": "openstack_region",
+}
 
 def default_catalog_path(filename):
-    """Runtime catalog path, overridable for alternate checkouts or tests."""
+    """Runtime catalog path: $MIGRATE_V2V_CATALOG_DIR, else $ARTIFACT_ROOT/catalogs."""
     catalog_dir = Path(
-        os.environ.get("MIGRATE_V2V_CATALOG_DIR") or DEFAULT_CATALOG_DIR
+        os.environ.get("MIGRATE_V2V_CATALOG_DIR")
+        or Path(os.environ.get("ARTIFACT_ROOT") or DEFAULT_ARTIFACT_ROOT) / "catalogs"
     ).expanduser()
     return catalog_dir / filename
 

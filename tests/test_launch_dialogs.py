@@ -47,7 +47,7 @@ if '--inputbox' in args:
         'Security group names or IDs': 'default,web',
         'Security groups as a JSON array of names': '["default","web"]',
         'EC2 key pair': 'cloud',
-        'VM size': 'Standard_B2s_v2',
+        'VM size': os.environ.get('TEST_MANUAL_VM_SIZE', 'Standard_B2s_v2'),
         'Admin user': 'azureuser',
         'SSH public key resource': 'cloud',
         'SSH public key file': os.environ.get('TEST_KEY', ''),
@@ -81,6 +81,7 @@ elif '--radiolist' in args:
         answers = sequence.split(',')
         return answers[min(asked, len(answers) - 1)]
     choices = {
+        'Which VM size': os.environ.get('TEST_PICK_VM_SIZE', '_other'),
         'Which VM': '_other',
         'Which completed': '_other',
         'Which security groups': security_group_mode() if 'Which security groups' in prompt else None,
@@ -93,6 +94,9 @@ elif '--radiolist' in args:
     value = next((value for name, value in choices.items() if name in prompt), None)
     if value is None:
         raise SystemExit(f'Unhandled radio: {prompt}')
+    if 'Which VM size' in prompt and value != '_other':
+        if value not in args or '4 vCPU, 16 GiB' not in args:
+            raise SystemExit('Azure VM size and its specifications were not offered')
     print(value, file=sys.stderr, end='')
 elif '--yesno' in args:
     prompt = args[args.index('--yesno') + 1]
@@ -126,7 +130,17 @@ class LaunchDialogTests(unittest.TestCase):
         fake.write_text(FAKE_DIALOG)
         fake.chmod(0o755)
         timeout = stub_bin / "timeout"
-        timeout.write_text("#!/bin/sh\nexit 1\n")
+        timeout.write_text('''#!/bin/sh
+case "$*" in
+    *azure-project-facts.py*--vm-sizes*)
+        if [ -n "${TEST_VM_SIZES:-}" ]; then
+            printf '%s\\n' "$TEST_VM_SIZES"
+            exit 0
+        fi
+        ;;
+esac
+exit 1
+''')
         timeout.chmod(0o755)
         ansible = stub_bin / "ansible-playbook"
         ansible.write_text("#!/bin/sh\npython3 -c 'import json,os,sys; json.dump(sys.argv[1:], open(os.environ[\"TEST_ARGV\"], \"w\"))' \"$@\"\n")
@@ -300,6 +314,19 @@ class LaunchDialogTests(unittest.TestCase):
             if arg == "-e":
                 extra.update(json.loads(argv[position + 1]))
         self.assertEqual(extra["azure_ssh_source_prefix"], "203.0.113.0/24")
+
+    def test_azure_vm_size_picker_preserves_manual_entry(self):
+        sizes = json.dumps({"vm_sizes": [{"name": "Standard_D4s_v5", "vcpus": "4", "memory_gib": "16"}]})
+        files = self.run_dialog("azure", TEST_VM_SIZES=sizes, TEST_PICK_VM_SIZE="Standard_D4s_v5")
+        self.assertIn("export AZURE_VM_SIZE='Standard_D4s_v5'", files[0].read_text())
+        files[0].unlink()
+
+        for facts in (sizes, ""):
+            with self.subTest(lookup_succeeded=bool(facts)):
+                files = self.run_dialog("azure", TEST_VM_SIZES=facts,
+                                        TEST_MANUAL_VM_SIZE="Standard_D8s_v5")
+                self.assertIn("export AZURE_VM_SIZE='Standard_D8s_v5'", files[0].read_text())
+                files[0].unlink()
 
     def test_azure_public_ip_prompt_defaults_to_yes_and_can_select_no(self):
         prompt_log = self.tmp / "public-ip-default"

@@ -52,7 +52,7 @@ F = {
     "AWS_INSTANCE_TYPE": Field("Instance type", default="t3.medium"),
     "AWS_KEY_NAME": Field("EC2 key pair name", default="cloud"),
     "AZURE_VM_SIZE": Field("VM size", default="Standard_B2s_v2", required=True,
-                           help="Azure requires available vCPU quota for this VM size's family in the project's region."),
+                           help="Choose a suggested size or enter one manually. Azure checks vCPU quota at launch."),
     "AZURE_VNET_NAME": Field("Virtual network", default="migrate-v2v-vnet", required=True),
     "AZURE_SUBNET_NAME": Field("Subnet", default="migrate-v2v-subnet", required=True),
     "AZURE_NSG_NAME": Field("Network security group", default="migrate-v2v-nsg", required=True),

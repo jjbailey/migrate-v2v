@@ -36,14 +36,17 @@ except ImportError:  # direct python3 web/app.py invocation
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
-from catalog_common import read_snapshot, timestamp_sort_key
-from vault_common import ansible_vault_bin  # noqa: E402
+from catalog_common import (DEFAULT_ARTIFACT_ROOT, PROJECT_FIELDS, REGION_FIELD,  # noqa: E402
+                            default_catalog_path, read_snapshot, timestamp_sort_key)
+from migration_run import RESUMABLE_TARGETS, read_run_state, run_state_path  # noqa: E402
+from vault_common import ansible_vault_bin, default_vault_path  # noqa: E402
 
-STATE = Path(os.environ.get("WEB_STATE_DIR", "/work/migrate-v2v/web-state"))
-ARTIFACT_ROOT = Path(os.environ.get("ARTIFACT_ROOT", "/work/migrate-v2v"))
+# Same resolution as the bin/ scripts: an empty variable counts as unset.
+ARTIFACT_ROOT = Path(os.environ.get("ARTIFACT_ROOT") or DEFAULT_ARTIFACT_ROOT).expanduser()
+STATE = Path(os.environ.get("WEB_STATE_DIR", str(ARTIFACT_ROOT / "web-state")))
 INPUT_DIR = Path(os.environ.get("WEB_INPUT_DIR", str(ARTIFACT_ROOT / "web-inputs")))
-VAULT_DIR = Path(os.environ.get("MIGRATE_V2V_VAULT_DIR", str(ARTIFACT_ROOT / "vaults")))
-CATALOG_DIR = Path(os.environ.get("MIGRATE_V2V_CATALOG_DIR", str(ARTIFACT_ROOT / "catalogs")))
+VAULT_DIR = default_vault_path("")
+CATALOG_DIR = default_catalog_path("")
 PASSFILE = Path(os.environ.get("VAULT_PASSWORD_FILE", "/run/secrets/migrate-v2v-vault-password"))
 USERS = STATE / "users.json"
 KEY = STATE / "session.key"
@@ -142,7 +145,7 @@ def checked_input_path(value, allow_missing=False, allow_directory=False):
             return None
         if not candidate.parent.is_dir():
             return None
-    for private_root in (STATE, VAULT_DIR, CATALOG_DIR):
+    for private_root in (STATE, VAULT_DIR, CATALOG_DIR, ARTIFACT_ROOT / ".migration-runs"):
         private_path = private_root.resolve(strict=False)
         try:
             candidate.relative_to(private_path)
@@ -264,12 +267,7 @@ def catalog_migrations(cloud, project=None):
         entries = read_snapshot(CATALOG_DIR / "migration-catalog.json", "migrations").get("migrations", [])
     except (OSError, ValueError):
         return []
-    project_fields = {
-        "aws": ("aws_project", "aws_account_id"),
-        "azure": ("azure_subscription_id",),
-        "gcp": ("gcp_project",),
-        "openstack": ("openstack_project", "openstack_project_id"),
-    }.get(cloud, ())
+    project_fields = PROJECT_FIELDS.get(cloud, ())
     selected = []
     project_selected = []
     for entry in entries:
@@ -304,15 +302,9 @@ def launch_nic_macs(cloud, project, migration_id):
     return []
 
 def catalog_migration_label(cloud, entry):
-    project_fields = {
-        "aws": ("aws_project", "aws_account_id"),
-        "azure": ("azure_subscription_id",),
-        "gcp": ("gcp_project",),
-        "openstack": ("openstack_project", "openstack_project_id"),
-    }.get(cloud, ())
+    project_fields = PROJECT_FIELDS.get(cloud, ())
     project = next((str(entry.get(field)) for field in project_fields if entry.get(field)), "project unknown")
-    region_field = {"aws": "aws_region", "azure": "azure_location",
-                    "gcp": "gcp_import_location", "openstack": "openstack_region"}.get(cloud)
+    region_field = REGION_FIELD.get(cloud)
     region = str(entry.get(region_field) or "region unknown")
     source = str(entry.get("source_vcenter_key") or "source vCenter unknown")
     date = str(entry.get("migrated_at") or "undated")[:10]
@@ -480,7 +472,13 @@ def validate(mode, cloud, method, posted):
                         errors.append(f"{F[key].label} contains an invalid address.")
     return values, errors
 
+def assigns_run_id(mode, cloud, values):
+    return (mode == "migrate" and cloud in RESUMABLE_TARGETS
+            and values.get("PREFLIGHT_ONLY") != "true" and not values.get("DISCARD_RUN_ID"))
+
 def enqueue(user, mode, cloud, method, values):
+    if assigns_run_id(mode, cloud, values):
+        values = {**values, "_migration_run_id": str(time.time_ns())}
     with db() as conn:
         cur = conn.execute("""INSERT INTO jobs
             (created,user,mode,cloud,method,vm,target,status,values_json)
@@ -535,6 +533,18 @@ def recovery_hinted_run_ids(row):
 def recovery_run_key(row, run_id):
     return (row["cloud"], row["target"], row["vm"], row["method"], run_id)
 
+def recorded_run(row, hint=""):
+    """Read the run ID reserved before launch and its on-disk checkpoint."""
+    values = recovery_metadata(row)
+    run_id = values.get("_recovery_run_id") or values.get("_migration_run_id") or hint
+    if not isinstance(run_id, str):
+        return "", None
+    try:
+        path = run_state_path(ARTIFACT_ROOT, row["cloud"], run_id)
+        return run_id, read_run_state(path)
+    except (OSError, ValueError):
+        return run_id, None
+
 def resolved_discard_runs(conn):
     """Find runs a web discard later confirmed had no remaining artifacts."""
     status_placeholders = ", ".join("?" for _ in TERMINAL_JOB_STATUSES)
@@ -563,27 +573,67 @@ def resolved_discard_runs(conn):
     return resolved
 
 def recovery_actions(row, resolved_runs=None):
-    """Return run IDs explicitly advertised as resumable or discardable."""
+    """Return recovery actions backed by a checkpoint or a playbook hint."""
     actions = {"resume_run_id": "", "discard_run_id": ""}
     if row["mode"] != "migrate" or row["status"] not in ("failed", "interrupted"):
         return actions
-    if recovery_metadata(row).get("_recovery_completed_by"):
+    metadata = recovery_metadata(row)
+    if metadata.get("_recovery_completed_by") or metadata.get("_interruption_reviewed"):
         return actions
 
     hinted = recovery_hinted_run_ids(row)
     resume_id = hinted["resume_run_id"]
     discard_id = hinted["discard_run_id"]
+    known_id, state = recorded_run(row, resume_id or discard_id)
+    if state and state["status"] != "started":
+        return actions
     if resolved_runs and any(
             run_id and recovery_run_key(row, run_id) in resolved_runs
-            for run_id in {resume_id, discard_id}):
+            for run_id in {resume_id, discard_id, known_id}):
         return actions
     if resume_id and discard_id and resume_id != discard_id:
         return actions
-    if row["cloud"] in ("azure", "gcp", "openstack") and resume_id:
+    if known_id and any(hint and hint != known_id for hint in (resume_id, discard_id)):
+        return actions
+    if row["status"] == "interrupted" and state and not (resume_id or discard_id):
+        run_dir = ARTIFACT_ROOT / state["identity"]["run_dir"]
+        if ((run_dir / "artifact-manifest.json").is_file()
+                and (row["method"] == "vddk" or (run_dir / "export.ovf").is_file())):
+            resume_id = known_id
+        if row["method"] == "vddk":
+            discard_id = known_id
+    if row["cloud"] in RESUMABLE_TARGETS and resume_id:
         actions["resume_run_id"] = resume_id
     if row["method"] == "vddk" and row["cloud"] in ("azure", "openstack") and discard_id:
         actions["discard_run_id"] = discard_id
     return actions
+
+def preserve_for_recovery(row, resolved_runs):
+    if row["mode"] != "migrate":
+        return False
+    if any(recovery_actions(row, resolved_runs).values()):
+        return True
+    if row["status"] != "interrupted":
+        return False
+    metadata = recovery_metadata(row)
+    hinted = recovery_hinted_run_ids(row)
+    run_id, state = recorded_run(row, hinted["resume_run_id"] or hinted["discard_run_id"])
+    return not (metadata.get("_interruption_reviewed") or metadata.get("_recovery_completed_by")
+                or (state and state["status"] == "discarded")
+                or recovery_run_key(row, run_id) in resolved_runs)
+
+def review_interrupted_job(job_id):
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        resolved_runs = resolved_discard_runs(conn)
+        if (not row or row["status"] != "interrupted"
+                or not preserve_for_recovery(row, resolved_runs)
+                or any(recovery_actions(row, resolved_runs).values())):
+            raise ValueError("This job is no longer awaiting manual review.")
+        values = recovery_metadata(row)
+        values["_interruption_reviewed"] = True
+        conn.execute("UPDATE jobs SET values_json=? WHERE id=?", (json.dumps(values), job_id))
 
 def recovery_group_actions(conn, row):
     """Combine actions reported by failed attempts for the same retained run."""
@@ -629,7 +679,7 @@ def recovery_jobs():
         metadata = recovery_metadata(row)
         hinted = recovery_hinted_run_ids(row)
         possible_run_ids = {hinted["resume_run_id"], hinted["discard_run_id"],
-                            str(metadata.get("_recovery_run_id", ""))}
+                            str(metadata.get("_recovery_run_id") or metadata.get("_migration_run_id") or "")}
         resolution = next((resolved_runs[recovery_run_key(row, run_id)]
                            for run_id in possible_run_ids
                            if run_id and recovery_run_key(row, run_id) in resolved_runs), None)
@@ -651,7 +701,9 @@ def recovery_jobs():
                     if value == run_id:
                         current[name] = value
         else:
-            inactive.append({"row": row, "actions": actions})
+            inactive.append({"row": row, "actions": actions,
+                             "review_required": row["status"] == "interrupted"
+                             and preserve_for_recovery(row, resolved_runs)})
     for key, resolution in resolved_runs.items():
         source_id = resolution.get("source_job_id")
         display_row = rows_by_id.get(int(source_id)) if str(source_id or "").isdigit() else None
@@ -667,7 +719,7 @@ def recovery_jobs():
     inactive.sort(key=lambda item: int(item["row"]["id"]), reverse=True)
     return active + inactive
 
-def queue_recovery(user, job_id, action):
+def queue_recovery(user, job_id, action, adopt_legacy=False):
     if action not in ("resume", "discard"):
         raise ValueError("Unknown recovery action.")
     with db() as conn:
@@ -680,6 +732,9 @@ def queue_recovery(user, job_id, action):
         run_id = actions[field]
         if not run_id:
             raise ValueError("That run is no longer available for this action.")
+        _, state = recorded_run(row, run_id)
+        if state is None and not adopt_legacy:
+            raise ValueError("Confirm that you verified the original source and destination of this older run.")
 
         # One recovery operation per retained run may be queued or running at
         # a time, even if older failed jobs refer to the same run ID.
@@ -698,6 +753,7 @@ def queue_recovery(user, job_id, action):
         values["_recovery_action"] = action
         values["_recovery_run_id"] = run_id
         values["_recovery_source_job_id"] = int(job_id)
+        values["_recovery_adopt_legacy"] = state is None and adopt_legacy
         cur = conn.execute("""INSERT INTO jobs
             (created,user,mode,cloud,method,vm,target,status,values_json)
             VALUES (datetime('now'),?,?,?,?,?,?, 'queued',?)""",
@@ -754,6 +810,17 @@ def worker():
                     recovery_action = values.pop("_recovery_action", "")
                     recovery_run_id = values.pop("_recovery_run_id", "")
                     recovery_source_job_id = values.pop("_recovery_source_job_id", None)
+                    adopt_legacy = values.pop("_recovery_adopt_legacy", False)
+                    migration_run_id = values.pop("_migration_run_id", "")
+                    if not (recovery_action or migration_run_id) and assigns_run_id(
+                            row["mode"], row["cloud"], values):
+                        # Jobs queued before run IDs were stored still need one
+                        # committed to SQLite before the wrapper starts.
+                        migration_run_id = str(time.time_ns())
+                        stored = {**values, "_migration_run_id": migration_run_id}
+                        with db() as conn:
+                            conn.execute("UPDATE jobs SET values_json=? WHERE id=?",
+                                         (json.dumps(stored), row["id"]))
                     env = {key: os.environ[key] for key in (
                         "PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "ANSIBLE_ASYNC_DIR", "DIB7_VENV_BIN",
                         "ANSIBLE_COLLECTIONS_PATH", "ANSIBLE_LOCAL_TEMP", "WEB_INPUT_DIR",
@@ -777,11 +844,16 @@ def worker():
                                       if recovery_action == "resume" else
                                       {"discard_run_id": recovery_run_id,
                                        "discard_allow_empty": True})
+                        if adopt_legacy is True:
+                            extra_vars["allow_legacy_run_scope"] = True
                         command.extend(("-e", json.dumps(extra_vars)))
                         log.write(
                             f"Queued {recovery_action} of failed run {recovery_run_id} "
                             f"from job #{recovery_source_job_id}\n".encode()
                         )
+                    elif migration_run_id:
+                        command.extend(("-e", json.dumps({"migration_new_run_id": migration_run_id})))
+                        log.write(f"Migration run ID {migration_run_id}\n".encode())
                     # Check for shutdown under the same lock stop_active_process
                     # takes: otherwise a SIGTERM between the check and Popen
                     # finds no active process, and the job starts orphaned.
@@ -796,6 +868,8 @@ def worker():
                     if STOP_EVENT.is_set():
                         stopped = True
                         log.write(b"Job stopped because the controller is shutting down\n")
+                    elif code < 0:
+                        stopped = True
                 except Exception as error:
                     error_text = str(error)
                     log.write(f"Job failed before completion: {error}\n".encode(errors="replace"))
@@ -1285,14 +1359,25 @@ class Handler(BaseHTTPRequestHandler):
                     self.user(), self.csrf(), error="Check the confirmation box to clear finished jobs."))
             cleared, log_errors = clear_finished_jobs()
             return self.redirect(f"/maintenance/jobs?cleared={cleared}&log_errors={log_errors}")
-        match = re.fullmatch(r"/maintenance/failed/(\d{1,18})/(resume|discard)", path)
+        match = re.fullmatch(r"/maintenance/failed/(\d{1,18})/(resume|discard|review)", path)
         if match:
             job_id, action = int(match.group(1)), match.group(2)
+            if action == "review":
+                if posted.get("confirm_review") != "yes":
+                    return self.send(400, maintenance_failed_jobs(
+                        self.user(), self.csrf(), error="Confirm that you checked the run and its artifacts."))
+                try:
+                    review_interrupted_job(job_id)
+                except ValueError as error:
+                    return self.send(400, maintenance_failed_jobs(
+                        self.user(), self.csrf(), error=str(error)))
+                return self.redirect("/maintenance/failed")
             if action == "discard" and posted.get("confirm_discard") != "yes":
                 return self.send(400, maintenance_failed_jobs(
                     self.user(), self.csrf(), error="Confirm that the retained run should be discarded."))
             try:
-                recovery_job_id = queue_recovery(self.user(), job_id, action)
+                recovery_job_id = queue_recovery(self.user(), job_id, action,
+                                                 posted.get("confirm_legacy") == "yes")
             except ValueError as error:
                 return self.send(400, maintenance_failed_jobs(self.user(), self.csrf(), error=str(error)))
             return self.redirect(f"/jobs/{recovery_job_id}")
@@ -1355,7 +1440,8 @@ def maintenance_failed_jobs(user, token, error=""):
         resume_id = actions["resume_run_id"]
         discard_id = actions["discard_run_id"]
         hinted = recovery_hinted_run_ids(row)
-        run_ids = sorted({value for value in (*hinted.values(), resume_id, discard_id) if value})
+        known_id, state = recorded_run(row, resume_id or discard_id)
+        run_ids = sorted({value for value in (*hinted.values(), known_id, resume_id, discard_id) if value})
         if item.get("resolved_run_id"):
             run_cell = esc(item["resolved_run_id"])
         elif run_ids:
@@ -1374,12 +1460,19 @@ def maintenance_failed_jobs(user, token, error=""):
             action_html = f'<span class="recovery-pending">Recovery queued or running as <a href="/jobs/{item["pending_job_id"]}">job #{item["pending_job_id"]}</a>.</span>'
         else:
             controls = []
+            confirm_legacy = (
+                '<label class="confirm-row"><input type="checkbox" name="confirm_legacy" '
+                'value="yes" required> I verified the original source and destination</label>'
+                if state is None else ""
+            )
             if resume_id:
                 controls.append(f'''<form method="post" action="/maintenance/failed/{row['id']}/resume">{csrf_input(token)}
+{confirm_legacy}
 <button class="button" type="submit">Queue resume</button></form>''')
             if discard_id:
                 controls.append(f'''<form method="post" action="/maintenance/failed/{row['id']}/discard">{csrf_input(token)}
 <label class="confirm-row"><input type="checkbox" name="confirm_discard" value="yes" required> Discard run {esc(discard_id)}</label>
+{confirm_legacy}
 <button class="button danger-button" type="submit">Queue discard</button></form>''')
             if controls:
                 action_html = ''.join(controls)
@@ -1387,6 +1480,10 @@ def maintenance_failed_jobs(user, token, error=""):
                 action_html = '<span class="recovery-unavailable">AWS migrations do not support run recovery.</span>'
             else:
                 action_html = '<span class="recovery-unavailable">No supported resume or discard action was identified.</span>'
+            if item.get("review_required"):
+                action_html += f'''<form method="post" action="/maintenance/failed/{row['id']}/review">{csrf_input(token)}
+<label class="confirm-row"><input type="checkbox" name="confirm_review" value="yes" required> I checked the run and its artifacts</label>
+<button class="button" type="submit">Mark reviewed</button></form>'''
 
         metadata = recovery_metadata(row)
         resolved_by = metadata.get("_recovery_completed_by")
@@ -1402,9 +1499,9 @@ def maintenance_failed_jobs(user, token, error=""):
 <th>Status</th><th>Run ID</th><th>Actions</th></tr></thead><tbody>{''.join(rows)}</tbody></table></div>'''
              if rows else '<div class="panel empty">No failed or interrupted migration jobs to review.</div>')
     body = f'''<div class="page-heading"><div><div class="eyebrow">MAINTENANCE / MIGRATION RECOVERY</div><h1>Manage failed jobs</h1>
-<p>This panel lists failed or interrupted migrations. Resume retained runs or discard them when the playbook offers that action; run IDs are read from saved job output.</p></div>
+<p>Resume or discard retained runs when recovery is available. Review interrupted migrations without a recovery action before clearing their history.</p></div>
 <a class="back" href="/maintenance">← Maintenance</a></div>
-{notice}<div class="notice recovery-note">Resume is available for retained Azure, GCP, and OpenStack migration runs. Discard is available for datastore-direct Azure and OpenStack runs. Launch jobs are not listed; AWS migrations and failures without a retained run ID have no recovery action. Clearing finished jobs preserves runs with pending recovery actions.</div>
+{notice}<div class="notice recovery-note">Retained Azure, GCP, and OpenStack migrations can resume. Datastore-direct Azure and OpenStack runs can also be discarded.</div>
 {table}'''
     return page("Manage failed jobs", body, user, token)
 
@@ -1436,21 +1533,11 @@ def catalog_field(fields, label, value):
 
 def migration_summary_fields(entry):
     cloud = str(entry.get("target_platform") or "").lower()
-    project_keys = {
-        "aws": ("aws_project", "aws_account_id"),
-        "azure": ("azure_subscription_id",),
-        "gcp": ("gcp_project",),
-        "openstack": ("openstack_project", "openstack_project_id"),
-    }.get(cloud, ())
+    project_keys = PROJECT_FIELDS.get(cloud, ())
     project_values = list(dict.fromkeys(
         str(entry[key]) for key in project_keys if entry.get(key)))
     project = ", ".join(project_values)
-    region = {
-        "aws": entry.get("aws_region"),
-        "azure": entry.get("azure_location"),
-        "gcp": entry.get("gcp_import_location"),
-        "openstack": entry.get("openstack_region"),
-    }.get(cloud)
+    region = entry.get(REGION_FIELD[cloud]) if cloud in REGION_FIELD else None
     fields = []
     for label, value in (
         ("Status", entry.get("status")),
@@ -1615,8 +1702,7 @@ def clear_finished_jobs():
         rows = conn.execute(
             f"SELECT * FROM jobs WHERE status IN ({placeholders})", statuses
         ).fetchall()
-        clear_rows = [row for row in rows
-                      if not any(recovery_actions(row, resolved_runs).values())]
+        clear_rows = [row for row in rows if not preserve_for_recovery(row, resolved_runs)]
         clear_ids = [row["id"] for row in clear_rows]
         if clear_ids:
             clear_placeholders = ",".join("?" for _ in clear_ids)
@@ -1640,13 +1726,13 @@ def maintenance_jobs(user, token, cleared=None, log_errors=0, error=""):
             "SELECT * FROM jobs WHERE mode='migrate' AND status IN ('failed','interrupted')"
         ).fetchall()
         resolved_runs = resolved_discard_runs(conn)
-    preserved = sum(any(recovery_actions(row, resolved_runs).values()) for row in failed_rows)
+    preserved = sum(preserve_for_recovery(row, resolved_runs) for row in failed_rows)
     clearable = finished - preserved
     notice = ''
     if cleared is not None and cleared > 0:
         notice += f'<div class="notice">Removed {cleared} finished job{"s" if cleared != 1 else ""}.</div>'
     elif cleared == 0:
-        notice += '<div class="notice">There were no clearable finished jobs to remove. Runs with pending recovery actions remain available.</div>'
+        notice += '<div class="notice">There were no clearable finished jobs to remove.</div>'
     if log_errors:
         notice += f'<div class="alert">{log_errors} job output log{ "s" if log_errors != 1 else ""} could not be deleted.</div>'
     if error:
@@ -1657,13 +1743,13 @@ def maintenance_jobs(user, token, cleared=None, log_errors=0, error=""):
     )
     disabled = " disabled" if clearable == 0 else ""
     body = f'''<div class="page-heading"><div><div class="eyebrow">MAINTENANCE / JOB QUEUE</div><h1>Manage job queue</h1>
-<p>Remove clearable finished job records and output logs. Queued, running, and migration jobs with pending recovery actions are retained.</p></div>
+<p>Remove clearable finished job records and output logs. Jobs awaiting recovery or interruption review are retained.</p></div>
 <a class="back" href="/maintenance">← Maintenance</a></div>
 {notice}<div class="maintenance-grid queue-grid"><section class="panel queue-summary"><h2>Current jobs</h2>
 <div class="table-wrap"><table><tbody>{status_rows}</tbody></table></div>
 <p>{active} queued or running; {finished} finished; {preserved} retained for migration recovery.</p></section>
 <section class="panel queue-clear"><h2>Clear finished jobs</h2>
-<p>This removes {clearable} completed or nonrecoverable job records and their saved output logs. Runs with resume or discard actions stay available.</p>
+<p>This removes {clearable} finished job records and their saved output logs.</p>
 <form method="post" action="/maintenance/jobs/clear">{csrf_input(token)}
 <label class="confirm-row"><input type="checkbox" name="confirm" value="yes" required> I understand this removes clearable finished job history.</label>
 <button class="button" type="submit"{disabled}>Clear {clearable} finished job{ "s" if clearable != 1 else ""}</button></form></section></div>'''

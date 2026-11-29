@@ -14,7 +14,7 @@ environments in those vaults.
 
 Migrate and launch both begin with a vault project selector. Migration then
 asks for the source vCenter and VM. Launch loads the selected project's
-available subnets, security groups, key pairs, flavors, zones, machine
+available subnets, security groups, key pairs, VM sizes, flavors, zones, machine
 types, and networks using the same `bin/*-project-facts.py` tools as the
 dialogs. Suggestions can be typed over when a known value is absent. AWS
 security groups depend on the selected subnet; GCP machine types and
@@ -40,8 +40,14 @@ its login cookie is `Secure`. Two choices are independent of each other:
 - **Where the app runs.** In a container, from the Compose stack in
   [docker.md](docker.md), which bundles every runtime dependency. Or directly on
   the Ansible control host, below.
+
 - **Where Caddy runs.** In the Compose stack, or on the control host (as a
   script for testing or as a systemd service). See [caddy.md](caddy.md).
+
+For a first-time host deployment,
+[`examples/controller-v2v.sh`](../examples/controller-v2v.sh) prepares the
+host Python/Ansible environment and web account, installs Caddy if missing,
+and enables both host services.
 
 ### On the control host
 
@@ -75,8 +81,8 @@ hashes running at once. Manage accounts with `python3 web/app.py user add NAME`
 the same commands in the controller service (see [docker.md](docker.md#setup)).
 
 Jobs are stored in `WEB_STATE_DIR/jobs.sqlite3` and processed one at a time.
-`WEB_STATE_DIR` defaults to `/work/migrate-v2v/web-state`; it does not
-follow `ARTIFACT_ROOT`, so set both when the artifact root lives elsewhere.
+`WEB_STATE_DIR` defaults to `ARTIFACT_ROOT/web-state`
+(`/work/migrate-v2v/web-state`).
 Job output is stored in mode `0600` log files there. A running job stopped
 by a controller shutdown or restart is marked **interrupted** and is never
 rerun automatically. Review its log and cloud state before submitting another
@@ -88,14 +94,17 @@ offer arbitrary shell arguments or a terminal.
 The **Maintenance** page shows concise migration and launch catalog entries
 grouped by cloud provider in a print-friendly view, with a separate option
 to inspect both catalog files as raw JSON. It can also clear finished job
-records and their output logs; queued, running, and failed or interrupted
-migration jobs with pending recovery actions are retained. **Manage failed jobs**
-reads retained run IDs from job output and queues resume actions for Azure, GCP,
-and OpenStack migrations, or discard actions for Azure and OpenStack
-datastore-direct runs.
-The action is created as a new queued job, preserving the original job and its
-log. Runs without an explicit resume or discard hint in the saved output are
-shown without an action.
+records and their output logs. Jobs awaiting recovery or interruption review
+are retained. **Manage failed jobs** uses the saved run ID and local
+checkpoint to offer resume for Azure, GCP, and OpenStack and discard for
+datastore-direct Azure and OpenStack. Older jobs may identify the run in
+their output. For those runs, verify the original source and destination before
+confirming recovery. To recover an older run by entering its ID manually,
+use the CLI with `-e allow_legacy_run_scope=true`.
+
+Recovery creates a new queued job and preserves the original record and log.
+If an interrupted job has no recovery action, check its vCenter and cloud
+artifacts, then use **Mark reviewed** to allow its history to be cleared.
 
 ## Files selected in the forms
 

@@ -14,13 +14,13 @@
   gather_facts: false
 
   vars_files:
+    - vars/paths.yml
     - vars/migration-common.yml
 
   vars:
     migration_target: azure
     export_format: ovf
     resume_run_id: ""
-    artifact_root: "/work/migrate-v2v"
     qemu_img_bin: qemu-img
     # Extra qemu-img convert arguments. -m keeps several coroutines in flight
     # and -W lets them write out of order, which a default single-threaded
@@ -63,6 +63,13 @@
 
     - name: Initialize the Azure migration
       ansible.builtin.import_tasks: tasks/migration/azure/initialize.yml
+
+    - name: Allocate this attempt's conversion workspace
+      ansible.builtin.import_tasks: tasks/migration/common/prepare-conversion.yml
+
+    - name: Use this attempt's conversion workspace
+      ansible.builtin.set_fact:
+        azure_staging_dir: "{{ migration_conversion_workspace.path }}"
 
     - name: Execute the Azure migration
       block:

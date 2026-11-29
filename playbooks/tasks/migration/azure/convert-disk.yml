@@ -41,6 +41,8 @@
   # operator settings and can hold spaces.
   ansible.builtin.shell: |
     set -eu
+    exec 9>{{ (migration_run_dir ~ '/.conversion.lock') | quote }}
+    flock --shared 9
     temporary={{ (azure_staging_dir ~ '/disk-' ~ azure_convert_disk.index ~ '.vhd.tmp') | quote }}
     rm -f "$temporary"
     {{ qemu_img_bin | quote }} convert {{ azure_convert_argv | map('string') | map('quote') | join(' ') }} \

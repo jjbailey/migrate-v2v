@@ -188,7 +188,7 @@ while IFS= read -r script ; do
     else
         fail "$script failed py_compile"
     fi
-done < <(find bin local tests web -type f -name '*.py' -not -path '*/__pycache__/*' 2> /dev/null)
+done < <(find bin local tests web playbooks/action_plugins -type f -name '*.py' -not -path '*/__pycache__/*' 2> /dev/null)
 if [ "$python_checked" -eq 0 ] ; then
     fail "no Python files found to check"
 fi
@@ -304,7 +304,7 @@ PYTHON
     echo "  ok   focused unit tests"
     # After the tests, which re-create bin/ and tests/ caches by importing.
     rm -rf bin/__pycache__ local/__pycache__ tests/__pycache__ \
-        web/__pycache__ web/tests/__pycache__
+        web/__pycache__ web/tests/__pycache__ playbooks/action_plugins/__pycache__
 else
     fail "focused unit tests failed"
 fi

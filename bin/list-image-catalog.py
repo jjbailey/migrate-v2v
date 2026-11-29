@@ -13,24 +13,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from catalog_common import default_catalog_path, read_snapshot, timestamp_sort_key
+from catalog_common import (PROJECT_FIELDS, REGION_FIELD, default_catalog_path, read_snapshot,
+                            timestamp_sort_key)
 
 DEFAULT_CATALOG = default_catalog_path("migration-catalog.json")
 
 def project_values(entry):
-    platform = entry.get("target_platform")
-    fields = {
-        "aws": ("aws_project", "aws_account_id"),
-        "openstack": ("openstack_project", "openstack_project_id"),
-        "gcp": ("gcp_project",),
-        "azure": ("azure_subscription_id",),
-    }.get(platform, ())
+    fields = PROJECT_FIELDS.get(entry.get("target_platform"), ())
     return [str(entry[field]) for field in fields if entry.get(field)]
 
 def region_value(entry):
-    field = {"aws": "aws_region", "openstack": "openstack_region",
-             "gcp": "gcp_import_location", "azure": "azure_location"}.get(
-                 entry.get("target_platform"))
+    field = REGION_FIELD.get(entry.get("target_platform"))
     return entry.get(field, "") if field else ""
 
 def matches(entry, args):
@@ -82,7 +75,7 @@ def print_images(entry, width):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--catalog", type=Path, default=DEFAULT_CATALOG,
-                        help="catalog JSON file (default: $MIGRATE_V2V_CATALOG_DIR/migration-catalog.json, or /work/migrate-v2v/catalogs/migration-catalog.json)")
+                        help="catalog JSON file (default: $MIGRATE_V2V_CATALOG_DIR/migration-catalog.json, or $ARTIFACT_ROOT/catalogs/migration-catalog.json)")
     parser.add_argument("--provider", "--platform", dest="provider",
                         choices=("aws", "gcp", "openstack", "azure"), help="filter by target platform")
     parser.add_argument("--vm-name", help="filter by exact source VM name")

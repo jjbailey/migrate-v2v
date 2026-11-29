@@ -12,6 +12,7 @@
   gather_facts: false
 
   vars_files:
+    - vars/paths.yml
     - vars/migration-common.yml
 
   vars:
@@ -22,7 +23,6 @@
     # set uefi or bios to override.
     openstack_boot_mode: ""
     resume_run_id: ""
-    artifact_root: "/work/migrate-v2v"
     openstack_import_poll_retries: 240
     openstack_import_poll_delay: 15
     # Extra qemu-img convert arguments. -m keeps several coroutines in flight
@@ -54,6 +54,13 @@
 
     - name: Initialize the OpenStack migration
       ansible.builtin.import_tasks: tasks/migration/openstack/initialize.yml
+
+    - name: Allocate this attempt's conversion workspace
+      ansible.builtin.import_tasks: tasks/migration/common/prepare-conversion.yml
+
+    - name: Use this attempt's conversion workspace
+      ansible.builtin.set_fact:
+        openstack_staging_dir: "{{ migration_conversion_workspace.path }}"
 
     - name: Execute the OpenStack migration
       block:

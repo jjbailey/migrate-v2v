@@ -30,17 +30,9 @@ INSTANCE_NAME=$(input "GCP instance name (blank to derive it from $VM_NAME):" "$
 # lookup fails so the caller falls back to manual entry.
 load_gcp_section_choices()
 {
-    local project=$1 flag=$2 kind=$3 current=${4:-} facts args=()
+    local project=$1 flag=$2 kind=$3 current=${4:-} facts
     shift 4
-    [ -x "$script_dir/gcp-project-facts.py" ] || return 1
-    [ -n "$project" ] && args+=("$project")
-    args+=("$flag" "$@")
-    if command -v timeout > /dev/null 2>&1 ; then
-        facts=$(timeout 60 "$script_dir/gcp-project-facts.py" "${args[@]}" --json < /dev/null 2> /dev/null) || return 1
-    else
-        facts=$("$script_dir/gcp-project-facts.py" "${args[@]}" --json < /dev/null 2> /dev/null) || return 1
-    fi
-    [ -n "$facts" ] || return 1
+    facts=$(project_facts_json gcp-project-facts.py "$project" "$flag" "$@") || return 1
     python3 -c '
 import json, sys
 facts = json.loads(sys.argv[1])
@@ -80,32 +72,10 @@ if cur and not any(row.split("\t")[0] == cur for row in out):
 print("\n".join(out))' "$facts" "$current" "$kind" 2> /dev/null
 }
 
-# Single-select GCP picker with manual fallback. Prints the chosen value.
-# _other is first so a known value can be typed without scrolling a long
-# list ; a failed lookup goes straight to manual entry.
+# Single-select GCP picker with manual fallback; see pick_from_facts.
 pick_gcp_value()
 {
-    local title=$1 project=$2 flag=$3 kind=$4 current=$5 default=$6 prompt=$7
-    shift 7
-    local choices args=() tag label state
-    [ -n "$current" ] || current=$default
-    choices=$(load_gcp_section_choices "$project" "$flag" "$kind" "$current" "$@") || choices=""
-    if [ -z "$choices" ] ; then
-        say "Could not list ${kind} for '${project:-auto-select}'.\\n\\nEnter the value manually instead." 9 || true
-        input "$prompt" "$current" && return
-        return 1
-    fi
-    args=(_other "Type manually (skip the list)" OFF)
-    while IFS=$'\t' read -r tag label state ; do
-        [ -n "$tag" ] || continue
-        args+=("$tag" "$label" "$state")
-    done <<< "$choices"
-    tag=$(radio "$title\\n(Select Type manually to enter a known value.)" "${args[@]}") || return 1
-    if [ "$tag" = _other ] ; then
-        input "$prompt" "$current" && return
-        return 1
-    fi
-    printf %s "$tag"
+    pick_from_facts load_gcp_section_choices "$@"
 }
 
 while : ; do
@@ -185,18 +155,10 @@ say "Launch summary for $VM_NAME
 
 file=$(mktemp "${TMPDIR:-/tmp}/launch-gcp.XXXXXX")
 dialog_tmp_files+=("$file")
-{
-    printf '#!/bin/bash\n'
-    emit_runtime_path_exports
-    for pair in "ARTIFACT_ROOT=$ARTIFACT_ROOT" "MIGRATE_V2V_VAULT_DIR=$MIGRATE_V2V_VAULT_DIR" "MIGRATE_V2V_CATALOG_DIR=$MIGRATE_V2V_CATALOG_DIR" \
+write_command "$file" launch-gcp-instance.sh "ARTIFACT_ROOT=$ARTIFACT_ROOT" "MIGRATE_V2V_VAULT_DIR=$MIGRATE_V2V_VAULT_DIR" "MIGRATE_V2V_CATALOG_DIR=$MIGRATE_V2V_CATALOG_DIR" \
         "VM_NAME=$VM_NAME" "MIGRATION_ID=$MIGRATION_ID" "GUEST_PROBE=$GUEST_PROBE" "GCP_ZONE=$GCP_ZONE" "GCP_MACHINE_TYPE=$GCP_MACHINE_TYPE" \
         "GCP_NETWORK=$GCP_NETWORK" "GCP_SUBNETWORK=$GCP_SUBNETWORK" "GCP_TAGS_JSON=$GCP_TAGS_JSON" \
         "GCP_NO_ADDRESS=$GCP_NO_ADDRESS" "GCP_TARGET_PROJECT=$GCP_TARGET_PROJECT" \
         "GCP_SSH_USER=$GCP_SSH_USER" "GCP_SSH_KEY_FILE=$GCP_SSH_KEY_FILE" \
-        "INSTANCE_NAME=$INSTANCE_NAME" ; do
-        printf 'export %s=%s\n' "${pair%%=*}" "$(quote "${pair#*=}")"
-    done
-    printf '%s\n' "$(quote "$script_dir/launch-gcp-instance.sh")"
-} > "$file"
-chmod +x "$file"
+        "INSTANCE_NAME=$INSTANCE_NAME"
 finish "$file" "$VM_NAME"

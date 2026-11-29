@@ -1,0 +1,10 @@
+---
+# playbooks/tasks/migration/common/prepare-conversion.yml
+# vim: set tabstop=2 shiftwidth=2 expandtab:
+
+- name: Prepare an isolated staging directory after previous conversions stop
+  migration_run:
+    operation: prepare_conversion
+    run_dir: "{{ migration_run_dir }}"
+  register: migration_conversion_workspace
+

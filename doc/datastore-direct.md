@@ -184,7 +184,8 @@ size, written sparse, so it costs only the used blocks on the controller.
 The Azure path shares `initialize`, `prepare-disks`, `import`, and
 `import-disk` with the OVF method; `export_format: datastore` selects
 `azure/convert-disk-vddk.yml` instead of `convert-disk.yml` and skips the OVF
-VMDK checks. Tested end to end with the `vddk` backend on the same two-disk
+VMDK checks. That file and its OpenStack counterpart only set the output
+format and path; the nbdkit stream itself is `common/convert-disk-vddk.yml`. Tested end to end with the `vddk` backend on the same two-disk
 Debian VM (UEFI, so a V2 image); resume, discard, and the `curl` backend have
 not been exercised against Azure.
 
@@ -245,6 +246,12 @@ it found nothing at all for that run ID and VM name. The last usually means a
 mistyped `DISCARD_RUN_ID` or `VM_NAME`, or a run already discarded.
 (Passing `-e discard_failed_artifacts=true` to a new run does not touch an
 earlier one.)
+
+Resume and discard verify the original source, method, artifact directory, and
+cloud destination before touching retained resources. Completed runs are
+protected from discard. For an older run with no recorded scope, verify its
+original settings and add `-e allow_legacy_run_scope=true` to the CLI recovery
+command. This records the scope for future recovery attempts.
 
 A resume reads the disks the way the failed run did, using the
 `transfer_backend` its manifest records; `auto` follows the recorded value
@@ -396,24 +403,28 @@ implemented: they would also need the snapshot's change ID saved in the catalog.
 | File                                                                                                      | Role                                                                                    |
 | --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | `playbooks/migrate-azure-vm-vddk.yml`, `bin/migrate-azure-vm-vddk.sh`, `bin/migrate-azure-vddk-dialog.sh` | Azure entry playbook, wrapper, and guided front end                                     |
-| `playbooks/tasks/migration/azure/{preflight,convert-disk,discard}-vddk.yml`                               | Azure preflight, per-disk stream to fixed VHD, and discard lookup                       |
+| `playbooks/tasks/migration/azure/{preflight,convert-disk,discard}-vddk.yml`                               | Azure preflight, per-disk fixed-VHD settings for the shared stream, and discard lookup  |
 | `playbooks/migrate-openstack-vm-vddk.yml`                                                                 | entry playbook and settings                                                             |
 | `bin/migrate-openstack-vm-vddk.sh`, `bin/migrate-openstack-vddk-dialog.sh`                                | wrapper and guided front end                                                            |
-| `playbooks/tasks/migration/openstack/{initialize,preflight,import,import-disk,convert-disk}-vddk.yml`     | OpenStack per-disk stream, convert, and upload                                          |
+| `playbooks/tasks/migration/openstack/{initialize,preflight,import,convert-disk}-vddk.yml`                 | OpenStack per-disk stream settings and the datastore-direct import loop                 |
+| `playbooks/tasks/migration/openstack/import-disk.yml`                                                     | per-disk convert and upload, shared with the OVF method                                 |
 | `playbooks/tasks/migration/openstack/guest-convert*-vddk.yml`                                             | optional virt-v2v-in-place setup, pre-snapshot checks, disk conversion, and compression |
 | `bin/inspect-vm.py`                                                                                       | builds the disk manifest from `govc vm.info -json`; refuses unsupported disks           |
 | `bin/enable-cbt.py`                                                                                       | optional CBT helper                                                                     |
 | `playbooks/tasks/migration/common/prepare-source-manifest.yml`                                            | snapshot and manifest                                                                   |
 | `playbooks/tasks/migration/common/snapshot-ref-vddk.yml`                                                  | the snapshot's reference for VixDiskLib                                                 |
 | `playbooks/tasks/migration/common/{preflight,resume,cleanup}-vddk.yml`                                    | copies of the OVF method's tasks without the OVF/clone assumptions                      |
+| `playbooks/tasks/migration/common/convert-disk-vddk.yml`                                                  | the nbdkit stream and qemu-img conversion both clouds use                               |
 | `playbooks/tasks/migration/common/check-curl-disks-vddk.yml`                                              | the `curl` backend's disk checks, run before the snapshot and again on a `curl` resume  |
 | `playbooks/tasks/migration/common/{select-backend,stop-streams}-vddk.yml`                                 | nbdkit and backend choice; stopping streams after a failure                             |
 
-The `-vddk` task files are deliberate copies of their OVF counterparts, so each
-method can change without touching the other. A fix to the shared upload or
-overlap logic should be considered for both. The tasks that need no change
-(`check-image`, `record-image`, `build-catalog-entry`, `append-catalog`,
-`load-manifest`, `validate-disk-order`, `openstack/cleanup`) are imported as is.
+Most `-vddk` task files are deliberate copies of their OVF counterparts, so each
+method can change without touching the other. A fix to the shared overlap
+logic should be considered for both. The per-disk upload
+(`openstack/import-disk.yml`) is shared instead: each method's `import` passes
+the conversion tasks to use. The tasks that need no change (`check-image`,
+`record-image`, `build-catalog-entry`, `append-catalog`, `load-manifest`,
+`validate-disk-order`, `openstack/cleanup`) are imported as is.
 
 The catalog entry keeps a `clone_name` field because the catalog and its readers
 key on it; here it is only an identifier (`<vm>-openstack-vddk-<run id>`), and no

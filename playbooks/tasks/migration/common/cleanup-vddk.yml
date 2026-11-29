@@ -248,6 +248,18 @@
     - discard_found_anything | bool
     - (discard_unremoved_artifacts | default([]) | length > 0) or (discard_snapshot_left | bool)
 
+- name: Persist a verified discard for future recovery checks
+  migration_run:
+    operation: discard
+    state_path: "{{ migration_run_guard.state_path }}"
+  when:
+    - migration_run_guard.state_path is defined
+    - migration_discard_only | default(false) | bool
+    - discard_lookup_complete | default(false) | bool
+    - (discard_found_anything | bool) or (discard_allow_empty | default(false) | bool)
+    - discard_unremoved_artifacts | default([]) | length == 0
+    - not (discard_snapshot_left | bool)
+
 - name: Report the discarded run
   vars:
     discard_snapshot_text: >-

@@ -107,6 +107,32 @@ class HttpTests(unittest.TestCase):
         self.assertIn(("--subnet", "subnet-one"), calls)
         self.assertFalse(missing)
 
+    def test_azure_form_suggests_vm_sizes_and_allows_manual_fallback(self):
+        def query(cloud, project, *flags):
+            self.assertEqual((cloud, project), ("azure", "site"))
+            if flags == ("--keypairs",):
+                return {"keypairs": [{"name": "cloud"}]}
+            if flags == ("--vm-sizes",):
+                return {"vm_sizes": [{"name": "Standard_D4s_v5", "vcpus": "4", "memory_gib": "16"}]}
+            self.fail(f"Unexpected lookup {flags}")
+
+        with patch.object(app, "targets", return_value=["site"]), \
+             patch.object(app, "catalog_vms", return_value=[]), \
+             patch.object(facts, "query", side_effect=query) as lookup:
+            posted = {"AZURE_TARGET_PROJECT": "site"}
+            form = app.form_html("launch", "azure", "standard", "token", posted=posted)
+            self.assertIn('list="choices_AZURE_VM_SIZE"', form)
+            self.assertIn('value="Standard_D4s_v5" label="Standard_D4s_v5 · 4 vCPU, 16 GiB"', form)
+            form = app.form_html("launch", "azure", "standard", "token",
+                                 posted={**posted, "AZURE_VM_SIZE": "Standard_D8s_v5"})
+            self.assertIn('name="AZURE_VM_SIZE" type="text" value="Standard_D8s_v5"', form)
+
+            lookup.side_effect = lambda cloud, project, *flags: query(cloud, project, *flags) if flags == ("--keypairs",) else None
+            fallback = app.form_html("launch", "azure", "standard", "token", posted=posted)
+            self.assertNotIn('list="choices_AZURE_VM_SIZE"', fallback)
+            self.assertIn("Could not load VM sizes. Enter known values manually.", fallback)
+            self.assertIn('list="choices_AZURE_SSH_KEY_NAME"', fallback)
+
     def test_gcp_choices_follow_zone_and_network(self):
         calls = []
         def query(cloud, project, *flags):

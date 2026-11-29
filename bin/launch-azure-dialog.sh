@@ -21,16 +21,8 @@ source "$script_dir/launch-dialog-common.sh"
 # password fails fast instead of prompting inside the dialog.
 load_azure_keypair_choices()
 {
-    local project=$1 current=${2:-} facts args=()
-    [ -x "$script_dir/azure-project-facts.py" ] || return 1
-    [ -n "$project" ] && args+=("$project")
-    args+=(--keypairs)
-    if command -v timeout > /dev/null 2>&1 ; then
-        facts=$(timeout 60 "$script_dir/azure-project-facts.py" "${args[@]}" --json < /dev/null 2> /dev/null) || return 1
-    else
-        facts=$("$script_dir/azure-project-facts.py" "${args[@]}" --json < /dev/null 2> /dev/null) || return 1
-    fi
-    [ -n "$facts" ] || return 1
+    local project=$1 current=${2:-} facts
+    facts=$(project_facts_json azure-project-facts.py "$project" --keypairs) || return 1
     python3 -c '
 import json, sys
 try:
@@ -58,6 +50,21 @@ if cur and not any(row.split("\t")[0] == cur for row in out):
 print("\n".join(out))' "$facts" "$current" 2> /dev/null
 }
 
+load_azure_vm_size_choices()
+{
+    local project=$1 flag=$2 current=$4 facts
+    facts=$(project_facts_json azure-project-facts.py "$project" "$flag") || return 1
+    python3 -c '
+import json, sys
+current = sys.argv[1]
+for size in json.load(sys.stdin).get("vm_sizes", []):
+    name = size["name"]
+    label = ", ".join(f"{size[key]} {unit}" for key, unit in
+                      (("vcpus", "vCPU"), ("memory_gib", "GiB")) if size.get(key))
+    print(name, label or "VM size", "ON" if name == current else "OFF", sep="\t")
+' "$current" <<< "$facts" 2> /dev/null
+}
+
 AZURE_TARGET_PROJECT=$(choose_target "Which Azure subscription should this VM launch into?" "$MIGRATE_V2V_VAULT_DIR/azure.yml" azure_projects "${AZURE_TARGET_PROJECT:-}") || abort
 choose_vm_required azure Azure "$AZURE_TARGET_PROJECT" || abort
 GUEST_PROBE=${GUEST_PROBE:-false}
@@ -66,7 +73,11 @@ if yesno "Wait for SSH TCP port 22 after launch?\n\nThis checks network reachabi
 fi
 
 INSTANCE_NAME=$(input "Azure VM name (blank to derive it from $VM_NAME):" "${INSTANCE_NAME:-}") || abort
-AZURE_VM_SIZE=$(input_required "VM size:" "${AZURE_VM_SIZE:-Standard_B2s_v2}" "The VM size cannot be empty.") || abort
+AZURE_VM_SIZE=$(pick_from_facts load_azure_vm_size_choices "Which VM size should the instance use?" \
+    "$AZURE_TARGET_PROJECT" "--vm-sizes" "VM sizes" "${AZURE_VM_SIZE:-}" "Standard_B2s_v2" "VM size:") || abort
+if [ -z "${AZURE_VM_SIZE//[[:space:]]/}" ] ; then
+    AZURE_VM_SIZE=$(input_required "VM size:" "" "The VM size cannot be empty.") || abort
+fi
 
 # The playbook creates these in the vault's resource group only when missing,
 # so the defaults give every launch one shared network.
@@ -152,19 +163,11 @@ say "Launch summary for $VM_NAME
 
 file=$(mktemp "${TMPDIR:-/tmp}/launch-azure.XXXXXX")
 dialog_tmp_files+=("$file")
-{
-    printf '#!/bin/bash\n'
-    emit_runtime_path_exports
-    for pair in "ARTIFACT_ROOT=$ARTIFACT_ROOT" "VM_NAME=$VM_NAME" "MIGRATION_ID=$MIGRATION_ID" "GUEST_PROBE=$GUEST_PROBE" "AZURE_TARGET_PROJECT=$AZURE_TARGET_PROJECT" \
+write_command "$file" launch-azure-instance.sh "ARTIFACT_ROOT=$ARTIFACT_ROOT" "VM_NAME=$VM_NAME" "MIGRATION_ID=$MIGRATION_ID" "GUEST_PROBE=$GUEST_PROBE" "AZURE_TARGET_PROJECT=$AZURE_TARGET_PROJECT" \
         "MIGRATE_V2V_VAULT_DIR=$MIGRATE_V2V_VAULT_DIR" "MIGRATE_V2V_CATALOG_DIR=$MIGRATE_V2V_CATALOG_DIR" \
         "AZURE_VM_SIZE=$AZURE_VM_SIZE" "AZURE_VNET_NAME=$AZURE_VNET_NAME" \
         "AZURE_SUBNET_NAME=$AZURE_SUBNET_NAME" "AZURE_NSG_NAME=$AZURE_NSG_NAME" \
         "AZURE_NO_PUBLIC_IP=$AZURE_NO_PUBLIC_IP" "AZURE_ADMIN_USERNAME=$AZURE_ADMIN_USERNAME" \
         "AZURE_SSH_KEY_NAME=$AZURE_SSH_KEY_NAME" "AZURE_SSH_KEY_FILE=$AZURE_SSH_KEY_FILE" \
-        "INSTANCE_NAME=$INSTANCE_NAME" "AZURE_SSH_SOURCE_PREFIX=$AZURE_SSH_SOURCE_PREFIX" ; do
-        printf 'export %s=%s\n' "${pair%%=*}" "$(quote "${pair#*=}")"
-    done
-    printf '%s\n' "$(quote "$script_dir/launch-azure-instance.sh")"
-} > "$file"
-chmod +x "$file"
+        "INSTANCE_NAME=$INSTANCE_NAME" "AZURE_SSH_SOURCE_PREFIX=$AZURE_SSH_SOURCE_PREFIX"
 finish "$file" "$VM_NAME"

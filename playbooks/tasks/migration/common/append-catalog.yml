@@ -25,3 +25,9 @@
   ansible.builtin.set_fact:
     migration_succeeded: true
 
+- name: Persist completion for future recovery checks
+  migration_run:
+    operation: complete
+    state_path: "{{ migration_run_guard.state_path }}"
+  when: migration_run_guard.state_path is defined
+
