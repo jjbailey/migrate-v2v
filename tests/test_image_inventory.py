@@ -4,7 +4,6 @@
 
 """Exercise image deletion with local catalogs and fake cloud clients."""
 
-import importlib.util
 import json
 import sys
 import tempfile
@@ -22,7 +21,11 @@ from image_providers import AwsImages, AzureImages, GcpImages, OpenStackImages
 
 # AzureImages imports the Azure SDK when it runs; CI installs it only in the
 # container image (requirements-container-azure.txt).
-HAVE_AZURE_SDK = importlib.util.find_spec("azure.core") is not None
+try:
+    import azure.core  # noqa: F401
+    HAVE_AZURE_SDK = True
+except ImportError:
+    HAVE_AZURE_SDK = False
 
 AWS = {"target_platform": "aws", "status": "completed", "vm_name": "web",
        "clone_name": "web-123", "ami_id": "ami-01234abc",
