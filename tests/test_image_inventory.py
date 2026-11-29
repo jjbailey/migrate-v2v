@@ -4,6 +4,7 @@
 
 """Exercise image deletion with local catalogs and fake cloud clients."""
 
+import importlib.util
 import json
 import sys
 import tempfile
@@ -18,6 +19,10 @@ from catalog_common import exclusive_lock
 from image_inventory import (delete_image_set, deletion_lock_path, guard_launch, image_key,
                              image_resources, inventory, set_retained)
 from image_providers import AwsImages, AzureImages, GcpImages, OpenStackImages
+
+# AzureImages imports the Azure SDK when it runs; CI installs it only in the
+# container image (requirements-container-azure.txt).
+HAVE_AZURE_SDK = importlib.util.find_spec("azure.core") is not None
 
 AWS = {"target_platform": "aws", "status": "completed", "vm_name": "web",
        "clone_name": "web-123", "ami_id": "ami-01234abc",
@@ -114,6 +119,7 @@ class ProviderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "original account"):
             backend.prepare()
 
+    @unittest.skipUnless(HAVE_AZURE_SDK, "needs the Azure SDK")
     def test_azure_uses_recorded_image_and_snapshot_and_validates_tags(self):
         azure = {"azure_location": "West US 2", "snapshot_name": "ansible-azure-snap-123"}
         base = "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute"
