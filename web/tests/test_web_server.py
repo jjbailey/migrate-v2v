@@ -314,6 +314,31 @@ class JobPageTests(IsolatedState):
         self.assertIn("Images deleted", self.request("GET", "/maintenance/images", cookie=cookie).body)
         self.assertFalse(app.catalog_migrations("aws"))
 
+    def test_printable_image_inventory_matches_the_cli_filter(self):
+        completed = {"target_platform": "aws", "status": "completed", "vm_name": "kept-vm",
+                     "aws_region": "us-west-2", "aws_account_id": "123456789012",
+                     "ami_id": "ami-0aaa1111", "image_retained": True}
+        retired = {"target_platform": "openstack", "status": "retired", "vm_name": "gone-vm",
+                   "openstack_image_ids": ["7acd50f1-3ad7-4d04-bf6d-c8cc5c17ba41"]}
+        (self.catalogs / "migration-catalog.json").write_text(
+            json.dumps({"schema_version": 1, "migrations": [completed, retired]}))
+        cookie = self.session()
+        self.assertIn('href="/maintenance/images/print"',
+                      self.request("GET", "/maintenance/images", cookie=cookie).body)
+        response = self.request("GET", "/maintenance/images/print", cookie=cookie)
+        self.assertEqual(response.status, 200)
+        self.assertIn("ami-0aaa1111", response.body)
+        self.assertIn("Retained", response.body)
+        self.assertIn("1 entries (completed image sets)", response.body)
+        self.assertNotIn("gone-vm", response.body)
+        everything = self.request("GET", "/maintenance/images/print?status=all", cookie=cookie).body
+        self.assertIn("gone-vm", everything)
+        self.assertIn("7acd50f1-3ad7-4d04-bf6d-c8cc5c17ba41", everything)
+
+    def test_printable_image_inventory_without_a_catalog(self):
+        body = self.request("GET", "/maintenance/images/print", cookie=self.session()).body
+        self.assertIn("No matching catalog entries.", body)
+
     def test_overview_icons_have_no_duplicate_ids(self):
         body = self.request("GET", "/", cookie=self.session()).body
         self.assertNotIn('id="aws"', body)

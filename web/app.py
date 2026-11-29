@@ -1309,6 +1309,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, maintenance_jobs(user, csrf, cleared, log_errors))
         if path == "/maintenance/images":
             return self.send(200, maintenance_images(user, csrf))
+        if path == "/maintenance/images/print":
+            show_all = parse_qs(urlsplit(self.path).query).get("status", [""])[-1] == "all"
+            return self.send(200, maintenance_images_print(user, csrf, show_all))
         image_match = re.fullmatch(r"/maintenance/images/([0-9a-f]{64})/delete", path)
         if image_match:
             try:
@@ -1581,8 +1584,57 @@ def maintenance_images(user, token, error=""):
     )
     body = f'''<div class="page-heading"><div><h1>Migration image inventory</h1>
 <p>Retain sets you want to protect. Deletion requires confirmation and runs through the job queue.</p></div>
-<a class="back" href="/maintenance">← Maintenance</a></div>{warning}{table}'''
+<div class="catalog-actions"><a class="back" href="/maintenance/images/print">Printable inventory</a>
+<a class="back" href="/maintenance">← Maintenance</a></div></div>{warning}{table}'''
     return page("Migration image inventory", body, user, token)
+
+def inventory_summary_fields(entry):
+    fields = migration_summary_fields(entry)
+    if entry.get("image_retained") is True:
+        fields.insert(1, ("Retained", "yes"))
+    return fields
+
+def maintenance_images_print(user, token, show_all=False):
+    """Printable image inventory: the web counterpart of bin/list-image-catalog.py."""
+    catalog, error = load_catalog_document("migration-catalog.json", "migrations")
+    entries = catalog.get("migrations", []) if catalog else []
+    if not show_all:
+        entries = [entry for entry in entries if entry.get("status") == "completed"]
+    # Same order as list-image-catalog.py: by VM name, then newest migration first.
+    entries = sorted(entries, key=lambda entry: timestamp_sort_key(entry.get("migrated_at")), reverse=True)
+    entries.sort(key=lambda entry: str(entry.get("vm_name", "")))
+    groups = {}
+    for entry in entries:
+        groups.setdefault(str(entry.get("target_platform") or "unknown").lower(), []).append(entry)
+
+    scope = "all statuses" if show_all else "completed image sets"
+    meta = [f"{len(entries)} entries ({scope})"]
+    if catalog and catalog.get("generated_at"):
+        meta.append(f'catalog updated {esc(catalog["generated_at"])}')
+    metadata = '<p class="catalog-meta">' + ' · '.join(meta) + '</p>'
+    error_html = f'<div class="alert">Could not read catalog: {esc(error)}</div>' if error else ""
+
+    ordered = list(CLOUDS) + sorted(provider for provider in groups if provider not in CLOUDS)
+    sections = []
+    for provider in ordered:
+        rows = groups.get(provider)
+        if not rows:
+            continue
+        label = cloud_name(provider) if provider in CLOUDS else provider.title()
+        sections.append(f'''<section class="provider-section"><div class="provider-heading"><h2>{esc(label)}</h2>
+<span>{len(rows)} image sets</span></div>{catalog_records('Migration', rows, inventory_summary_fields)}</section>''')
+    if not sections and not error_html:
+        sections.append('<div class="panel empty">No matching catalog entries.</div>')
+
+    toggle = ('<a class="back" href="/maintenance/images/print">Completed only</a>' if show_all
+              else '<a class="back" href="/maintenance/images/print?status=all">Include all statuses</a>')
+    body = f'''<div class="page-heading no-print"><div><div class="eyebrow">MAINTENANCE / IMAGES</div><h1>Printable image inventory</h1>
+<p>Migration image sets grouped by cloud provider. Use your browser’s Print command to print or save as PDF.</p></div>
+<div class="catalog-actions">{toggle}<a class="back" href="/maintenance/images">← Image inventory</a></div></div>
+<div class="no-print">{metadata}</div>
+<div class="print-heading"><h1>Migration image inventory</h1>{metadata}</div>
+{error_html}{''.join(sections)}'''
+    return page("Print image inventory", body, user, token)
 
 def confirm_image_deletion(user, token, key, error=""):
     entry = inventory(migration_catalog_path()).get(key)
