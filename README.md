@@ -1244,7 +1244,6 @@ The playbook still supports custom cloud-init user-data for other
 initialization tasks. Set exactly one of:
 
 - `-e openstack_user_data_file=path/to/cloud-config.yml` for your own file;
-
 - `-e openstack_user_data='#cloud-config ...'` for inline content.
 
 The two explicit sources are mutually exclusive. `openstack_dhcp_user_data`
@@ -1496,6 +1495,7 @@ and access to that object:
 aws ec2 import-image --region <region> --role-name <vmimport-role> \
   --description "Retry <vm-name>" \
   --disk-containers '[{"Format":"OVA","UserBucket":{"S3Bucket":"<bucket>","S3Key":"<key>"}}]'
+
 aws ec2 describe-import-image-tasks --region <region> \
   --import-task-ids <import-task-id>
 ```
@@ -1634,8 +1634,17 @@ tracks only current state, this one accumulates - AWS never
 retires an AMI behind your back the way, say, an in-place vSphere template
 gets overwritten, so an older record for the same `vm_name` is still a valid,
 independently deployable AMI and stays in the file. Only an exact rerun of
-the same `import_task_id` replaces its own prior entry. Look here rather than
+the same `import_task_id` replaces its own prior entry. Such a rerun keeps
+the prior entry's retention flag, and it is refused when the controller is
+deleting or has deleted that entry's images. Look here rather than
 scrolling back through playbook output to find an AMI ID.
+
+The web controller's image inventory
+([web/README.md](web/README.md#manage-migration-images)) adds lifecycle fields
+to these rows: `image_retained` protects a set from deletion, `status:
+retiring` marks a deletion that has started but not finished, and `status:
+retired` with `image_retired_at` keeps a deleted set as migration history.
+Lookups and launches use only `completed` rows.
 
 Browse the migrated images with `bin/list-image-catalog.py` (no cloud credentials
 or API calls needed). It reads the runtime migration catalog by default and
@@ -1975,6 +1984,7 @@ migrate-v2v/
 │   ├── aws-project-facts.py     # Subnets, security groups, keypairs for one AWS account/region
 │   ├── azure-project-facts.py   # SSH public keys and regional VM sizes for Azure
 │   ├── check-artifact-space.py  # Estimates local artifact space from a source VM (preflight check)
+│   ├── delete-migration-images.py  # Deletes one image set for a controller deletion job
 │   ├── enable-cbt.py            # Enables Changed Block Tracking without a power cycle
 │   ├── gcp-project-facts.py     # Zones, machine types, networks, subnetworks for one GCP project
 │   ├── inspect-ova.py           # OVA inspection
@@ -1993,6 +2003,7 @@ migrate-v2v/
 │   ├── migrate-openstack-vm-vddk.sh      # Datastore-direct OpenStack migration wrapper
 │   ├── openstack-project-facts.py # Images, flavors, security groups, networks, keys, quotas for one project
 │   ├── reconcile-catalog-*.py   # Removes catalog entries gone from AWS, Azure, GCP, or OpenStack
+│   ├── image_inventory.py, image_providers.py  # Image-set retention and per-cloud deletion
 │   ├── *-common.sh, catalog_common.py, vault_common.py, lookup_migration_common.py, table_common.py  # Shared helpers
 │   ├── exec-with-stdin-env.sh   # Passes secrets to a child process on stdin
 │   ├── run-playbook.sh          # Playbook runner (cd's to the repo, calls ansible-run.sh)
