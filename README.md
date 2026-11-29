@@ -1759,7 +1759,8 @@ resource identity replaces its own prior entry.
 
 Reconciliation removes stale catalog entries when images or deployments were
 deleted outside this repository. Run the appropriate script with `--dry-run`
-first. The scripts do not delete cloud resources.
+first. The scripts do not delete cloud resources. They preserve migration
+history recorded when the web controller deletes an image set.
 
 | Destination | Script                               | Scope              |
 | ----------- | ------------------------------------ | ------------------ |
@@ -1780,8 +1781,8 @@ credentials take precedence over the [AWS vault](doc/vaults.md#credentials-for-t
 Reconcile the catalogs against Azure with `bin/reconcile-catalog-azure.py`
 when migrated images, snapshots, or launched VMs may have been removed outside
 this repository. It removes completed migration rows whose managed images or
-snapshots are gone, active deployment rows whose Azure VMs are gone, and rows
-already marked `retired` from either catalog. It never deletes cloud resources.
+snapshots are gone, active deployment rows whose Azure VMs are gone, and
+legacy rows already marked `retired` from either catalog. It never deletes cloud resources.
 It scopes one subscription per run (inferred when the catalogs hold one, else
 `--subscription`, alias `--project`), verifies each migration image or snapshot
 ID belongs to that subscription, and refuses unusually large removals unless
@@ -1846,8 +1847,8 @@ Cinder IDs are per region. Older rows with no recorded `openstack_region`
 could belong to any region, where their resources would look missing from
 here, so they are skipped: each is reported on a "skipping ... no
 openstack_region recorded" line and is neither checked nor removed. Such a
-row already marked `retired` is still removed, because that goes by status
-rather than by a resource lookup. The `--force` threshold counts only the
+legacy row already marked `retired` is still removed by status. The
+`--force` threshold counts only the
 rows that are checked.
 
 When none of the project's rows records a region (a single-region cloud whose

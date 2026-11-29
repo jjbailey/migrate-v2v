@@ -106,6 +106,27 @@ Recovery creates a new queued job and preserves the original record and log.
 If an interrupted job has no recovery action, check its vCenter and cloud
 artifacts, then use **Mark reviewed** to allow its history to be cleared.
 
+### Manage migration images
+
+The fourth Maintenance panel lists migration image sets and the launches
+recorded for each. **Retain** protects a set from deletion in the controller.
+**Allow deletion** removes that protection. Image sets stay available until an
+operator reviews their destination and resource IDs and confirms deletion.
+
+A deletion job removes the cataloged boot image and associated data images
+or snapshots. On AWS it deregisters the AMI and asks EC2 to remove its backing
+snapshots. Shared snapshots are kept. The operation uses the destination's
+vault credentials and their cloud read and delete permissions. Existing
+deployment records and instances stay in place. Check any workflows that
+depend on the images for rebuilds or recovery before confirming.
+
+Deleted image sets remain in the inventory as migration history. Catalog
+reconciliation preserves those records. A set with an incomplete deletion
+is unavailable for new launches and can be retried from the inventory.
+Before deleting, the controller verifies cloud scope and ownership. Older
+catalog entries with insufficient identifiers are visible in the inventory and
+may require cleanup through the provider.
+
 ## Files selected in the forms
 
 Files selected in the web forms (SSH public keys, a vCenter CA bundle,

@@ -65,6 +65,9 @@
     deployment_catalog_path: "{{ catalog_dir }}/deployment-catalog.json"
 
   tasks:
+    - name: Coordinate launches and image deletion
+      ansible.builtin.import_tasks: tasks/lock-catalog-images.yml
+
     # Bare -e key=[...] arrives as a string, and Ansible extra-vars cannot be
     # overridden by set_fact. Decode list-shaped inputs into the `azure` mapping
     # (not an extra-var) and use azure.* for the rest of this play. Same idiom

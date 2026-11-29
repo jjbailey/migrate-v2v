@@ -51,6 +51,9 @@
     deployment_catalog_path: "{{ catalog_dir }}/deployment-catalog.json"
 
   tasks:
+    - name: Coordinate launches and image deletion
+      ansible.builtin.import_tasks: tasks/lock-catalog-images.yml
+
     # One run targets one project; the vault holds all of them. Select with
     # -e openstack_target_project=<name> matching a key in openstack_projects.
     # A legacy single-project vault holding only openstack_auth still works.

@@ -1,0 +1,9 @@
+---
+# playbooks/tasks/lock-catalog-images.yml
+# vim: set tabstop=2 shiftwidth=2 expandtab:
+
+- name: Keep catalog images available while this launch is running
+  migration_run:
+    operation: guard_launch
+    catalog: "{{ migration_catalog_path }}"
+

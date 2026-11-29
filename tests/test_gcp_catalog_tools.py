@@ -296,8 +296,9 @@ class GcpReconcileMainTests(unittest.TestCase):
         return sorted(row["vm_name"] for row in json.loads(path.read_text())[list_key])
 
     def test_removes_stale_and_retired_rows_only(self):
+        history = {**migration("history", status="retired"), "image_retired_at": "2026-11-28T00:00:00Z"}
         self.write(
-            [migration("gone"), migration("kept"), migration("old", status="retired"),
+            [migration("gone"), migration("kept"), migration("old", status="retired"), history,
              migration("other", project="proj-b")],
             [deployment("gone"), deployment("kept"), deployment("kept-2"),
              deployment("old", status="retired")])
@@ -307,7 +308,7 @@ class GcpReconcileMainTests(unittest.TestCase):
         status, output = self.run_main("--project-id", "proj-a", session=session)
         self.assertEqual(status, 0)
         self.assertIn("removed 2 migration and 2 deployment entries", output)
-        self.assertEqual(self.names(self.migrations, "migrations"), ["kept", "other"])
+        self.assertEqual(self.names(self.migrations, "migrations"), ["history", "kept", "other"])
         self.assertEqual(self.names(self.deployments, "deployments"), ["kept", "kept-2"])
 
     def test_dry_run_writes_nothing(self):

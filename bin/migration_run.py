@@ -52,7 +52,7 @@ def catalog_has_completed_run(path, target, run_id):
     catalog = load_or_init_catalog(path, "migrations")
     return any(
         entry.get("target_platform") == target
-        and entry.get("status") == "completed"
+        and entry.get("status") in ("completed", "retiring", "retired")
         and any(str(entry.get(key, "")).endswith(f"-{run_id}")
                 for key in ("snapshot_name", "clone_name"))
         for entry in catalog["migrations"]
