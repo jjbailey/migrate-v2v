@@ -139,8 +139,13 @@ def wrapper_path(mode: str, cloud: str, method: str = "standard") -> Path:
             raise ValueError(f"Missing wrapper in {dialog}")
         name = match.group(1)
     else:
-        matches = re.findall(r'\$script_dir/(launch-[\w.-]+\.sh)', source)
-        if not matches:
+        # The dialog sources launch-dialog-common.sh, which also matches the
+        # script_dir pattern. Read the command passed to write_command instead
+        # so the controller runs the provider's instance wrapper.
+        match = re.search(
+            r'^\s*write_command\s+"\$file"\s+(launch-[\w.-]+\.sh)\b',
+            source, re.M)
+        if not match:
             raise ValueError(f"Missing wrapper in {dialog}")
-        name = matches[-1]
+        name = match.group(1)
     return BIN / name
