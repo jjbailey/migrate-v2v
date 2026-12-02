@@ -5,8 +5,8 @@
 """Exercise the Azure datastore-direct discard's blob lookup without Azure."""
 
 import copy
-import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +14,9 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from playbook_support import needs_ansible_playbook  # noqa: E402
 DISCARD_TASKS = yaml.safe_load(
     (ROOT / "playbooks/tasks/migration/azure/discard-vddk.yml").read_text())[0]["block"]
 BLOB_MODULE = (Path.home() / ".ansible/collections/ansible_collections/azure/azcollection"
@@ -42,7 +45,7 @@ STUB_FACTS = {"ansible.builtin.set_fact": {
     "azure_discard_storage_account": {"storageaccounts": [{"name": "account"}]},
 }}
 
-@unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook is required")
+@needs_ansible_playbook()
 class AzureDiscardLookupTests(unittest.TestCase):
     def run_tasks(self, tasks):
         with tempfile.TemporaryDirectory() as directory:

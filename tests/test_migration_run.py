@@ -7,7 +7,6 @@
 import fcntl
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,8 +17,10 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import migration_run
+from playbook_support import needs_ansible_playbook  # noqa: E402
 
 class MigrationRunTests(unittest.TestCase):
     def setUp(self):
@@ -79,7 +80,7 @@ class MigrationRunTests(unittest.TestCase):
         self.assertFalse(first.exists())
         self.assertTrue(legacy.is_dir())
 
-    @unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook is required")
+    @needs_ansible_playbook()
     def test_ansible_controller_holds_claim_until_exit(self):
         play = self.root / "play.yml"
         started = self.root / "started"

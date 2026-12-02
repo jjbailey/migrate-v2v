@@ -6,6 +6,10 @@
 # would still print "Validation passed." and exit 0. Do not remove.
 set -euo pipefail
 
+# VALIDATE_FAST=1 skips the unit tests that run the real ansible-playbook
+# (tests/playbook_support.py), which take most of a full run. Use it for a
+# quick check while working; run the full gate before submitting.
+
 # Resolve path settings while the caller's working directory is still active.
 # The rest of this script changes to the repository root.
 for validate_path_var in \
@@ -193,6 +197,19 @@ if [ "$python_checked" -eq 0 ] ; then
     fail "no Python files found to check"
 fi
 
+echo "== pyflakes =="
+# Unused imports and variables, undefined names. CI installs pyflakes; a
+# local run without it skips the check, as with shellcheck.
+if command -v pyflakes > /dev/null 2>&1 ; then
+    if pyflakes bin local tests web playbooks/action_plugins ; then
+        echo "  ok   no pyflakes warnings"
+    else
+        fail "pyflakes reported warnings"
+    fi
+else
+    echo "  skip pyflakes (not installed)"
+fi
+
 echo "== catalogs =="
 # append-migration-catalog.py / append-deployment-catalog.py are the
 # gatekeepers for entry-level validation (required fields, non-empty
@@ -279,6 +296,9 @@ else
 fi
 
 echo "== unit tests =="
+if [ "${VALIDATE_FAST:-}" = "1" ] ; then
+    echo "  note VALIDATE_FAST=1: skipping the ansible-playbook tests"
+fi
 # A test that skips (a missing nbdkit, qemu-img or ansible-playbook, say)
 # still lets the run succeed, but say so: "ok" alone would read as though
 # every test ran.
@@ -295,7 +315,9 @@ suite = unittest.TestSuite([loader.discover("tests", pattern="test_*.py")])
 if os.path.isdir("web/tests"):
     suite.addTests(loader.discover("web/tests", pattern="test_*.py",
                                    top_level_dir="web/tests"))
-result = unittest.TextTestRunner().run(suite)
+# Name each test as it runs: the ansible-playbook tests can each take a
+# minute or more, and without names a slow test reads as a hang.
+result = unittest.TextTestRunner(verbosity=2).run(suite)
 if result.skipped:
     reasons = sorted({reason for _, reason in result.skipped})
     print(f"  WARN {len(result.skipped)} unit test(s) skipped: {'; '.join(reasons)}")

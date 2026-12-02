@@ -38,14 +38,17 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
-import textwrap
 import unittest
 from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from playbook_support import needs_ansible_playbook  # noqa: E402
 MIGRATION = ROOT / "playbooks" / "tasks" / "migration"
 COMMON = MIGRATION / "common"
 OPENSTACK = MIGRATION / "openstack"
@@ -141,7 +144,7 @@ def flat(text):
     """Ansible wraps long messages; compare them as one line."""
     return " ".join(text.replace("\\n", " ").split())
 
-@unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook is required")
+@needs_ansible_playbook()
 class ResumeTestCase(unittest.TestCase):
     """Shared scaffolding: a scratch tree, the fake collection and stubs."""
 

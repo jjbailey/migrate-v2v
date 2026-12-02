@@ -12,7 +12,6 @@ Python tools, and the vault helpers must agree.
 import importlib.util
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,9 +21,11 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import catalog_common  # noqa: E402
 import vault_common  # noqa: E402
+from playbook_support import needs_ansible_playbook  # noqa: E402
 
 def load_script(filename, module_name):
     spec = importlib.util.spec_from_file_location(module_name, ROOT / "bin" / filename)
@@ -93,7 +94,7 @@ PLAYBOOK = """
                      'openvddk_install_dir': openvddk_install_dir}} | to_json }}}}"
 """
 
-@unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook is required")
+@needs_ansible_playbook()
 class PlaybookPathTests(unittest.TestCase):
 
     def resolve(self, env, extra_vars=()):

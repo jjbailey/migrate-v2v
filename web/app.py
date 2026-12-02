@@ -56,6 +56,11 @@ KEY = STATE / "session.key"
 DB = STATE / "jobs.sqlite3"
 MAX_BODY = 64 * 1024
 MAX_FIELD = 16 * 1024
+# bin/wrapper-common.sh refuses these in any value it passes to ansible-playbook
+# with -e; checking here reports them on the form instead of as a failed job.
+# Inline user data (the textarea) is exempt: the wrapper writes it to a file.
+TEMPLATE_MARKERS = ("{{", "{%", "{#")
+TEMPLATE_ERROR = "must not contain Ansible template syntax ({{, {% or {#)."
 MAX_LOGIN_NAME = 32
 MAX_LOGIN_PASSWORD = MAX_FIELD
 SESSION_AGE = 12 * 60 * 60
@@ -362,6 +367,8 @@ def validate(mode, cloud, method, posted):
         if len(value) > MAX_FIELD:
             errors.append(f"{meta.label} is too long.")
             continue
+        if meta.kind != "textarea" and any(marker in value for marker in TEMPLATE_MARKERS):
+            errors.append(f"{meta.label} {TEMPLATE_ERROR}")
         if meta.kind == "boolean" and value not in ("true", "false"):
             errors.append(f"Choose a value for {meta.label}.")
         if meta.kind == "choice" and value not in meta.choices:
@@ -442,6 +449,8 @@ def validate(mode, cloud, method, posted):
                                 for index in range(len(nic_macs))]
                 if not all(nic_networks) or any(len(net) > MAX_FIELD for net in nic_networks):
                     errors.append("Choose a network for every NIC.")
+                elif any(marker in net for net in nic_networks for marker in TEMPLATE_MARKERS):
+                    errors.append(f"NIC networks {TEMPLATE_ERROR}")
                 elif values.get("OS_NICS_JSON") not in ("", "[]"):
                     errors.append("Clear Custom NICs, or choose a single NIC: a network was already chosen for each source NIC.")
                 else:

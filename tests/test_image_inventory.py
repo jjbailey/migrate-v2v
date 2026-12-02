@@ -4,6 +4,7 @@
 
 """Exercise image deletion with local catalogs and fake cloud clients."""
 
+import importlib
 import json
 import sys
 import tempfile
@@ -22,7 +23,7 @@ from image_providers import AwsImages, AzureImages, GcpImages, OpenStackImages
 # AzureImages imports the Azure SDK when it runs; CI installs it only in the
 # container image (requirements-container-azure.txt).
 try:
-    import azure.core  # noqa: F401
+    importlib.import_module("azure.core")
     HAVE_AZURE_SDK = True
 except ImportError:
     HAVE_AZURE_SDK = False
@@ -124,13 +125,13 @@ class ProviderTests(unittest.TestCase):
 
     @unittest.skipUnless(HAVE_AZURE_SDK, "needs the Azure SDK")
     def test_azure_uses_recorded_image_and_snapshot_and_validates_tags(self):
-        azure = {"azure_location": "West US 2", "snapshot_name": "ansible-azure-snap-123"}
+        entry = {"azure_location": "West US 2", "snapshot_name": "ansible-azure-snap-123"}
         base = "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute"
         resources = [f"{base}/images/boot", f"{base}/snapshots/data"]
         client = Mock()
         for operations in (client.images, client.snapshots):
             operations.get.return_value = SimpleNamespace(location="westus2", tags={"migration-run": "123"})
-        backend = AzureImages(client, azure, resources)
+        backend = AzureImages(client, entry, resources)
         backend.delete(backend.prepare())
         client.images.begin_delete.assert_called_once_with("rg", "boot")
         client.snapshots.begin_delete.assert_called_once_with("rg", "data")

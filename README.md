@@ -2068,7 +2068,19 @@ schema. It also runs every unit test in `tests/test_*.py` and `web/tests`
 (wrappers, dialogs, catalog tools, per-cloud facts and launch guards, vault
 credentials, datastore-direct streams, and the web controller). It is a
 static/structure gate rather than a cloud integration test: no vSphere or cloud
-operations are performed. Run it before submitting changes.
+operations are performed. Run it before submitting changes. It also runs
+pyflakes when it is installed (CI installs it).
+
+The unit tests that run the real `ansible-playbook` take most of a full run,
+which can approach 40 minutes. For a quick check while working, skip them:
+
+```bash
+VALIDATE_FAST=1 tests/validate.sh
+```
+
+The run then warns how many tests it skipped. A new test that runs the real
+`ansible-playbook` should use `needs_ansible_playbook()` from
+`tests/playbook_support.py`, so the fast mode stays fast.
 
 ### Documentation
 

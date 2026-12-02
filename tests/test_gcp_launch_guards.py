@@ -5,8 +5,8 @@
 """Exercise the GCP launch guards without calling a cloud API."""
 
 import json
-import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +14,9 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from playbook_support import needs_ansible_playbook  # noqa: E402
 DISK_TASKS = yaml.safe_load((ROOT / "playbooks/tasks/launch-gcp-data-disk-create.yml").read_text())
 ATTACH_TASKS = yaml.safe_load((ROOT / "playbooks/tasks/launch-gcp-data-disk-attach.yml").read_text())
 LAUNCH_TASKS = yaml.safe_load((ROOT / "playbooks/launch-gcp-instance.yml").read_text())[0]["tasks"]
@@ -29,7 +32,7 @@ def task_named(tasks, name):
                 pass
     raise LookupError(name)
 
-@unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook is required")
+@needs_ansible_playbook()
 class GcpLaunchGuardTests(unittest.TestCase):
     def run_tasks(self, tasks):
         with tempfile.TemporaryDirectory() as directory:

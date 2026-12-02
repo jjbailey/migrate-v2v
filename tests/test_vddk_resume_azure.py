@@ -19,10 +19,13 @@ playbook and tested in test_vddk_resume.py.
 
 import json
 import shutil
+import sys
 import unittest
 from pathlib import Path
 
-from test_vddk_resume import MIGRATION, ResumeTestCase
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_vddk_resume import MIGRATION, ResumeTestCase  # noqa: E402
 
 AZURE = MIGRATION / "azure"
 IMAGE = "vm-migration-123"

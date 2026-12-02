@@ -12,8 +12,8 @@ each case can check which steps ran without reaching GCP.
 
 import json
 import os
-import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -21,6 +21,9 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from playbook_support import needs_ansible_playbook  # noqa: E402
 IMPORT_TASKS = ROOT / "playbooks/tasks/migration/gcp/import.yml"
 IMAGE = "vm-migration-123-disk-1"
 
@@ -85,7 +88,7 @@ else:
     sys.exit(3)
 '''
 
-@unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook is required")
+@needs_ansible_playbook()
 class GcpImportResumeTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
