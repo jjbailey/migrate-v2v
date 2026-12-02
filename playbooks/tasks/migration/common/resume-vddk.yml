@@ -196,3 +196,16 @@
     - not (migration_discard_only | bool)
     - vddk_backend_effective == 'vddk'
 
+- name: Report the resumed run
+  ansible.builtin.debug:
+    msg: >-
+      RESUMING failed run {{ migration_run_id }} of '{{ vm_name }}' instead of
+      starting over: reusing retained snapshot '{{ snapshot_name }}'
+      {%- if source_snapshot_moref | default('') | length > 0 %} ({{ source_snapshot_moref }}){% endif %}
+      and the saved manifest of {{ resume_backend_manifest.disks | default([]) | length }} disk(s)
+      in {{ artifact_manifest_path | dirname }}, read with the {{ vddk_backend_effective }} backend.
+      No new snapshot is taken; disks the target already holds are skipped.
+  when:
+    - migration_resume_mode | bool
+    - not (migration_discard_only | bool)
+
