@@ -1085,8 +1085,9 @@ Linux: the stream bookkeeping reads `/proc` and relies on POSIX signals. See
 [doc/datastore-direct.md](doc/datastore-direct.md) for how it works, installing
 the `vddk` backend, the limits, and what was tested.
 
-Datastore-direct resume has not yet been exercised against a real vCenter.
-Treat `resume_run_id` as experimental for this method; see
+Datastore-direct resume has been exercised against a real vCenter for an
+OpenStack target with the `vddk` backend; the `curl` backend, Azure, and
+multi-disk partial uploads have only stub-based tests. See
 [Resume and Discard](#resume-and-discard) and the guide's tested section.
 
 #### Staging CentOS 7 Guests for OpenStack
@@ -1529,8 +1530,10 @@ created along with any it reused from an earlier attempt. An import that
 never stops is reported so its image can be removed by hand.
 
 The datastore-direct method retains its source snapshot after a failed run.
-Its resume path is implemented but unverified against a real vCenter; use
-`discard_run_id` or start a fresh run when appropriate.
+Its resume path has been verified against a real vCenter for OpenStack with
+the `vddk` backend (see the tested section of
+[doc/datastore-direct.md](doc/datastore-direct.md)); use `discard_run_id` or
+start a fresh run when appropriate.
 
 ### Migration and Launch Options
 

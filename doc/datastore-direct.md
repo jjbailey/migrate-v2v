@@ -441,18 +441,30 @@ datastore:
 - instances launched on OVH booted with both disks attached, from the `curl`
   backend's images and from the `vddk` backend's compressed images.
 
-Not yet tested: resume after a failure, VMs that already have snapshots (`vddk`
-backend), and VMFS, vSAN, or vVol datastores. VixDiskLib's allocated-block
-query is used, but the NFS datastore reported every block allocated, so
-zeros were still read.
+Resume after a failure was exercised once against a real vCenter, with an
+OpenStack (OVH) target and the `vddk` backend, on a single-disk Windows 10 VM
+(50 GB thin, UEFI) with guest conversion and compression. The first run failed
+during its Glance upload after about 5.5 hours: OVH throttled uploads to
+6 Mb/s, and the 15 GB image was nearly done. The resume (`resume_run_id`, via
+the web UI's Resume action):
 
-**Resume is therefore experimental.** The retention, `resume_run_id`,
-and `discard_run_id` paths are implemented and the backend used by a
-run is pinned in its manifest so a resume cannot silently read a disk
-differently, but a resumed datastore-direct run has not been exercised
-against a real vCenter. `tests/test_vddk_resume.py` runs the real
-resume tasks against a stub `govc` and a fake Glance: a failed upload
-followed by a resume, snapshot and manifest checks, discard, and backend
-pinning. `tests/test_vddk_resume_azure.py` does the same for the Azure
-import and discard against a fake `azure.azcollection`. Neither replaces a
-real run. Prefer `discard_run_id` plus a fresh run until it has been.
+- found the retained snapshot and reused it, taking no new snapshot, and took
+  over its cleanup;
+- reloaded the saved manifest and kept the recorded `vddk` backend;
+- found no Glance image left by the failed upload (openstacksdk deletes a
+  failed upload's image), so it streamed, guest-converted, compressed, and
+  uploaded the disk again;
+- finished with an active image, a catalog entry, the run marked completed,
+  and the snapshot removed from the source VM.
+
+Still not tested against a real vCenter: resume with the `curl` backend, resume
+to Azure, resume of a multi-disk run that failed after some disks were already
+uploaded, VMs that already have snapshots (`vddk` backend), and VMFS, vSAN, or
+vVol datastores. VixDiskLib's allocated-block query is used, but the NFS
+datastore reported every block allocated, so zeros were still read.
+
+`tests/test_vddk_resume.py` covers the untested cases against a stub `govc`
+and a fake Glance: a failed upload followed by a resume, snapshot and manifest
+checks, discard, and backend pinning. `tests/test_vddk_resume_azure.py` does
+the same for the Azure import and discard against a fake
+`azure.azcollection`.
