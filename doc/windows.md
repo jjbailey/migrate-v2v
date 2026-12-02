@@ -104,8 +104,9 @@ the flow, staging and resume behaviour.
 - Expect **one or more reboots** on first boot while Windows installs the
   drivers.
 - Connect with **RDP** (TCP 3389), not SSH: make sure the instance's security
-  group allows it. The launch step's printed ssh command is meant for Linux
-  guests and does not apply to Windows.
+  group allows it. When the migration records a Windows guest ID, the launch
+  log prints `mstsc /v:<address>` for Windows clients and
+  `xfreerdp /v:<address>` for Linux clients.
 - This tool does nothing at launch to set a Windows administrator password or
   hostname. Sign in with the credentials the VM had in vSphere. Static IP
   settings, domain membership and licensing/activation after the move have not

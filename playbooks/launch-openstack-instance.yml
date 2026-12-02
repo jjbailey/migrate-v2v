@@ -31,10 +31,10 @@
     openstack_security_groups: []
     openstack_security_group_ids: []
     openstack_key_name: ""
-    # Login user for the printed ssh command. Empty picks the source guest's
+    # Login user for the printed SSH command. Empty picks the source guest's
     # cloud-init default user (debian, ubuntu, ...) from the migration's
     # recorded guest ID, else root, which migrated images (disable_root:
-    # false) also give the key to; see tasks/show-ssh-command.yml.
+    # false) also give the key to; Windows guests get RDP commands instead.
     launch_ssh_user: ""
     openstack_auto_ip: false
     openstack_availability_zone: ""
@@ -894,7 +894,7 @@
 
     # Prefer a floating IP, then any fixed address.
     - name: Show how to log in
-      ansible.builtin.include_tasks: tasks/show-ssh-command.yml
+      ansible.builtin.include_tasks: tasks/show-access-command.yml
       vars:
         ssh_host: "{{ openstack_ssh_host }}"
         ssh_user: "{{ launch_ssh_user }}"

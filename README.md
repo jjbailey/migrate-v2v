@@ -1579,14 +1579,16 @@ Both record the ordered `source_mac_addresses` captured from vSphere, when
 available, for OpenStack launches that preserve network identity;
 `source_firmware` (`efi` or `bios`, which sets Azure's Hyper-V generation);
 and `source_guest_id`, vSphere's guest OS ID (what VMware Tools reports, else
-the configured one, such as `debian12_64Guest`). The AWS, GCP, and OpenStack
-launches use it to print the ssh command for the distribution's cloud-init
-default user (`debian`, `ubuntu`, `fedora`, `rocky`, `almalinux`, `centos` for
-CentOS 7, `cloud-user` for RHEL, `ec2-user` for Amazon Linux). An unknown
-guest, or a migration recorded before this field existed, gets `root@`, which
-migrated images also give the key to; `-e launch_ssh_user=<user>` picks the
-user outright, and `-e launch_ssh_private_key=<path>` sets the key in the printed
-command (default `~/.ssh/cloud`; empty omits `-i`). The
+the configured one, such as `debian12_64Guest`). Windows guest IDs print RDP
+commands (`mstsc /v:<address>` on Windows and `xfreerdp /v:<address>` on
+Linux). The AWS, GCP, and OpenStack launches also use this ID to print the SSH
+command for the distribution's cloud-init default user (`debian`, `ubuntu`,
+`fedora`, `rocky`, `almalinux`, `centos` for CentOS 7, `cloud-user` for RHEL,
+`ec2-user` for Amazon Linux). An unknown guest, or a migration recorded before
+this field existed, gets `root@`, which migrated images also give the key to;
+`-e launch_ssh_user=<user>` picks the SSH user outright, and
+`-e launch_ssh_private_key=<path>` sets the key in the printed SSH command
+(default `~/.ssh/cloud`; empty omits `-i`). The
 datastore manifest adds `source_vm_name`, `boot_order_source` (`bootOptions`
 when the VM's configured boot order named a disk, otherwise `controller`), and
 `transfer_backend` (which backend read the disks, so a resume reuses it).

@@ -31,10 +31,10 @@
     security_groups: []
     key_name: ""
     assign_public_ip: true
-    # Login user for the printed ssh command. Empty picks the source guest's
+    # Login user for the printed SSH command. Empty picks the source guest's
     # cloud-init default user (debian, ubuntu, ...) from the migration's
     # recorded guest ID, else root, which migrated images (disable_root:
-    # false) also give the key to; see tasks/show-ssh-command.yml.
+    # false) also give the key to; Windows guests get RDP commands instead.
     launch_ssh_user: ""
     instance_name: "{{ vm_name }}"
     extra_tags: {}
@@ -256,7 +256,7 @@
           failed_when: false
 
     - name: Show how to log in
-      ansible.builtin.include_tasks: tasks/show-ssh-command.yml
+      ansible.builtin.include_tasks: tasks/show-access-command.yml
       vars:
         ssh_host: >-
           {{ launch_result.instances[0].public_ip_address
