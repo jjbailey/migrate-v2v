@@ -212,6 +212,20 @@ class HttpTests(unittest.TestCase):
         self.assertFalse(errors)
         self.assertEqual(json.loads(values["OS_NICS_JSON"]), [{"net-name": "net-a"}, {"net-name": "net-b"}])
 
+    def test_catalog_vms_lists_completed_migrations_for_the_cloud(self):
+        rows = [{"target_platform": "aws", "status": "completed", "vm_name": "web"},
+                {"target_platform": "aws", "status": "completed", "vm_name": "web"},
+                {"target_platform": "aws", "status": "completed", "vm_name": "db"},
+                {"target_platform": "aws", "status": "retired", "vm_name": "old"},
+                {"target_platform": "gcp", "status": "completed", "vm_name": "other"},
+                {"target_platform": "aws", "status": "completed"},
+                "not a row"]
+        with tempfile.TemporaryDirectory() as temp, patch.object(app, "CATALOG_DIR", Path(temp)):
+            self.assertEqual(app.catalog_vms("aws"), [])
+            (Path(temp) / "migration-catalog.json").write_text(
+                json.dumps({"schema_version": 1, "migrations": rows}))
+            self.assertEqual(app.catalog_vms("aws"), ["db", "web"])
+
     def test_inline_user_data_may_use_templates(self):
         # cloud-init Jinja user data is legitimate; the wrapper writes it to a
         # file instead of passing it with -e.

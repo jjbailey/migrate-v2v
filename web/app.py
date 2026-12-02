@@ -264,12 +264,18 @@ def targets(cloud, mode):
     return vault_keys(f"{cloud}.yml", f"{cloud}_projects")
 
 def catalog_vms(cloud):
-    command = [sys.executable, str(ROOT / "bin/list-image-catalog.py"), "--provider", cloud, "--json"]
-    try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=20, check=True)
-        return sorted({str(row.get("vm_name")) for row in json.loads(result.stdout) if row.get("vm_name")})
-    except (OSError, subprocess.SubprocessError, ValueError):
+    """Source VMs with a completed migration to cloud, read in-process."""
+    path = CATALOG_DIR / "migration-catalog.json"
+    if not path.exists():
         return []
+    try:
+        entries = read_snapshot(path, "migrations").get("migrations", [])
+    except (OSError, ValueError) as error:
+        print(f"web: could not read {path}: {error}", file=sys.stderr)
+        return []
+    return sorted({str(entry["vm_name"]) for entry in entries
+                   if isinstance(entry, dict) and entry.get("target_platform") == cloud
+                   and entry.get("status") == "completed" and entry.get("vm_name")})
 
 def catalog_migrations(cloud, project=None):
     try:
