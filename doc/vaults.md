@@ -210,9 +210,10 @@ openstack_projects:
 # A legacy single-project openstack_auth mapping remains supported.
 ```
 
-A vault may contain either the legacy single `openstack_auth` mapping or an
-`openstack_projects` mapping. Select a project with
-`-e openstack_target_project=<vault-key-or-project-name-or-project-id>`; a
+A vault may contain the legacy single `openstack_auth` mapping, an
+`openstack_projects` mapping, or both. Select a project with
+`-e openstack_target_project=<vault-key-or-project-name-or-project-id>`; with
+no explicit target, the legacy mapping is used when present, and otherwise a
 single-entry map is selected automatically. Quote numeric project names and IDs.
 `region_name` should be set for multi-region clouds and is recorded on the
 image catalog entry.

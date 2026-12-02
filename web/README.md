@@ -67,7 +67,8 @@ python3 web/app.py serve
 ```
 
 Then put HTTPS in front of it with Caddy ([caddy.md](caddy.md)); for testing,
-`local/run-caddy.sh` starts both. A service install uses the systemd units in
+`local/run-caddy.sh` starts both. Create it once from the example as
+[caddy.md](caddy.md#for-testing-run-caddy-examplesh) describes. A service install uses the systemd units in
 [examples/README.md](../examples/README.md#caddy-on-the-ansible-control-host).
 
 ## Accounts, jobs, and security

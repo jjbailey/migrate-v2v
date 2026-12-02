@@ -27,6 +27,10 @@ venv/
 **/.env.*
 !web/.env.example
 
+# The presentation video is large and not needed at runtime; the other docs
+# stay in the image.
+doc/*.mp4
+
 # Local migration outputs and tool archives must not become image layers.
 VMware-ovftool-*.zip
 **/*.ova
