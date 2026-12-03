@@ -10,12 +10,33 @@ ARG GOOGLE_CLOUD_CLI_SHA256=1f7233537c26bba94a3ea3f9085a60396745eaf44b21b8454fc6
 
 # The minimal Ubuntu base has no system CA bundle. Bootstrap trust through
 # Ubuntu's signed default archive (HTTP transport, signed package indexes),
-# then pin this package back to the selected snapshot in every build stage.
+# then move every package the bootstrap added or changed (ca-certificates and
+# its openssl dependencies) to its snapshot version, so later stages start
+# from the snapshot alone. Without that, a live update newer than the snapshot
+# (openssl, say) stays installed and the snapshot's matching -dev packages
+# cannot be installed. Ask apt-cache with -S: without it, it reports the live
+# lists that `apt-get -S ... update` also fetches.
 FROM --platform=linux/amd64 ${UBUNTU_IMAGE} AS ca-bootstrap
+ARG UBUNTU_SNAPSHOT
 ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates \
-  && rm -rf /var/lib/apt/lists/*
+RUN set -eu; \
+  dpkg-query -W -f '${Package}=${Version}\n' | sort > /tmp/base-packages; \
+  apt-get update; \
+  apt-get install -y --no-install-recommends ca-certificates; \
+  rm -rf /var/lib/apt/lists/*; \
+  apt-get -S "${UBUNTU_SNAPSHOT}" update; \
+  pins=""; \
+  for package in $(dpkg-query -W -f '${Package}=${Version}\n' | sort \
+      | comm -13 /tmp/base-packages - | cut -d= -f1); do \
+    version="$(apt-cache -S "${UBUNTU_SNAPSHOT}" madison "${package}" \
+      | awk -F '|' 'NR == 1 { gsub(/ /, "", $2); print $2 }')"; \
+    if [ -z "${version}" ]; then \
+      echo "${package} is not in Ubuntu snapshot ${UBUNTU_SNAPSHOT}" >&2; exit 1; \
+    fi; \
+    pins="${pins} ${package}=${version}"; \
+  done; \
+  apt-get -S "${UBUNTU_SNAPSHOT}" install -y --no-install-recommends --allow-downgrades ${pins}; \
+  rm -rf /var/lib/apt/lists/* /tmp/base-packages
 
 # Build govc from its pinned Go module version. The Go module checksum database
 # verifies the source used by `go install`.
@@ -24,10 +45,7 @@ ARG UBUNTU_SNAPSHOT
 ARG GOVC_VERSION
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get -S "${UBUNTU_SNAPSHOT}" update \
-  && ca_version="$(apt-cache policy ca-certificates | sed -n 's/ *Candidate: //p')" \
-  && test -n "${ca_version}" && test "${ca_version}" != '(none)' \
-  && apt-get -S "${UBUNTU_SNAPSHOT}" install -y --no-install-recommends --allow-downgrades \
-  "ca-certificates=${ca_version}" golang-go \
+  && apt-get -S "${UBUNTU_SNAPSHOT}" install -y --no-install-recommends golang-go \
   && rm -rf /var/lib/apt/lists/*
 RUN GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
   go install "github.com/vmware/govmomi/govc@v${GOVC_VERSION}" \
@@ -42,10 +60,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources \
   && sed -i 's/^Components: main$/Components: main universe/' /etc/apt/sources.list.d/ubuntu.sources \
   && apt-get -S "${UBUNTU_SNAPSHOT}" update \
-  && ca_version="$(apt-cache policy ca-certificates | sed -n 's/ *Candidate: //p')" \
-  && test -n "${ca_version}" && test "${ca_version}" != '(none)' \
-  && apt-get -S "${UBUNTU_SNAPSHOT}" install -y --no-install-recommends --allow-downgrades \
-  "ca-certificates=${ca_version}" nbdkit nbdkit-plugin-dev pkg-config \
+  && apt-get -S "${UBUNTU_SNAPSHOT}" install -y --no-install-recommends \
+  nbdkit nbdkit-plugin-dev pkg-config \
   && apt-get -S "${UBUNTU_SNAPSHOT}" build-dep -y nbdkit \
   && mkdir -p /src /out \
   && cd /src \
@@ -87,10 +103,7 @@ COPY requirements.txt requirements.yml requirements-azure-constraints.txt requir
 RUN set -eux; \
   sed -i 's/^Components: main$/Components: main universe/' /etc/apt/sources.list.d/ubuntu.sources; \
   apt-get -S "${UBUNTU_SNAPSHOT}" update; \
-  ca_version="$(apt-cache policy ca-certificates | sed -n 's/ *Candidate: //p')"; \
-  test -n "${ca_version}" && test "${ca_version}" != '(none)'; \
   apt-get -S "${UBUNTU_SNAPSHOT}" install -y --no-install-recommends \
-  --allow-downgrades "ca-certificates=${ca_version}" \
   bash coreutils curl dialog findutils gawk gnupg grep groff \
   libguestfs-tools less linux-image-virtual nbdkit openssh-client openssl procps python3 \
   python3-venv qemu-utils rhsrvany sed tar unzip util-linux virt-v2v xz-utils; \

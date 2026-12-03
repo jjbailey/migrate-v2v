@@ -17,9 +17,10 @@ requirements, Ansible collections, govc, AWS CLI, and Google Cloud CLI.
   after rebuilding and reviewing the image.
 - The minimal Ubuntu base has no CA bundle. The Dockerfile first installs
   `ca-certificates` from Ubuntu's default HTTP archive (whose package metadata
-  is signed), then installs the matching snapshot version before using HTTPS
-  sources. This allows APT to verify the snapshot service's TLS certificate
-  without disabling certificate checks.
+  is signed), then moves it and every package it pulled in (openssl and its
+  library) to their snapshot versions. This allows APT to verify the snapshot
+  service's TLS certificate without disabling certificate checks, and keeps a
+  live update newer than the snapshot out of the image.
 
 ## Runtime Dependencies
 
