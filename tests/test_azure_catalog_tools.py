@@ -379,10 +379,12 @@ class AzureReconcileMainTests(unittest.TestCase):
         self.assertEqual(self.migrations.read_text(), before)
 
     def test_removes_previously_retired_rows(self):
-        self.write([azure_migration("a", status="retired")])
+        history = {**azure_migration("history", subscription="sub-b", status="retired"),
+                   "image_retired_at": "2026-11-28T00:00:00Z"}
+        self.write([azure_migration("a", status="retired"), history])
         status = self.run_main()
         self.assertEqual(status, 0)
-        self.assertEqual(self.names(), [])
+        self.assertEqual(self.names(), ["history"])
 
     def test_refuses_unusually_large_removals(self):
         self.write([azure_migration("a"), azure_migration("b")])

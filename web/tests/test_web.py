@@ -49,6 +49,18 @@ class DialogContractTests(unittest.TestCase):
         _, errors = app.validate("migrate", "aws", "standard", values)
         self.assertFalse(errors)
 
+    @patch.object(app, "targets", return_value=["site"])
+    @patch.object(app, "vault_keys", return_value=["source"])
+    def test_template_syntax_is_rejected_on_the_form(self, _keys, _targets):
+        # The wrappers refuse these markers too, but only once the job runs.
+        values = {name: forms.F[name].default for name in forms.exported_fields("migrate", "aws")}
+        values.update(AWS_TARGET_PROJECT="site", VSPHERE_TARGET_VCENTER="source")
+        for marker in app.TEMPLATE_MARKERS:
+            with self.subTest(marker=marker):
+                values["VM_NAME"] = f"vm{marker} lookup('env', 'HOME') }}}}"
+                _, errors = app.validate("migrate", "aws", "standard", values)
+                self.assertEqual(errors, [f"{forms.F['VM_NAME'].label} {app.TEMPLATE_ERROR}"])
+
 class HttpTests(unittest.TestCase):
     def test_migrate_requires_destination_project_first(self):
         with patch.object(app, "targets", return_value=["site"]), \
@@ -199,6 +211,33 @@ class HttpTests(unittest.TestCase):
             _nic_network_1="net-a", _nic_network_2="net-b"))
         self.assertFalse(errors)
         self.assertEqual(json.loads(values["OS_NICS_JSON"]), [{"net-name": "net-a"}, {"net-name": "net-b"}])
+
+    def test_catalog_vms_lists_completed_migrations_for_the_cloud(self):
+        rows = [{"target_platform": "aws", "status": "completed", "vm_name": "web"},
+                {"target_platform": "aws", "status": "completed", "vm_name": "web"},
+                {"target_platform": "aws", "status": "completed", "vm_name": "db"},
+                {"target_platform": "aws", "status": "retired", "vm_name": "old"},
+                {"target_platform": "gcp", "status": "completed", "vm_name": "other"},
+                {"target_platform": "aws", "status": "completed"},
+                "not a row"]
+        with tempfile.TemporaryDirectory() as temp, patch.object(app, "CATALOG_DIR", Path(temp)):
+            self.assertEqual(app.catalog_vms("aws"), [])
+            (Path(temp) / "migration-catalog.json").write_text(
+                json.dumps({"schema_version": 1, "migrations": rows}))
+            self.assertEqual(app.catalog_vms("aws"), ["db", "web"])
+
+    def test_inline_user_data_may_use_templates(self):
+        # cloud-init Jinja user data is legitimate; the wrapper writes it to a
+        # file instead of passing it with -e.
+        user_data = "## template: jinja\n#cloud-config\nhostname: {{ v1.local_hostname }}"
+        _, errors = self.validate_openstack_launch(self.openstack_launch_post(
+            OS_USER_DATA=user_data, _nic_multi="no"))
+        self.assertFalse(errors)
+
+    def test_nic_networks_reject_template_syntax(self):
+        _, errors = self.validate_openstack_launch(self.openstack_launch_post(
+            _nic_network_1="net-a", _nic_network_2="{{ net }}"))
+        self.assertEqual(errors, [f"NIC networks {app.TEMPLATE_ERROR}"])
 
     def test_two_nic_source_requires_a_network_for_each_nic(self):
         _, errors = self.validate_openstack_launch(self.openstack_launch_post(_nic_network_1="net-a"))

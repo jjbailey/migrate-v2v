@@ -25,6 +25,7 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 from web import app, facts, forms
+from image_inventory import image_key, inventory
 
 PASSWORD = "sample-password-123"
 WRONG_PASSWORD = "incorrect-password"
@@ -269,6 +270,74 @@ class JobPageTests(IsolatedState):
         self.assertEqual(self.request("GET", "/jobs/999", cookie=cookie).status, 404)
         # Larger than SQLite's 64-bit integers: used to raise OverflowError.
         self.assertEqual(self.request("GET", "/jobs/" + "9" * 20, cookie=cookie).status, 404)
+
+    def test_migration_image_inventory_retention_and_confirmation(self):
+        entry = {"target_platform": "aws", "status": "completed", "vm_name": "test-vm",
+                 "aws_region": "us-west-2", "aws_account_id": "123456789012",
+                 "ami_id": "ami-01234abc"}
+        catalog = self.catalogs / "migration-catalog.json"
+        catalog.write_text(json.dumps({"schema_version": 1, "migrations": [entry]}))
+        key = image_key(entry)
+        path = f"/maintenance/images/{key}"
+        cookie = self.session()
+        form = {"_csrf": "test-csrf"}
+        self.assertIn('href="/maintenance/images"', self.request("GET", "/maintenance", cookie=cookie).body)
+        self.assertIn("ami-01234abc", self.request("GET", "/maintenance/images", cookie=cookie).body)
+
+        response = self.request("POST", path + "/retain", form, cookie=cookie)
+        self.assertEqual(response.status, 303)
+        self.assertTrue(inventory(catalog)[key]["image_retained"])
+        rejected = self.request("POST", path + "/delete", {**form, "confirm": "yes"}, cookie=cookie)
+        self.assertEqual(rejected.status, 400)
+        self.assertEqual(self.request("POST", path + "/release", form, cookie=cookie).status, 303)
+
+        self.assertEqual(self.request("GET", path + "/delete", cookie=cookie).status, 200)
+        self.assertEqual(self.request("POST", path + "/delete", form, cookie=cookie).status, 400)
+        queued = self.request("POST", path + "/delete", {**form, "confirm": "yes"}, cookie=cookie)
+        self.assertEqual(queued.status, 303)
+        duplicate = self.request("POST", path + "/delete", {**form, "confirm": "yes"}, cookie=cookie)
+        self.assertEqual(duplicate.status, 400)
+        with app.db() as conn:
+            job, = conn.execute("SELECT * FROM jobs").fetchall()
+        self.assertEqual(job["mode"], "delete-images")
+        self.assertEqual(json.loads(job["values_json"]), {"_image_key": key})
+        self.assertEqual(queued.header("Location"), f"/jobs/{job['id']}")
+        self.assertIn("Deletion queued or running", self.request("GET", "/maintenance/images", cookie=cookie).body)
+        with app.db() as conn:
+            conn.execute("UPDATE jobs SET status='failed' WHERE id=?", (job["id"],))
+        catalog.write_text(json.dumps({"schema_version": 1, "migrations": [{**entry, "status": "retiring"}]}))
+        self.assertEqual(app.clear_finished_jobs(), (0, 0))
+        self.assertIn("Retry deletion", self.request("GET", "/maintenance/images", cookie=cookie).body)
+        retired = {**entry, "status": "retired", "image_retired_at": "2026-11-28T00:00:00Z"}
+        catalog.write_text(json.dumps({"schema_version": 1, "migrations": [retired]}))
+        self.assertEqual(app.clear_finished_jobs(), (1, 0))
+        self.assertIn("Images deleted", self.request("GET", "/maintenance/images", cookie=cookie).body)
+        self.assertFalse(app.catalog_migrations("aws"))
+
+    def test_printable_image_inventory_matches_the_cli_filter(self):
+        completed = {"target_platform": "aws", "status": "completed", "vm_name": "kept-vm",
+                     "aws_region": "us-west-2", "aws_account_id": "123456789012",
+                     "ami_id": "ami-0aaa1111", "image_retained": True}
+        retired = {"target_platform": "openstack", "status": "retired", "vm_name": "gone-vm",
+                   "openstack_image_ids": ["7acd50f1-3ad7-4d04-bf6d-c8cc5c17ba41"]}
+        (self.catalogs / "migration-catalog.json").write_text(
+            json.dumps({"schema_version": 1, "migrations": [completed, retired]}))
+        cookie = self.session()
+        self.assertIn('href="/maintenance/images/print"',
+                      self.request("GET", "/maintenance/images", cookie=cookie).body)
+        response = self.request("GET", "/maintenance/images/print", cookie=cookie)
+        self.assertEqual(response.status, 200)
+        self.assertIn("ami-0aaa1111", response.body)
+        self.assertIn("Retained", response.body)
+        self.assertIn("1 entries (completed image sets)", response.body)
+        self.assertNotIn("gone-vm", response.body)
+        everything = self.request("GET", "/maintenance/images/print?status=all", cookie=cookie).body
+        self.assertIn("gone-vm", everything)
+        self.assertIn("7acd50f1-3ad7-4d04-bf6d-c8cc5c17ba41", everything)
+
+    def test_printable_image_inventory_without_a_catalog(self):
+        body = self.request("GET", "/maintenance/images/print", cookie=self.session()).body
+        self.assertIn("No matching catalog entries.", body)
 
     def test_overview_icons_have_no_duplicate_ids(self):
         body = self.request("GET", "/", cookie=self.session()).body
@@ -552,6 +621,19 @@ class WorkerTests(IsolatedState):
             self.start_worker()
             self.wait_for(job_id, app.TERMINAL_JOB_STATUSES)
         self.assertIn(f"secret=unset vault={self.vaults}", self.log(job_id))
+
+    def test_image_deletion_worker_passes_only_the_catalog_key(self):
+        (self.root / "bin").mkdir()
+        script = self.root / "bin" / "delete-migration-images.py"
+        script.write_text("import sys; print(sys.argv[1:])\n")
+        key = "a" * 64
+        with app.db() as conn:
+            job_id = app.insert_job(conn, "operator", app.IMAGE_DELETE_MODE, "aws", "catalog",
+                                    "test-vm", "project", {"_image_key": key})
+        with patch.object(app, "ROOT", self.root):
+            self.start_worker()
+            self.wait_for(job_id, ("completed",))
+        self.assertIn(repr([key]), self.log(job_id))
 
     def test_worker_assigns_and_passes_run_id_for_older_queued_jobs(self):
         self.wrapper('printf "%s\n" "$2"')

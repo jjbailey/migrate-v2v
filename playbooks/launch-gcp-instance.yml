@@ -38,10 +38,10 @@
     gcp_ssh_public_key_file: ""
     # Applies to the boot disk and the migrated data disks.
     gcp_disk_type: "pd-balanced"
-    # Login user for the printed ssh command. Empty picks the source guest's
+    # Login user for the printed SSH command. Empty picks the source guest's
     # cloud-init default user (debian, ubuntu, ...) from the migration's
     # recorded guest ID, else root, which migrated images (disable_root:
-    # false) also give the key to; see tasks/show-ssh-command.yml.
+    # false) also give the key to; Windows guests get RDP commands instead.
     launch_ssh_user: ""
     gcp_boot_image_name: ""
     gcp_data_image_names: []
@@ -52,6 +52,9 @@
     deployment_catalog_path: "{{ catalog_dir }}/deployment-catalog.json"
 
   tasks:
+    - name: Coordinate launches and image deletion
+      ansible.builtin.import_tasks: tasks/lock-catalog-images.yml
+
     # Bare -e key=[...] arrives as a string, and Ansible extra-vars cannot be
     # overridden by set_fact. Decode list-shaped inputs into the `gcp` mapping
     # (not an extra-var) and use gcp.* for the rest of this play. Same idiom as
@@ -362,7 +365,7 @@
           changed_when: true
 
         - name: Show how to log in
-          ansible.builtin.include_tasks: tasks/show-ssh-command.yml
+          ansible.builtin.include_tasks: tasks/show-access-command.yml
           vars:
             gcp_nic0: "{{ ((gcp_instance_description.stdout | from_json).networkInterfaces | default([{}], true)) | first }}"
             ssh_host: >-

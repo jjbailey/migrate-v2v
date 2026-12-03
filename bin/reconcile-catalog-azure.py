@@ -21,7 +21,7 @@ from azure.mgmt.core.tools import parse_resource_id
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from catalog_common import (add_reconcile_args, read_optional_snapshot, read_snapshot,
+from catalog_common import (add_reconcile_args, read_reconciliation_catalogs,
                             remove_deployment_entries, remove_migration_entries)
 from vault_common import (default_vault_path, environment_source, match_project,
                           vault_projects)
@@ -209,8 +209,11 @@ def main(argv=None):
                              "$ARTIFACT_ROOT/vaults/azure.yml)")
     args = parser.parse_args(argv)
 
-    migration_catalog = read_snapshot(args.migration_catalog, "migrations")
-    deployment_catalog = read_optional_snapshot(args.deployment_catalog, "deployments")
+    migration_catalog, deployment_catalog = read_reconciliation_catalogs(
+        args.migration_catalog, args.deployment_catalog, "azure")
+    if not (migration_catalog["migrations"] or deployment_catalog["deployments"]):
+        print("no Azure catalog entries to reconcile")
+        return 0
     unscoped = [entry for catalog, list_key in (
         (migration_catalog, "migrations"), (deployment_catalog, "deployments"))
         for entry in catalog[list_key]

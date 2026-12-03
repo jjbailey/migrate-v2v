@@ -13,6 +13,7 @@ from ansible.plugins.action import ActionBase
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bin"))
 
 from migration_run import claim_run, mark_finished, prepare_conversion, run_state_path
+from image_inventory import guard_launch
 
 class ActionModule(ActionBase):
     def run(self, tmp=None, task_vars=None):
@@ -38,6 +39,9 @@ class ActionModule(ActionBase):
                 mark_finished(Path(args["state_path"]), "discarded")
             elif operation == "prepare_conversion":
                 result["path"] = prepare_conversion(Path(args["run_dir"]))
+            elif operation == "guard_launch":
+                guard_launch(Path(args["catalog"]), multiprocessing.parent_process().pid)
+                return {**result, "changed": False}
             else:
                 raise ValueError(f"Unknown migration run operation {operation}")
         except (OSError, ValueError) as error:

@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from catalog_common import (add_reconcile_args, read_optional_snapshot, read_snapshot,
+from catalog_common import (add_reconcile_args, read_reconciliation_catalogs,
                             remove_deployment_entries, remove_migration_entries)
 from vault_common import (default_vault_path, environment_source, match_project,
                           vault_projects)
@@ -197,8 +197,11 @@ def main():
         help="AWS account ID; verify and reconcile only this account")
     args = parser.parse_args()
 
-    migration_catalog = read_snapshot(args.migration_catalog, "migrations")
-    deployment_catalog = read_optional_snapshot(args.deployment_catalog, "deployments")
+    migration_catalog, deployment_catalog = read_reconciliation_catalogs(
+        args.migration_catalog, args.deployment_catalog, "aws")
+    if not (migration_catalog["migrations"] or deployment_catalog["deployments"]):
+        print("no AWS catalog entries to reconcile")
+        return 0
     regions, catalog_accounts = catalog_scope(
         migration_catalog, deployment_catalog, args.account_id)
     if args.region and args.region not in regions:

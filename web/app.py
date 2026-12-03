@@ -22,6 +22,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import Counter
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -37,7 +38,9 @@ except ImportError:  # direct python3 web/app.py invocation
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
 from catalog_common import (DEFAULT_ARTIFACT_ROOT, PROJECT_FIELDS, REGION_FIELD,  # noqa: E402
-                            default_catalog_path, read_snapshot, timestamp_sort_key)
+                            default_catalog_path, is_migration_history, read_optional_snapshot,
+                            read_snapshot, timestamp_sort_key)
+from image_inventory import check_deletable, inventory, set_retained  # noqa: E402
 from migration_run import RESUMABLE_TARGETS, read_run_state, run_state_path  # noqa: E402
 from vault_common import ansible_vault_bin, default_vault_path  # noqa: E402
 
@@ -53,10 +56,16 @@ KEY = STATE / "session.key"
 DB = STATE / "jobs.sqlite3"
 MAX_BODY = 64 * 1024
 MAX_FIELD = 16 * 1024
+# bin/wrapper-common.sh refuses these in any value it passes to ansible-playbook
+# with -e; checking here reports them on the form instead of as a failed job.
+# Inline user data (the textarea) is exempt: the wrapper writes it to a file.
+TEMPLATE_MARKERS = ("{{", "{%", "{#")
+TEMPLATE_ERROR = "must not contain Ansible template syntax ({{, {% or {#)."
 MAX_LOGIN_NAME = 32
 MAX_LOGIN_PASSWORD = MAX_FIELD
 SESSION_AGE = 12 * 60 * 60
 TERMINAL_JOB_STATUSES = ("completed", "failed", "interrupted", "cancelled")
+IMAGE_DELETE_MODE = "delete-images"
 LOGIN_FAILURES = {}
 ACTIVE_PROCESS = None
 ACTIVE_LOCK = threading.Lock()
@@ -255,12 +264,18 @@ def targets(cloud, mode):
     return vault_keys(f"{cloud}.yml", f"{cloud}_projects")
 
 def catalog_vms(cloud):
-    command = [sys.executable, str(ROOT / "bin/list-image-catalog.py"), "--provider", cloud, "--json"]
-    try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=20, check=True)
-        return sorted({str(row.get("vm_name")) for row in json.loads(result.stdout) if row.get("vm_name")})
-    except (OSError, subprocess.SubprocessError, ValueError):
+    """Source VMs with a completed migration to cloud, read in-process."""
+    path = CATALOG_DIR / "migration-catalog.json"
+    if not path.exists():
         return []
+    try:
+        entries = read_snapshot(path, "migrations").get("migrations", [])
+    except (OSError, ValueError) as error:
+        print(f"web: could not read {path}: {error}", file=sys.stderr)
+        return []
+    return sorted({str(entry["vm_name"]) for entry in entries
+                   if isinstance(entry, dict) and entry.get("target_platform") == cloud
+                   and entry.get("status") == "completed" and entry.get("vm_name")})
 
 def catalog_migrations(cloud, project=None):
     try:
@@ -358,6 +373,8 @@ def validate(mode, cloud, method, posted):
         if len(value) > MAX_FIELD:
             errors.append(f"{meta.label} is too long.")
             continue
+        if meta.kind != "textarea" and any(marker in value for marker in TEMPLATE_MARKERS):
+            errors.append(f"{meta.label} {TEMPLATE_ERROR}")
         if meta.kind == "boolean" and value not in ("true", "false"):
             errors.append(f"Choose a value for {meta.label}.")
         if meta.kind == "choice" and value not in meta.choices:
@@ -438,6 +455,8 @@ def validate(mode, cloud, method, posted):
                                 for index in range(len(nic_macs))]
                 if not all(nic_networks) or any(len(net) > MAX_FIELD for net in nic_networks):
                     errors.append("Choose a network for every NIC.")
+                elif any(marker in net for net in nic_networks for marker in TEMPLATE_MARKERS):
+                    errors.append(f"NIC networks {TEMPLATE_ERROR}")
                 elif values.get("OS_NICS_JSON") not in ("", "[]"):
                     errors.append("Clear Custom NICs, or choose a single NIC: a network was already chosen for each source NIC.")
                 else:
@@ -480,11 +499,53 @@ def enqueue(user, mode, cloud, method, values):
     if assigns_run_id(mode, cloud, values):
         values = {**values, "_migration_run_id": str(time.time_ns())}
     with db() as conn:
-        cur = conn.execute("""INSERT INTO jobs
-            (created,user,mode,cloud,method,vm,target,status,values_json)
-            VALUES (datetime('now'),?,?,?,?,?,?, 'queued',?)""",
-            (user, mode, cloud, method, values["VM_NAME"], values[target_key(cloud)], json.dumps(values)))
-        return cur.lastrowid
+        return insert_job(conn, user, mode, cloud, method, values["VM_NAME"], values[target_key(cloud)], values)
+
+def insert_job(conn, user, mode, cloud, method, vm, target, values):
+    cur = conn.execute("""INSERT INTO jobs
+        (created,user,mode,cloud,method,vm,target,status,values_json)
+        VALUES (datetime('now'),?,?,?,?,?,?, 'queued',?)""",
+        (user, mode, cloud, method, vm, target, json.dumps(values)))
+    return cur.lastrowid
+
+def migration_catalog_path():
+    return CATALOG_DIR / "migration-catalog.json"
+
+def image_project(entry):
+    return next((str(entry[field]) for field in PROJECT_FIELDS[entry["target_platform"]]
+                 if entry.get(field)), "—")
+
+def pending_image_deletions(conn):
+    rows = conn.execute("SELECT id,values_json FROM jobs WHERE mode=? AND status IN ('queued','running')",
+                        (IMAGE_DELETE_MODE,)).fetchall()
+    return {recovery_metadata(row).get("_image_key"): row["id"] for row in rows}
+
+def recoverable_image_deletions(conn):
+    rows = conn.execute("SELECT id,values_json FROM jobs WHERE mode=? AND status IN ('failed','interrupted')",
+                        (IMAGE_DELETE_MODE,)).fetchall()
+    if not rows:
+        return set()
+    try:
+        path = migration_catalog_path()
+        if not path.exists():
+            return {row["id"] for row in rows}
+        entries = inventory(path)
+    except (OSError, ValueError):
+        return {row["id"] for row in rows}
+    return {row["id"] for row in rows
+            if entries.get(recovery_metadata(row).get("_image_key"), {}).get("status") == "retiring"}
+
+def queue_image_deletion(user, key):
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if key in pending_image_deletions(conn):
+            raise ValueError("Deletion is already queued or running for this image set.")
+        entry = inventory(migration_catalog_path()).get(key)
+        if entry is None:
+            raise ValueError("The catalog entry changed. Reload the inventory.")
+        check_deletable(entry)
+        return insert_job(conn, user, IMAGE_DELETE_MODE, entry["target_platform"], "catalog",
+                          entry.get("vm_name") or "Image set", image_project(entry), {"_image_key": key})
 
 def cancel_queued_job(job_id):
     """Cancel only a job the worker has not claimed yet."""
@@ -832,8 +893,14 @@ def worker():
                                 "MIGRATE_V2V_CATALOG_DIR": str(CATALOG_DIR),
                                 "VAULT_PASSWORD_FILE": str(PASSFILE),
                                 "PYTHONUNBUFFERED": "1"})
-                    env.update(values)
-                    command = [str(wrapper_path(row["mode"], row["cloud"], row["method"]))]
+                    if row["mode"] == IMAGE_DELETE_MODE:
+                        image_key = values.get("_image_key", "")
+                        if not isinstance(image_key, str) or not re.fullmatch(r"[0-9a-f]{64}", image_key):
+                            raise ValueError("Invalid catalog image-set key.")
+                        command = [sys.executable, str(ROOT / "bin/delete-migration-images.py"), image_key]
+                    else:
+                        env.update(values)
+                        command = [str(wrapper_path(row["mode"], row["cloud"], row["method"]))]
                     if recovery_action:
                         if (recovery_action not in ("resume", "discard")
                                 or not isinstance(recovery_run_id, str)
@@ -1255,6 +1322,17 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 cleared, log_errors = None, 0
             return self.send(200, maintenance_jobs(user, csrf, cleared, log_errors))
+        if path == "/maintenance/images":
+            return self.send(200, maintenance_images(user, csrf))
+        if path == "/maintenance/images/print":
+            show_all = parse_qs(urlsplit(self.path).query).get("status", [""])[-1] == "all"
+            return self.send(200, maintenance_images_print(user, csrf, show_all))
+        image_match = re.fullmatch(r"/maintenance/images/([0-9a-f]{64})/delete", path)
+        if image_match:
+            try:
+                return self.send(200, confirm_image_deletion(user, csrf, image_match.group(1)))
+            except (OSError, ValueError) as error:
+                return self.send(400, maintenance_images(user, csrf, error=str(error)))
         if path == "/maintenance/failed":
             return self.send(200, maintenance_failed_jobs(user, csrf))
         # At most 18 digits: SQLite integers are 64-bit, and a longer id would
@@ -1272,7 +1350,7 @@ class Handler(BaseHTTPRequestHandler):
                 with open(log_path, "rb") as stream:
                     stream.seek(max(0, stream.seek(0, 2) - 200000))
                     log = stream.read().decode(errors="replace")
-            body = f'''<div class="page-heading"><div><div class="eyebrow">JOB #{row['id']}</div><h1>{esc(row['mode'].title())} · {esc(row['vm'])}</h1><p>{esc(cloud_name(row['cloud']))} / {esc(row['method'])} / submitted by {esc(row['user'])}</p></div><a class="back" href="/jobs">← All jobs</a></div>
+            body = f'''<div class="page-heading"><div><div class="eyebrow">JOB #{row['id']}</div><h1>{esc(job_mode_label(row['mode']))} · {esc(row['vm'])}</h1><p>{esc(cloud_name(row['cloud']))} / {esc(row['method'])} / submitted by {esc(row['user'])}</p></div><a class="back" href="/jobs">← All jobs</a></div>
             <div class="job-summary panel"><span class="badge {esc(row['status'])}">{esc(row['status'])}</span><span>Created {esc(row['created'])} UTC</span><span>Started {esc(row['started'] or '—')}</span><span>Finished {esc(row['finished'] or '—')}</span></div>
             <h2>Output</h2><pre class="job-log">{esc(log or 'Waiting for output…')}</pre>
             <div class="job-footer"><a class="back" href="/jobs">← All jobs</a></div>'''
@@ -1359,6 +1437,20 @@ class Handler(BaseHTTPRequestHandler):
                     self.user(), self.csrf(), error="Check the confirmation box to clear finished jobs."))
             cleared, log_errors = clear_finished_jobs()
             return self.redirect(f"/maintenance/jobs?cleared={cleared}&log_errors={log_errors}")
+        image_match = re.fullmatch(r"/maintenance/images/([0-9a-f]{64})/(retain|release|delete)", path)
+        if image_match:
+            key, action = image_match.groups()
+            try:
+                if action == "delete":
+                    if posted.get("confirm") != "yes":
+                        return self.send(400, confirm_image_deletion(
+                            self.user(), self.csrf(), key, error="Confirm that the cloud image set should be deleted."))
+                    job_id = queue_image_deletion(self.user(), key)
+                    return self.redirect(f"/jobs/{job_id}")
+                set_retained(migration_catalog_path(), key, action == "retain")
+            except (OSError, ValueError) as error:
+                return self.send(400, maintenance_images(self.user(), self.csrf(), error=str(error)))
+            return self.redirect("/maintenance/images")
         match = re.fullmatch(r"/maintenance/failed/(\d{1,18})/(resume|discard|review)", path)
         if match:
             job_id, action = int(match.group(1)), match.group(2)
@@ -1396,10 +1488,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.redirect(f"/jobs/{job_id}")
         return self.send(404)
 
+def job_mode_label(mode):
+    return "Delete images" if mode == IMAGE_DELETE_MODE else mode.title()
+
 def jobs_table(rows):
     if not rows:
         return '<div class="panel empty">No jobs yet.</div>'
-    items = ''.join(f'''<tr><td><a href="/jobs/{r['id']}">#{r['id']}</a></td><td>{esc(r['mode'].title())}</td><td>{esc(cloud_name(r['cloud']))}</td><td>{esc(r['vm'])}</td><td><span class="badge {esc(r['status'])}">{esc(r['status'])}</span></td><td>{esc(r['created'])} UTC</td></tr>''' for r in rows)
+    items = ''.join(f'''<tr><td><a href="/jobs/{r['id']}">#{r['id']}</a></td><td>{esc(job_mode_label(r['mode']))}</td><td>{esc(cloud_name(r['cloud']))}</td><td>{esc(r['vm'])}</td><td><span class="badge {esc(r['status'])}">{esc(r['status'])}</span></td><td>{esc(r['created'])} UTC</td></tr>''' for r in rows)
     return f'<div class="table-wrap panel"><table><thead><tr><th>Job</th><th>Mode</th><th>Cloud</th><th>VM</th><th>Status</th><th>Created</th></tr></thead><tbody>{items}</tbody></table></div>'
 
 def job_status_counts():
@@ -1417,7 +1512,7 @@ def maintenance_home(user, token):
         for item in recovery_jobs()
     )
     body = f'''<div class="page-heading"><div><div class="eyebrow"><i></i>VMWARE TO CLOUD / CONTROLLER</div><h1>Maintenance</h1>
-<p>Review the catalogs, recover failed runs, or clear finished jobs.</p></div></div>
+<p>Manage cloud images, review catalog records, and recover failed runs.</p></div></div>
 <div class="maintenance-grid">
 <article class="maintenance-card panel"><div class="eyebrow">CATALOGS</div><h2>Migration and launch records</h2>
 <p>View concise provider summaries for printing, or inspect the complete catalog JSON.</p>
@@ -1428,8 +1523,154 @@ def maintenance_home(user, token):
 <article class="maintenance-card panel"><div class="eyebrow">JOB QUEUE</div><h2>Clear finished jobs</h2>
 <p>{finished} finished; {active} queued or running. Recovery-ready failed runs stay available until handled.</p>
 <a class="button" href="/maintenance/jobs">Manage job queue</a></article>
+<article class="maintenance-card panel"><div class="eyebrow">IMAGE INVENTORY</div><h2>Manage migration images</h2>
+<p>Review created images, protect sets you want to keep, and delete sets you no longer need.</p>
+<a class="button" href="/maintenance/images">Open image inventory</a></article>
 </div>'''
     return page("Maintenance", body, user, token)
+
+def boot_image_reference(entry):
+    cloud = entry.get("target_platform")
+    if cloud == "aws":
+        return cloud, str(entry.get("aws_region") or ""), str(entry.get("ami_id") or "")
+    if cloud == "azure":
+        return cloud, str(entry.get("azure_boot_image_id") or "").casefold()
+    if cloud == "gcp":
+        return cloud, str(entry.get("gcp_project") or ""), str(entry.get("gcp_boot_image_name") or "")
+    images = entry.get("openstack_image_ids")
+    return cloud, str(images[0]) if isinstance(images, list) and images else ""
+
+def maintenance_images(user, token, error=""):
+    rows = []
+    try:
+        entries = inventory(migration_catalog_path())
+    except (OSError, ValueError) as problem:
+        entries = {}
+        error = error or str(problem)
+    try:
+        deployments = read_optional_snapshot(CATALOG_DIR / "deployment-catalog.json", "deployments")["deployments"]
+    except (OSError, ValueError) as problem:
+        deployments = None
+        error = error or str(problem)
+    launches = Counter(ref for row in (deployments or [])
+                       if isinstance(row, dict) and (ref := boot_image_reference(row))[-1])
+    with db() as conn:
+        pending = pending_image_deletions(conn)
+    for key, entry in sorted(entries.items(), key=lambda item: timestamp_sort_key(item[1].get("migrated_at")),
+                             reverse=True):
+        cloud, status = entry["target_platform"], entry["status"]
+        region = entry.get(REGION_FIELD[cloud]) or "—"
+        target = f"/maintenance/images/{key}"
+        label = {"retiring": "Deletion incomplete", "retired": "Retired"}.get(status, "Available")
+        if is_migration_history(entry):
+            label = "Images deleted"
+        actions = ""
+        if job_id := pending.get(key):
+            label = "Deletion queued or running"
+            actions = f'<a class="back" href="/jobs/{job_id}">View job #{job_id}</a>'
+        elif status == "completed":
+            retained = entry.get("image_retained") is True
+            if retained:
+                label = "Retained"
+            action, button = ("release", "Allow deletion") if retained else ("retain", "Retain")
+            actions = (f'<form method="post" action="{target}/{action}">{csrf_input(token)}'
+                       f'<button class="text-button" type="submit">{button}</button></form>')
+        if status != "retired" and key not in pending and not entry.get("image_retained"):
+            try:
+                check_deletable(entry)
+            except ValueError as problem:
+                actions += f'<small>{esc(problem)}</small>'
+            else:
+                button = "Retry deletion" if status == "retiring" else "Review deletion"
+                actions += f'<a class="back" href="{target}/delete">{button}</a>'
+        reference = boot_image_reference(entry)
+        image = entry.get("azure_boot_image_name") or reference[-1] or "—"
+        launch_count = launches[reference] if deployments is not None else "—"
+        rows.append(f'''<tr><td><strong>{esc(entry.get("vm_name", "—"))}</strong><br><span class="image-identifier">{esc(image)}</span></td>
+<td>{esc(cloud_name(cloud))} · {esc(image_project(entry))}<br>{esc(region)}</td>
+<td>{esc(entry.get("migrated_at", "—"))}</td><td>{launch_count}</td>
+<td>{esc(label)}</td><td><div class="image-actions">{actions or "—"}</div></td></tr>''')
+    warning = f'<div class="alert">{esc(error)}</div>' if error else ""
+    table = (
+        '<div class="table-wrap panel"><table><thead><tr><th>Image set</th><th>Destination</th>'
+        '<th>Migrated</th><th>Recorded launches</th><th>Status</th><th>Actions</th></tr></thead>'
+        f'<tbody>{"".join(rows)}</tbody></table></div>'
+        if rows else '<div class="panel empty">No migration image sets in the catalog.</div>'
+    )
+    body = f'''<div class="page-heading"><div><h1>Migration image inventory</h1>
+<p>Retain sets you want to protect. Deletion requires confirmation and runs through the job queue.</p></div>
+<div class="catalog-actions"><a class="back" href="/maintenance/images/print">Printable inventory</a>
+<a class="back" href="/maintenance">← Maintenance</a></div></div>{warning}{table}'''
+    return page("Migration image inventory", body, user, token)
+
+def inventory_summary_fields(entry):
+    fields = migration_summary_fields(entry)
+    if entry.get("image_retained") is True:
+        fields.insert(1, ("Retained", "yes"))
+    return fields
+
+def maintenance_images_print(user, token, show_all=False):
+    """Printable image inventory: the web counterpart of bin/list-image-catalog.py."""
+    catalog, error = load_catalog_document("migration-catalog.json", "migrations")
+    entries = catalog.get("migrations", []) if catalog else []
+    if not show_all:
+        entries = [entry for entry in entries if entry.get("status") == "completed"]
+    # Same order as list-image-catalog.py: by VM name, then newest migration first.
+    entries = sorted(entries, key=lambda entry: timestamp_sort_key(entry.get("migrated_at")), reverse=True)
+    entries.sort(key=lambda entry: str(entry.get("vm_name", "")))
+    groups = {}
+    for entry in entries:
+        groups.setdefault(str(entry.get("target_platform") or "unknown").lower(), []).append(entry)
+
+    scope = "all statuses" if show_all else "completed image sets"
+    meta = [f"{len(entries)} entries ({scope})"]
+    if catalog and catalog.get("generated_at"):
+        meta.append(f'catalog updated {esc(catalog["generated_at"])}')
+    metadata = '<p class="catalog-meta">' + ' · '.join(meta) + '</p>'
+    error_html = f'<div class="alert">Could not read catalog: {esc(error)}</div>' if error else ""
+
+    ordered = list(CLOUDS) + sorted(provider for provider in groups if provider not in CLOUDS)
+    sections = []
+    for provider in ordered:
+        rows = groups.get(provider)
+        if not rows:
+            continue
+        label = cloud_name(provider) if provider in CLOUDS else provider.title()
+        sections.append(f'''<section class="provider-section"><div class="provider-heading"><h2>{esc(label)}</h2>
+<span>{len(rows)} image sets</span></div>{catalog_records('Migration', rows, inventory_summary_fields)}</section>''')
+    if not sections and not error_html:
+        sections.append('<div class="panel empty">No matching catalog entries.</div>')
+
+    toggle = ('<a class="back" href="/maintenance/images/print">Completed only</a>' if show_all
+              else '<a class="back" href="/maintenance/images/print?status=all">Include all statuses</a>')
+    body = f'''<div class="page-heading no-print"><div><div class="eyebrow">MAINTENANCE / IMAGES</div><h1>Printable image inventory</h1>
+<p>Migration image sets grouped by cloud provider. Use your browser’s Print command to print or save as PDF.</p></div>
+<div class="catalog-actions">{toggle}<a class="back" href="/maintenance/images">← Image inventory</a></div></div>
+<div class="no-print">{metadata}</div>
+<div class="print-heading"><h1>Migration image inventory</h1>{metadata}</div>
+{error_html}{''.join(sections)}'''
+    return page("Print image inventory", body, user, token)
+
+def confirm_image_deletion(user, token, key, error=""):
+    entry = inventory(migration_catalog_path()).get(key)
+    if entry is None:
+        raise ValueError("The catalog entry changed. Reload the inventory.")
+    resources = check_deletable(entry)
+    cloud = entry["target_platform"]
+    identifiers = "".join(f'<li><code class="image-identifier">{esc(item)}</code></li>' for item in resources)
+    aws_note = "<p>EC2 also attempts to delete the AMI’s backing snapshots. Snapshots used by other AMIs are kept.</p>" if cloud == "aws" else ""
+    warning = f'<div class="alert">{esc(error)}</div>' if error else ""
+    body = f'''<div class="page-heading"><div><h1>Delete migration images</h1>
+<p>{esc(entry.get("vm_name", "Image set"))} · {esc(cloud_name(cloud))} · {esc(image_project(entry))}
+· {esc(entry.get(REGION_FIELD[cloud]) or "—")}</p></div>
+<a class="back" href="/maintenance/images">← Image inventory</a></div>
+{warning}<form class="panel form-panel" method="post" action="/maintenance/images/{key}/delete">
+{csrf_input(token)}<h2>Cloud resources</h2><ul>{identifiers}</ul>{aws_note}
+<p>Deleting this set prevents future launches from it. Workflows that use these images for rebuilds or recovery may also be affected.</p>
+<label class="confirm-row"><input type="checkbox" name="confirm" value="yes" required> Delete these cloud resources</label>
+<div class="form-actions"><button class="button danger-button" type="submit">Queue deletion</button></div>
+</form>'''
+    return page("Delete migration images", body, user, token)
 
 def maintenance_failed_jobs(user, token, error=""):
     items = recovery_jobs()
@@ -1702,7 +1943,9 @@ def clear_finished_jobs():
         rows = conn.execute(
             f"SELECT * FROM jobs WHERE status IN ({placeholders})", statuses
         ).fetchall()
-        clear_rows = [row for row in rows if not preserve_for_recovery(row, resolved_runs)]
+        image_jobs = recoverable_image_deletions(conn)
+        clear_rows = [row for row in rows if row["id"] not in image_jobs
+                      and not preserve_for_recovery(row, resolved_runs)]
         clear_ids = [row["id"] for row in clear_rows]
         if clear_ids:
             clear_placeholders = ",".join("?" for _ in clear_ids)
@@ -1726,7 +1969,8 @@ def maintenance_jobs(user, token, cleared=None, log_errors=0, error=""):
             "SELECT * FROM jobs WHERE mode='migrate' AND status IN ('failed','interrupted')"
         ).fetchall()
         resolved_runs = resolved_discard_runs(conn)
-    preserved = sum(preserve_for_recovery(row, resolved_runs) for row in failed_rows)
+        image_jobs = recoverable_image_deletions(conn)
+    preserved = len(image_jobs) + sum(preserve_for_recovery(row, resolved_runs) for row in failed_rows)
     clearable = finished - preserved
     notice = ''
     if cleared is not None and cleared > 0:
@@ -1747,7 +1991,7 @@ def maintenance_jobs(user, token, cleared=None, log_errors=0, error=""):
 <a class="back" href="/maintenance">← Maintenance</a></div>
 {notice}<div class="maintenance-grid queue-grid"><section class="panel queue-summary"><h2>Current jobs</h2>
 <div class="table-wrap"><table><tbody>{status_rows}</tbody></table></div>
-<p>{active} queued or running; {finished} finished; {preserved} retained for migration recovery.</p></section>
+<p>{active} queued or running; {finished} finished; {preserved} retained for recovery.</p></section>
 <section class="panel queue-clear"><h2>Clear finished jobs</h2>
 <p>This removes {clearable} finished job records and their saved output logs.</p>
 <form method="post" action="/maintenance/jobs/clear">{csrf_input(token)}

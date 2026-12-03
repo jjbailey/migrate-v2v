@@ -136,7 +136,7 @@
 - name: Record the source VM guest OS
   # vSphere's guest ID (e.g. debian12_64Guest): what VMware Tools reports for
   # a running VM, else the configured one. Launches map it to the image's
-  # cloud-init default user for the printed ssh command (tasks/show-ssh-command.yml).
+  # cloud-init default user for the printed SSH command
   ansible.builtin.set_fact:
     source_guest_id: >-
       {{ ((source_vm_info.stdout | from_json).virtualMachines[0].guest | default({}, true)).guestId

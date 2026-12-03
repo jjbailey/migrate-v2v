@@ -54,6 +54,10 @@ def select_vault_auth(vault, requested):
         for key, auth in projects.items():
             if requested in {key, str(auth.get("project_name", "")), str(auth.get("project_id", ""))}:
                 return key, auth
+        legacy = data.get("openstack_auth")
+        if not projects and legacy and requested in {
+                str(legacy.get("project_name", "")), str(legacy.get("project_id", ""))}:
+            return str(legacy.get("project_name") or legacy["project_id"]), legacy
         raise SystemExit(
             f"OpenStack project '{requested}' matches no vault key, project_name, "
             f"or project_id in {vault}. Available: {', '.join(projects) or '<none>'}"

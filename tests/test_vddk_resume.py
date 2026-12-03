@@ -38,14 +38,17 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
-import textwrap
 import unittest
 from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from playbook_support import needs_ansible_playbook  # noqa: E402
 MIGRATION = ROOT / "playbooks" / "tasks" / "migration"
 COMMON = MIGRATION / "common"
 OPENSTACK = MIGRATION / "openstack"
@@ -141,7 +144,7 @@ def flat(text):
     """Ansible wraps long messages; compare them as one line."""
     return " ".join(text.replace("\\n", " ").split())
 
-@unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook is required")
+@needs_ansible_playbook()
 class ResumeTestCase(unittest.TestCase):
     """Shared scaffolding: a scratch tree, the fake collection and stubs."""
 
@@ -404,6 +407,9 @@ class ResumeChecks:
         self.assertEqual(facts["vm"], "vm-42")
         # The VixDiskLib reference of the right snapshot, not the first one.
         self.assertEqual(facts["moref"], "snapshot-88801")
+        # The log says plainly that this run resumes rather than starts over.
+        self.assertIn("RESUMING failed run", played.stdout)
+        self.assertIn("(snapshot-88801)", played.stdout)
 
     def test_a_longer_snapshot_name_does_not_stand_in_for_ours(self):
         self.set_vm(snapshots=["migration-1234"])
@@ -461,6 +467,8 @@ class ResumeChecks:
         played = self.resume(discard=True)
         self.assertEqual(played.returncode, 0, played.stdout + played.stderr)
         self.assertTrue(json.loads(self.facts.read_text())["snapshot_cleanup_required"])
+        # A discard is not reported as a resume.
+        self.assertNotIn("RESUMING", played.stdout)
 
 class ResumeChecksOpenStack(ResumeChecks, ResumeTestCase):
     target = "openstack"

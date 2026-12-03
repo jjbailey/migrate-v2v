@@ -148,14 +148,14 @@ def write_catalog(path, catalog, list_key):
 def exclusive_lock(path):
     """Hold the catalog's sidecar lock for the duration of the block."""
     lock_path = path.with_name(path.name + ".lock")
-    with _open_lock(lock_path) as lock:
+    with open_lock_file(lock_path) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             yield
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
 
-def _open_lock(lock_path):
+def open_lock_file(lock_path):
     """Open a shared lock file with the intended cross-uid access mode."""
     fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o666)
     try:
@@ -212,7 +212,7 @@ def read_snapshot(path, list_key):
     if not path.exists():
         raise ValueError(f"no catalog at {path}")
     try:
-        lock = _open_lock(path.with_name(path.name + ".lock"))
+        lock = open_lock_file(path.with_name(path.name + ".lock"))
     except OSError:
         return load_catalog(path, list_key)
     with lock:
@@ -227,6 +227,22 @@ def read_optional_snapshot(path, list_key):
     if not path.exists():
         return {"schema_version": 1, list_key: []}
     return read_snapshot(path, list_key)
+
+def is_migration_history(entry):
+    """A migration kept as history after the controller deleted its images."""
+    return entry.get("status") == "retired" and bool(entry.get("image_retired_at"))
+
+def read_reconciliation_catalogs(migration_path, deployment_path, platform):
+    migration = read_snapshot(migration_path, "migrations")
+    deployment = read_optional_snapshot(deployment_path, "deployments")
+    migration["migrations"] = [
+        entry for entry in migration["migrations"]
+        if entry.get("target_platform") == platform and not is_migration_history(entry)
+    ]
+    deployment["deployments"] = [
+        entry for entry in deployment["deployments"] if entry.get("target_platform") == platform
+    ]
+    return migration, deployment
 
 def _row_fingerprint(entry):
     """Stable identity of one catalog row, not of its cloud resource.
@@ -267,6 +283,8 @@ def remove_migration_entries(path, stale, retired, target_platform, identity_fie
     # existing reconcilers keep a stable call shape. Removal itself is by the
     # exact row objects those reconcilers already scoped.
     del target_platform, identity_field, region, project_id
+    stale = [item for item in stale if not is_migration_history(item[0])]
+    retired = [entry for entry in retired if not is_migration_history(entry)]
     return _remove(path, "migrations", _requested_fingerprints(stale, retired))
 
 def remove_deployment_entries(path, stale, retired, target_platform, identity_field, region=None, project_id=None):

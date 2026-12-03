@@ -15,16 +15,19 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from playbook_support import needs_ansible_playbook  # noqa: E402
 MIGRATION = ROOT / "playbooks" / "tasks" / "migration"
 TASKS = MIGRATION / "openstack"
 PATHS = ROOT / "playbooks" / "vars" / "paths.yml"
-TOOLS = ("ansible-playbook", "nbdkit", "qemu-img")
 
 CONVERT_PLAY = """
 - hosts: localhost
@@ -74,7 +77,7 @@ def alive(pid):
     except FileNotFoundError:
         return False
 
-@unittest.skipUnless(all(shutil.which(tool) for tool in TOOLS), "needs " + ", ".join(TOOLS))
+@needs_ansible_playbook("nbdkit", "qemu-img")
 class StreamTests(unittest.TestCase):
 
     def setUp(self):

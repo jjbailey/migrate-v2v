@@ -15,6 +15,7 @@ import unittest
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
@@ -307,6 +308,28 @@ class CatalogRemovalTests(unittest.TestCase):
         finally:
             path.unlink(missing_ok=True)
             path.with_name(path.name + ".lock").unlink(missing_ok=True)
+
+    def test_aws_reconciliation_keeps_image_deletion_history(self):
+        legacy = {"target_platform": "aws", "status": "retired", "vm_name": "legacy",
+                  "aws_account_id": "111", "aws_region": "us-west-2"}
+        history = {**legacy, "vm_name": "history", "aws_account_id": "222",
+                   "image_retired_at": "2026-11-28T00:00:00Z"}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "migration-catalog.json"
+            deployments = Path(directory) / "deployment-catalog.json"
+            path.write_text(json.dumps({"schema_version": 1, "migrations": [legacy, history]}))
+            sts = SimpleNamespace(get_caller_identity=lambda: {"Account": "111"})
+            session = SimpleNamespace(client=lambda name: {"sts": sts}[name])
+            args = ["reconcile-catalog-aws.py", "--migration-catalog", str(path),
+                    "--deployment-catalog", str(deployments), "--force"]
+            with patch.object(sys, "argv", args), \
+                    patch.object(reconcile_aws, "session_for", return_value=(session, "test")) as credentials:
+                self.assertEqual(reconcile_aws.main(), 0)
+                self.assertEqual(reconcile_aws.main(), 0)
+            credentials.assert_called_once()
+            self.assertEqual(catalog_common.read_snapshot(path, "migrations")["migrations"], [history])
+            self.assertEqual(catalog_common.remove_migration_entries(
+                path, [], [history], "aws", "import_task_id"), 0)
 
     def test_removals_never_exceed_the_rows_requested(self):
         # The requested row has look-alikes that share its vm_name, its

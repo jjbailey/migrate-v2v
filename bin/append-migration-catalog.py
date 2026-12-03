@@ -277,6 +277,12 @@ def main():
     path.parent.mkdir(parents=True, exist_ok=True)
     with exclusive_lock(path):
         catalog = load_or_init_catalog(path, "migrations")
+        previous = [old for old in catalog["migrations"]
+                    if isinstance(old, dict) and same_migration_identity(old, entry)]
+        if any(old.get("status") in ("retiring", "retired") for old in previous):
+            raise ValueError("Cannot replace a migration whose image set is being deleted or retired")
+        if any(old.get("image_retained") for old in previous):
+            entry["image_retained"] = True
 
         # Unlike the DIB7 image catalog, this one accumulates rather than
         # supersedes: an import_task_id always mints a genuinely new,

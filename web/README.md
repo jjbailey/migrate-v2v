@@ -67,7 +67,8 @@ python3 web/app.py serve
 ```
 
 Then put HTTPS in front of it with Caddy ([caddy.md](caddy.md)); for testing,
-`local/run-caddy.sh` starts both. A service install uses the systemd units in
+`local/run-caddy.sh` starts both. Create it once from the example as
+[caddy.md](caddy.md#for-testing-run-caddy-examplesh) describes. A service install uses the systemd units in
 [examples/README.md](../examples/README.md#caddy-on-the-ansible-control-host).
 
 ## Accounts, jobs, and security
@@ -95,7 +96,8 @@ The **Maintenance** page shows concise migration and launch catalog entries
 grouped by cloud provider in a print-friendly view, with a separate option
 to inspect both catalog files as raw JSON. It can also clear finished job
 records and their output logs. Jobs awaiting recovery or interruption review
-are retained. **Manage failed jobs** uses the saved run ID and local
+are retained, as are failed or interrupted image deletions whose set is still
+incomplete. **Manage failed jobs** uses the saved run ID and local
 checkpoint to offer resume for Azure, GCP, and OpenStack and discard for
 datastore-direct Azure and OpenStack. Older jobs may identify the run in
 their output. For those runs, verify the original source and destination before
@@ -105,6 +107,40 @@ use the CLI with `-e allow_legacy_run_scope=true`.
 Recovery creates a new queued job and preserves the original record and log.
 If an interrupted job has no recovery action, check its vCenter and cloud
 artifacts, then use **Mark reviewed** to allow its history to be cleared.
+
+### Manage migration images
+
+The fourth Maintenance panel lists migration image sets and the launches
+recorded for each. **Retain** protects a set from deletion in the controller.
+**Allow deletion** removes that protection. Image sets stay available until an
+operator reviews their destination and resource IDs and confirms deletion.
+
+A deletion job removes the cataloged boot image and associated data images
+or snapshots. On AWS it deregisters the AMI and asks EC2 to remove its backing
+snapshots. Shared snapshots are kept. The operation uses the destination's
+vault credentials and their cloud read and delete permissions; Azure needs
+exactly one vault project matching the recorded subscription and resource
+group. Existing
+deployment records and instances stay in place. Check any workflows that
+depend on the images for rebuilds or recovery before confirming.
+
+Deleted image sets remain in the inventory as migration history. Catalog
+reconciliation preserves those records. A set with an incomplete deletion
+is unavailable for new launches and can be retried from the inventory.
+Before deleting, the controller verifies cloud scope and ownership. Older
+catalog entries with insufficient identifiers are visible in the inventory and
+may require cleanup through the provider. A set is also refused while another
+catalog entry references one of its images.
+
+Deletion and launch are serialized. A launch fails at its first task while a
+deletion job is running, and a deletion job waits for running launches to
+finish before it removes anything.
+
+**Printable inventory** (`/maintenance/images/print`) lists image sets grouped
+by cloud provider in the same order as `bin/list-image-catalog.py`: by VM name,
+newest migration first. It shows completed sets by default and marks retained
+ones; **Include all statuses** adds sets that are being deleted or already
+deleted.
 
 ## Files selected in the forms
 

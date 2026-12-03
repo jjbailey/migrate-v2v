@@ -1085,8 +1085,9 @@ Linux: the stream bookkeeping reads `/proc` and relies on POSIX signals. See
 [doc/datastore-direct.md](doc/datastore-direct.md) for how it works, installing
 the `vddk` backend, the limits, and what was tested.
 
-Datastore-direct resume has not yet been exercised against a real vCenter.
-Treat `resume_run_id` as experimental for this method; see
+Datastore-direct resume has been exercised against a real vCenter for an
+OpenStack target with the `vddk` backend; the `curl` backend, Azure, and
+multi-disk partial uploads have only stub-based tests. See
 [Resume and Discard](#resume-and-discard) and the guide's tested section.
 
 #### Staging CentOS 7 Guests for OpenStack
@@ -1244,7 +1245,6 @@ The playbook still supports custom cloud-init user-data for other
 initialization tasks. Set exactly one of:
 
 - `-e openstack_user_data_file=path/to/cloud-config.yml` for your own file;
-
 - `-e openstack_user_data='#cloud-config ...'` for inline content.
 
 The two explicit sources are mutually exclusive. `openstack_dhcp_user_data`
@@ -1496,6 +1496,7 @@ and access to that object:
 aws ec2 import-image --region <region> --role-name <vmimport-role> \
   --description "Retry <vm-name>" \
   --disk-containers '[{"Format":"OVA","UserBucket":{"S3Bucket":"<bucket>","S3Key":"<key>"}}]'
+
 aws ec2 describe-import-image-tasks --region <region> \
   --import-task-ids <import-task-id>
 ```
@@ -1529,8 +1530,10 @@ created along with any it reused from an earlier attempt. An import that
 never stops is reported so its image can be removed by hand.
 
 The datastore-direct method retains its source snapshot after a failed run.
-Its resume path is implemented but unverified against a real vCenter; use
-`discard_run_id` or start a fresh run when appropriate.
+Its resume path has been verified against a real vCenter for OpenStack with
+the `vddk` backend (see the tested section of
+[doc/datastore-direct.md](doc/datastore-direct.md)); use `discard_run_id` or
+start a fresh run when appropriate.
 
 ### Migration and Launch Options
 
@@ -1576,14 +1579,16 @@ Both record the ordered `source_mac_addresses` captured from vSphere, when
 available, for OpenStack launches that preserve network identity;
 `source_firmware` (`efi` or `bios`, which sets Azure's Hyper-V generation);
 and `source_guest_id`, vSphere's guest OS ID (what VMware Tools reports, else
-the configured one, such as `debian12_64Guest`). The AWS, GCP, and OpenStack
-launches use it to print the ssh command for the distribution's cloud-init
-default user (`debian`, `ubuntu`, `fedora`, `rocky`, `almalinux`, `centos` for
-CentOS 7, `cloud-user` for RHEL, `ec2-user` for Amazon Linux). An unknown
-guest, or a migration recorded before this field existed, gets `root@`, which
-migrated images also give the key to; `-e launch_ssh_user=<user>` picks the
-user outright, and `-e launch_ssh_private_key=<path>` sets the key in the printed
-command (default `~/.ssh/cloud`; empty omits `-i`). The
+the configured one, such as `debian12_64Guest`). Windows guest IDs print RDP
+commands (`mstsc /v:<address>` on Windows and `xfreerdp /v:<address>` on
+Linux). The AWS, GCP, and OpenStack launches also use this ID to print the SSH
+command for the distribution's cloud-init default user (`debian`, `ubuntu`,
+`fedora`, `rocky`, `almalinux`, `centos` for CentOS 7, `cloud-user` for RHEL,
+`ec2-user` for Amazon Linux). An unknown guest, or a migration recorded before
+this field existed, gets `root@`, which migrated images also give the key to;
+`-e launch_ssh_user=<user>` picks the SSH user outright, and
+`-e launch_ssh_private_key=<path>` sets the key in the printed SSH command
+(default `~/.ssh/cloud`; empty omits `-i`). The
 datastore manifest adds `source_vm_name`, `boot_order_source` (`bootOptions`
 when the VM's configured boot order named a disk, otherwise `controller`), and
 `transfer_backend` (which backend read the disks, so a resume reuses it).
@@ -1634,8 +1639,17 @@ tracks only current state, this one accumulates - AWS never
 retires an AMI behind your back the way, say, an in-place vSphere template
 gets overwritten, so an older record for the same `vm_name` is still a valid,
 independently deployable AMI and stays in the file. Only an exact rerun of
-the same `import_task_id` replaces its own prior entry. Look here rather than
+the same `import_task_id` replaces its own prior entry. Such a rerun keeps
+the prior entry's retention flag, and it is refused when the controller is
+deleting or has deleted that entry's images. Look here rather than
 scrolling back through playbook output to find an AMI ID.
+
+The web controller's image inventory
+([web/README.md](web/README.md#manage-migration-images)) adds lifecycle fields
+to these rows: `image_retained` protects a set from deletion, `status:
+retiring` marks a deletion that has started but not finished, and `status:
+retired` with `image_retired_at` keeps a deleted set as migration history.
+Lookups and launches use only `completed` rows.
 
 Browse the migrated images with `bin/list-image-catalog.py` (no cloud credentials
 or API calls needed). It reads the runtime migration catalog by default and
@@ -1759,7 +1773,8 @@ resource identity replaces its own prior entry.
 
 Reconciliation removes stale catalog entries when images or deployments were
 deleted outside this repository. Run the appropriate script with `--dry-run`
-first. The scripts do not delete cloud resources.
+first. The scripts do not delete cloud resources. They preserve migration
+history recorded when the web controller deletes an image set.
 
 | Destination | Script                               | Scope              |
 | ----------- | ------------------------------------ | ------------------ |
@@ -1780,8 +1795,8 @@ credentials take precedence over the [AWS vault](doc/vaults.md#credentials-for-t
 Reconcile the catalogs against Azure with `bin/reconcile-catalog-azure.py`
 when migrated images, snapshots, or launched VMs may have been removed outside
 this repository. It removes completed migration rows whose managed images or
-snapshots are gone, active deployment rows whose Azure VMs are gone, and rows
-already marked `retired` from either catalog. It never deletes cloud resources.
+snapshots are gone, active deployment rows whose Azure VMs are gone, and
+legacy rows already marked `retired` from either catalog. It never deletes cloud resources.
 It scopes one subscription per run (inferred when the catalogs hold one, else
 `--subscription`, alias `--project`), verifies each migration image or snapshot
 ID belongs to that subscription, and refuses unusually large removals unless
@@ -1846,8 +1861,8 @@ Cinder IDs are per region. Older rows with no recorded `openstack_region`
 could belong to any region, where their resources would look missing from
 here, so they are skipped: each is reported on a "skipping ... no
 openstack_region recorded" line and is neither checked nor removed. Such a
-row already marked `retired` is still removed, because that goes by status
-rather than by a resource lookup. The `--force` threshold counts only the
+legacy row already marked `retired` is still removed by status. The
+`--force` threshold counts only the
 rows that are checked.
 
 When none of the project's rows records a region (a single-region cloud whose
@@ -1974,6 +1989,7 @@ migrate-v2v/
 │   ├── aws-project-facts.py     # Subnets, security groups, keypairs for one AWS account/region
 │   ├── azure-project-facts.py   # SSH public keys and regional VM sizes for Azure
 │   ├── check-artifact-space.py  # Estimates local artifact space from a source VM (preflight check)
+│   ├── delete-migration-images.py  # Deletes one image set for a controller deletion job
 │   ├── enable-cbt.py            # Enables Changed Block Tracking without a power cycle
 │   ├── gcp-project-facts.py     # Zones, machine types, networks, subnetworks for one GCP project
 │   ├── inspect-ova.py           # OVA inspection
@@ -1992,6 +2008,7 @@ migrate-v2v/
 │   ├── migrate-openstack-vm-vddk.sh      # Datastore-direct OpenStack migration wrapper
 │   ├── openstack-project-facts.py # Images, flavors, security groups, networks, keys, quotas for one project
 │   ├── reconcile-catalog-*.py   # Removes catalog entries gone from AWS, Azure, GCP, or OpenStack
+│   ├── image_inventory.py, image_providers.py  # Image-set retention and per-cloud deletion
 │   ├── *-common.sh, catalog_common.py, vault_common.py, lookup_migration_common.py, table_common.py  # Shared helpers
 │   ├── exec-with-stdin-env.sh   # Passes secrets to a child process on stdin
 │   ├── run-playbook.sh          # Playbook runner (cd's to the repo, calls ansible-run.sh)
@@ -2051,7 +2068,19 @@ schema. It also runs every unit test in `tests/test_*.py` and `web/tests`
 (wrappers, dialogs, catalog tools, per-cloud facts and launch guards, vault
 credentials, datastore-direct streams, and the web controller). It is a
 static/structure gate rather than a cloud integration test: no vSphere or cloud
-operations are performed. Run it before submitting changes.
+operations are performed. Run it before submitting changes. It also runs
+pyflakes when it is installed (CI installs it).
+
+The unit tests that run the real `ansible-playbook` take most of a full run,
+which can approach 40 minutes. For a quick check while working, skip them:
+
+```bash
+VALIDATE_FAST=1 tests/validate.sh
+```
+
+The run then warns how many tests it skipped. A new test that runs the real
+`ansible-playbook` should use `needs_ansible_playbook()` from
+`tests/playbook_support.py`, so the fast mode stays fast.
 
 ### Documentation
 

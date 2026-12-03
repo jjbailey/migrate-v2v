@@ -53,3 +53,15 @@
     - migration_resume_mode | bool
     - not item.stat.exists
 
+- name: Report the resumed run
+  ansible.builtin.debug:
+    msg: >-
+      RESUMING failed run {{ migration_run_id }} of '{{ vm_name }}' instead of
+      starting over: reusing the retained OVF package of
+      {{ artifact_manifest.disks | default([]) | length }} disk(s) in
+      {{ migration_run_dir }}. No new export is made; disks the target already
+      holds are skipped.
+  when:
+    - migration_resume_mode | bool
+    - not (migration_discard_only | default(false) | bool)
+

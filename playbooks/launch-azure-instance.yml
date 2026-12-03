@@ -65,6 +65,9 @@
     deployment_catalog_path: "{{ catalog_dir }}/deployment-catalog.json"
 
   tasks:
+    - name: Coordinate launches and image deletion
+      ansible.builtin.import_tasks: tasks/lock-catalog-images.yml
+
     # Bare -e key=[...] arrives as a string, and Ansible extra-vars cannot be
     # overridden by set_fact. Decode list-shaped inputs into the `azure` mapping
     # (not an extra-var) and use azure.* for the rest of this play. Same idiom
@@ -322,10 +325,11 @@
           changed_when: true
 
         - name: Show how to log in
-          ansible.builtin.include_tasks: tasks/show-ssh-command.yml
+          ansible.builtin.include_tasks: tasks/show-access-command.yml
           vars:
             ssh_host: "{{ azure_public_ip or azure_private_ip }}"
             ssh_user: "{{ azure_admin_username }}"
+            ssh_guest_id: "{{ (azure_lookup | default({})).source_guest_id | default('') }}"
 
       always:
         - name: Remove the temporary Azure deployment entry
