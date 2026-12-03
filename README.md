@@ -1790,6 +1790,12 @@ search by name or instance ID. If the record changed
 since the preview, run the preview again. A migration with an unfinished
 image deletion must finish that deletion before you remove its record.
 
+Removal is also available from the controller: in **Maintenance**, open
+**Catalog**, choose **Remove record** on a migration or launch panel, review
+the record, and confirm ([web/README.md](web/README.md#accounts-jobs-and-security)).
+The same rules apply: the record must still match what the page showed, and a
+migration whose image deletion is in progress cannot be removed.
+
 ### Catalog Reconciliation
 
 Reconciliation removes stale catalog entries when images or deployments were
@@ -2029,6 +2035,7 @@ migrate-v2v/
 │   ├── migrate-openstack-vm-vddk.sh      # Datastore-direct OpenStack migration wrapper
 │   ├── openstack-project-facts.py # Images, flavors, security groups, networks, keys, quotas for one project
 │   ├── reconcile-catalog-*.py   # Removes catalog entries gone from AWS, Azure, GCP, or OpenStack
+│   ├── remove-catalog-entry.py  # Preview and remove migration or launch catalog records
 │   ├── image_inventory.py, image_providers.py  # Image-set retention and per-cloud deletion
 │   ├── *-common.sh, catalog_common.py, vault_common.py, lookup_migration_common.py, table_common.py  # Shared helpers
 │   ├── exec-with-stdin-env.sh   # Passes secrets to a child process on stdin
