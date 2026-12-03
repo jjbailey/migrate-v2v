@@ -413,7 +413,8 @@ implemented: they would also need the snapshot's change ID saved in the catalog.
 | `bin/enable-cbt.py`                                                                                       | optional CBT helper                                                                     |
 | `playbooks/tasks/migration/common/prepare-source-manifest.yml`                                            | snapshot and manifest                                                                   |
 | `playbooks/tasks/migration/common/snapshot-ref-vddk.yml`                                                  | the snapshot's reference for VixDiskLib                                                 |
-| `playbooks/tasks/migration/common/{preflight,resume,cleanup}-vddk.yml`                                    | copies of the OVF method's tasks without the OVF/clone assumptions                      |
+| `playbooks/tasks/migration/common/preflight.yml`                                                          | shared vSphere preflight with the OVF Tool check disabled for datastore-direct          |
+| `playbooks/tasks/migration/common/{resume,cleanup}-vddk.yml`                                              | copies of the OVF method's tasks without the OVF/clone assumptions                      |
 | `playbooks/tasks/migration/common/convert-disk-vddk.yml`                                                  | the nbdkit stream and qemu-img conversion both clouds use                               |
 | `playbooks/tasks/migration/common/check-curl-disks-vddk.yml`                                              | the `curl` backend's disk checks, run before the snapshot and again on a `curl` resume  |
 | `playbooks/tasks/migration/common/{select-backend,stop-streams}-vddk.yml`                                 | nbdkit and backend choice; stopping streams after a failure                             |

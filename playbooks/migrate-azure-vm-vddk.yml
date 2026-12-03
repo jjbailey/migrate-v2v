@@ -96,7 +96,9 @@
       when: discard_run_id | length == 0
 
     - name: Run shared VMware preflight checks
-      ansible.builtin.import_tasks: tasks/migration/common/preflight-vddk.yml
+      ansible.builtin.import_tasks: tasks/migration/common/preflight.yml
+      vars:
+        preflight_requires_ovftool: false
 
     - name: Run Azure preflight checks
       ansible.builtin.import_tasks: tasks/migration/azure/preflight-vddk.yml

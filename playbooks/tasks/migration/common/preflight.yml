@@ -29,7 +29,8 @@
   no_log: true
 
 - name: Ensure OVF Tool is available
-  ansible.builtin.import_tasks: ensure-ovftool.yml
+  ansible.builtin.include_tasks: ensure-ovftool.yml
+  when: preflight_requires_ovftool | default(true) | bool
 
 - name: Check govc
   ansible.builtin.command: which "{{ govc_bin }}"

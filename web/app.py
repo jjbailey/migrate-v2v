@@ -23,6 +23,7 @@ import tempfile
 import threading
 import time
 from collections import Counter
+from functools import cached_property
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -263,25 +264,25 @@ def vault_keys(filename, map_name):
 def targets(cloud, mode):
     return vault_keys(f"{cloud}.yml", f"{cloud}_projects")
 
-def catalog_vms(cloud):
-    """Source VMs with a completed migration to cloud, read in-process."""
-    path = CATALOG_DIR / "migration-catalog.json"
-    if not path.exists():
-        return []
+def read_launch_catalog():
+    path = migration_catalog_path()
     try:
-        entries = read_snapshot(path, "migrations").get("migrations", [])
+        return read_optional_snapshot(path, "migrations")["migrations"]
     except (OSError, ValueError) as error:
         print(f"web: could not read {path}: {error}", file=sys.stderr)
         return []
+
+def catalog_vms(cloud, *, entries=None):
+    """Source VMs with a completed migration to cloud, including legacy rows."""
+    if entries is None:
+        entries = read_launch_catalog()
     return sorted({str(entry["vm_name"]) for entry in entries
                    if isinstance(entry, dict) and entry.get("target_platform") == cloud
                    and entry.get("status") == "completed" and entry.get("vm_name")})
 
-def catalog_migrations(cloud, project=None):
-    try:
-        entries = read_snapshot(CATALOG_DIR / "migration-catalog.json", "migrations").get("migrations", [])
-    except (OSError, ValueError):
-        return []
+def catalog_migrations(cloud, project=None, *, entries=None):
+    if entries is None:
+        entries = read_launch_catalog()
     project_fields = PROJECT_FIELDS.get(cloud, ())
     selected = []
     project_selected = []
@@ -299,7 +300,28 @@ def catalog_migrations(cloud, project=None):
                   key=lambda entry: timestamp_sort_key(entry.get("migrated_at")),
                   reverse=True)
 
-def launch_nic_macs(cloud, project, migration_id):
+class LaunchCatalog:
+    """One catalog snapshot for validation and rendering within a launch request."""
+
+    def __init__(self, cloud):
+        self.cloud = cloud
+        self._migrations_by_project = {}
+
+    @cached_property
+    def _entries(self):
+        return read_launch_catalog()
+
+    @cached_property
+    def vm_names(self):
+        return catalog_vms(self.cloud, entries=self._entries)
+
+    def migrations(self, project):
+        if project not in self._migrations_by_project:
+            self._migrations_by_project[project] = catalog_migrations(
+                self.cloud, project, entries=self._entries)
+        return self._migrations_by_project[project]
+
+def launch_nic_macs(cloud, migrations, migration_id):
     """MACs of the source VM's NICs, in device order, for a chosen migration run.
 
     Empty when the count is unknown (no run chosen, or a catalog row written
@@ -307,7 +329,7 @@ def launch_nic_macs(cloud, project, migration_id):
     """
     if cloud != "openstack" or not migration_id:
         return []
-    for entry in catalog_migrations(cloud, project):
+    for entry in migrations:
         if str(entry.get("clone_name")) == migration_id:
             manifest = entry.get("artifact_manifest")
             macs = manifest.get("source_mac_addresses") if isinstance(manifest, dict) else None
@@ -349,7 +371,7 @@ def icon_html(cloud):
         _ICON_CACHE[cloud] = svg
     return _ICON_CACHE[cloud]
 
-def validate(mode, cloud, method, posted):
+def validate(mode, cloud, method, posted, *, catalog=None):
     fields = exported_fields(mode, cloud, method)
     values = {}
     errors = []
@@ -359,8 +381,13 @@ def validate(mode, cloud, method, posted):
     # A source VM with several NICs is launched with one NIC per source NIC
     # unless the operator chooses a single NIC ; the NIC list then replaces
     # the single-network fields.
-    nic_macs = launch_nic_macs(cloud, posted.get(target_key(cloud), "").strip(),
-                               posted.get("MIGRATION_ID", "").strip()) if mode == "launch" else []
+    nic_macs = []
+    if mode == "launch":
+        catalog = catalog or LaunchCatalog(cloud)
+        migration_id = posted.get("MIGRATION_ID", "").strip()
+        if cloud == "openstack" and migration_id:
+            project = posted.get(target_key(cloud), "").strip()
+            nic_macs = launch_nic_macs(cloud, catalog.migrations(project), migration_id)
     multi_nic = len(nic_macs) > 1 and posted.get("_nic_multi", "yes") == "yes"
     for name in fields:
         meta = F[name]
@@ -426,16 +453,15 @@ def validate(mode, cloud, method, posted):
             values["VCENTER_DATACENTER"] = ""
     else:
         migration_id = values.get("MIGRATION_ID", "")
-        available_migrations = catalog_migrations(cloud, project)
-        selected_migration = next(
-            (entry for entry in available_migrations
-             if str(entry.get("clone_name")) == migration_id), None)
         if migration_id:
+            selected_migration = next(
+                (entry for entry in catalog.migrations(project)
+                 if str(entry.get("clone_name")) == migration_id), None)
             if selected_migration is None:
                 errors.append("Select a completed migration for the chosen project.")
             else:
                 values["VM_NAME"] = str(selected_migration["vm_name"])
-        elif values.get("VM_NAME") not in catalog_vms(cloud):
+        elif values.get("VM_NAME") not in catalog.vm_names:
             errors.append("Select a VM with a completed migration in the catalog.")
         if project in allowed_targets:
             available, _, _ = launch_choices(cloud, project, values)
@@ -1102,7 +1128,7 @@ def nic_fields_html(macs, posted, suggested):
                  f'{datalist}<small>Source MAC {esc(mac)}. Used when creating {count} NICs.</small></div>')
     return html
 
-def form_html(mode, cloud, method, token, posted=None, errors=(), user=None):
+def form_html(mode, cloud, method, token, posted=None, errors=(), user=None, *, catalog=None):
     posted = posted or {}
     fields = exported_fields(mode, cloud, method)
     fresh = not posted or set(posted) == {target_key(cloud)}
@@ -1110,10 +1136,13 @@ def form_html(mode, cloud, method, token, posted=None, errors=(), user=None):
     if project not in targets(cloud, mode):
         return project_picker(mode, cloud, method, user, token, errors or (["Select an environment from the vault."] if project else []))
     choices, defaults, unavailable = launch_choices(cloud, project, posted) if mode == "launch" else ({}, {}, [])
-    migrations = catalog_migrations(cloud, project) if mode == "launch" else []
+    migrations = []
+    if mode == "launch":
+        catalog = catalog or LaunchCatalog(cloud)
+        migrations = catalog.migrations(project)
     nic_macs = []
     if migrations:
-        nic_macs = launch_nic_macs(cloud, project,
+        nic_macs = launch_nic_macs(cloud, migrations,
                                    posted.get("MIGRATION_ID") or str(migrations[0].get("clone_name", "")))
     sections = []
     for name in fields:
@@ -1135,7 +1164,7 @@ def form_html(mode, cloud, method, token, posted=None, errors=(), user=None):
             sections.append(f'<input type="hidden" id="VM_NAME" name="VM_NAME" value="{esc(selected.get("vm_name", ""))}">')
             continue
         elif name == "VM_NAME" and mode == "launch":
-            options = [(v, v) for v in catalog_vms(cloud)]
+            options = [(v, v) for v in catalog.vm_names]
         elif name == "MIGRATION_ID" and mode == "launch":
             options = [(str(row.get("clone_name", "")),
                         catalog_migration_label(cloud, row)) for row in migrations]
@@ -1479,11 +1508,13 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if mode == "launch" and posted.get("_refresh") == "1":
                     return self.send(200, form_html(mode, cloud, method, self.csrf(), posted, user=self.user()))
-                values, errors = validate(mode, cloud, method, posted)
+                catalog = LaunchCatalog(cloud) if mode == "launch" else None
+                values, errors = validate(mode, cloud, method, posted, catalog=catalog)
             except ValueError:
                 return self.send(404)
             if errors:
-                return self.send(400, form_html(mode, cloud, method, self.csrf(), posted, errors, self.user()))
+                return self.send(400, form_html(mode, cloud, method, self.csrf(), posted, errors,
+                                                self.user(), catalog=catalog))
             job_id = enqueue(self.user(), mode, cloud, method, values)
             return self.redirect(f"/jobs/{job_id}")
         return self.send(404)

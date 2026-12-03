@@ -73,7 +73,7 @@ the same path so artifacts remain available for resume.
 - Bash 4.4 or newer for the shell wrappers and dialog scripts.
 
 - VMware OVF Tool. This repository is tested with the 5.1.0 Linux ZIP;
-  Broadcom currently publishes 9.1.1, but newer releases are not part of the
+  Broadcom currently publishes 9.1.2, but newer releases are not part of the
   validated toolchain yet. Run `./bin/install-ovftool.py` to download the
   tested package from Broadcom and install it under
   `/work/migrate-v2v/tools/ovftool-5.1.0`. Standard migration wrappers invoke

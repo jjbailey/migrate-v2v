@@ -479,6 +479,32 @@ class ValidateTests(IsolatedState):
         self.assertEqual(self.launch("openstack", OS_FLAVOR="small", OS_NETWORK="net")[1], [])
         self.assertEqual(self.migrate("openstack", "vddk")[1], [])
 
+    def test_launch_post_reuses_catalog_when_redisplaying_validation_errors(self):
+        run = {
+            "vm_name": "vm1", "clone_name": "run-1", "target_platform": "openstack",
+            "status": "completed", "openstack_project": "site",
+            "artifact_manifest": {
+                "source_mac_addresses": ["00:50:56:aa:00:01", "00:50:56:aa:00:02"],
+            },
+        }
+        (self.catalogs / "migration-catalog.json").write_text(
+            json.dumps({"schema_version": 1, "migrations": [run]}))
+        posted = {name: forms.F[name].default for name in forms.exported_fields("launch", "openstack")}
+        posted.update(_csrf="test-csrf", OS_PROJECT_NAME="site", MIGRATION_ID="run-1")
+
+        with patch.object(app, "targets", return_value=["site"]), \
+             patch.object(app, "launch_choices", return_value=({}, {}, [])), \
+             patch.object(app, "read_launch_catalog", wraps=app.read_launch_catalog) as read_catalog, \
+             patch.object(app, "catalog_migrations", wraps=app.catalog_migrations) as sort_migrations:
+            response = self.request("POST", "/new/launch/openstack/standard", posted,
+                                    cookie=self.session())
+
+        self.assertEqual(response.status, 400)
+        self.assertIn("Choose a network for every NIC.", response.body)
+        self.assertIn("Source VM had 2 NICs", response.body)
+        read_catalog.assert_called_once_with()
+        sort_migrations.assert_called_once()
+
     def test_unknown_project_and_vm_are_rejected(self):
         _, errors = self.launch("aws", AWS_TARGET_PROJECT="other", AWS_SUBNET_ID="subnet-1")
         self.assertIn("Select an environment from the vault.", errors)
