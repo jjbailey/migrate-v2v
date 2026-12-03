@@ -808,6 +808,9 @@ footer span {
 .catalog-entry header p {
   margin: 3px 0 0;
 }
+.catalog-record-actions {
+  margin-top: 12px;
+}
 .catalog-entry table {
   width: 100%;
   border-collapse: collapse;

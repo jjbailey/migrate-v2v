@@ -94,7 +94,12 @@ offer arbitrary shell arguments or a terminal.
 
 The **Maintenance** page shows concise migration and launch catalog entries
 grouped by cloud provider in a print-friendly view, with a separate option
-to inspect both catalog files as raw JSON. It can also clear finished job
+to inspect both catalog files as raw JSON. In **Catalog**, choose **Remove
+record** on a migration or launch panel, review the record, and confirm.
+This removes the catalog record without deleting cloud resources. Finish
+any in-progress image deletion before removing its migration record.
+
+**Maintenance** can also clear finished job
 records and their output logs. Jobs awaiting recovery or interruption review
 are retained, as are failed or interrupted image deletions whose set is still
 incomplete. **Manage failed jobs** uses the saved run ID and local

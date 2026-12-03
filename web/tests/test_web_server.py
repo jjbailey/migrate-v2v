@@ -25,6 +25,7 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 from web import app, facts, forms
+from catalog_common import catalog_record_key
 from image_inventory import image_key, inventory
 
 PASSWORD = "sample-password-123"
@@ -262,6 +263,91 @@ class SessionTokenTests(IsolatedState):
         cookie = self.session()
         app.save_users({})
         self.assert_signed_out(cookie)
+
+class CatalogMaintenanceTests(IsolatedState):
+    def write_catalog(self, filename, list_key, rows):
+        path = self.catalogs / filename
+        path.write_text(json.dumps({"schema_version": 1, list_key: rows}))
+        return path
+
+    def test_remove_one_migration_or_launch_from_its_panel(self):
+        migration = {"target_platform": "openstack", "vm_name": "windows10-base",
+                     "status": "retired", "image_retired_at": "2026-11-28T00:00:00Z",
+                     "openstack_image_ids": ["old-image"]}
+        kept_migration = {**migration, "openstack_image_ids": ["other-image"]}
+        launch = {"target_platform": "gcp", "vm_name": "windows10-base",
+                  "gcp_instance_name": "windows10-test", "gcp_project": "one"}
+        kept_launch = {**launch, "gcp_project": "two"}
+        migrations = self.write_catalog("migration-catalog.json", "migrations", [migration, kept_migration])
+        deployments = self.write_catalog("deployment-catalog.json", "deployments", [launch, kept_launch])
+        cookie = self.session()
+        form = {"_csrf": "test-csrf", "confirm": "yes"}
+
+        for kind, row, identifier, path, list_key, kept, other in (
+            ("migration", migration, "old-image", migrations, "migrations", kept_migration, deployments),
+            ("launch", launch, "windows10-test", deployments, "deployments", kept_launch, migrations),
+        ):
+            with self.subTest(kind=kind):
+                remove = f"/maintenance/catalog/{kind}/{catalog_record_key(row)}/remove"
+                listing = self.request("GET", "/maintenance/catalog", cookie=cookie)
+                self.assertIn(f'href="{remove}"', listing.body)
+                before = path.read_bytes()
+                other_before = other.read_bytes()
+
+                confirmation = self.request("GET", remove, cookie=cookie)
+                self.assertEqual(confirmation.status, 200)
+                self.assertIn(f"Remove {kind} record", confirmation.body)
+                self.assertIn(identifier, confirmation.body)
+                self.assertIn("Cloud resources are unaffected", confirmation.body)
+                self.assertEqual(path.read_bytes(), before)
+
+                unconfirmed = self.request("POST", remove, {"_csrf": "test-csrf"}, cookie=cookie)
+                self.assertEqual(unconfirmed.status, 400)
+                self.assertEqual(path.read_bytes(), before)
+
+                result = self.request("POST", remove, form, cookie=cookie)
+                self.assertEqual(result.status, 303)
+                listing = self.request("GET", result.header("Location"), cookie=cookie)
+                self.assertIn("Catalog record removed.", listing.body)
+                self.assertNotIn(f'href="{remove}"', listing.body)
+                self.assertEqual(json.loads(path.read_text())[list_key], [kept])
+                self.assertEqual(other.read_bytes(), other_before)
+        with app.db() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
+
+    def test_removal_requires_auth_and_csrf_and_rejects_a_changed_record(self):
+        launch = {"target_platform": "aws", "vm_name": "guest", "instance_id": "i-example"}
+        path = self.write_catalog("deployment-catalog.json", "deployments", [launch])
+        remove = f"/maintenance/catalog/launch/{catalog_record_key(launch)}/remove"
+        cookie = self.session()
+        before = path.read_bytes()
+        self.assertEqual(self.request("GET", remove).header("Location"), "/login")
+        denied = self.request("POST", remove, {"_csrf": "forged", "confirm": "yes"}, cookie=cookie)
+        self.assertEqual(denied.status, 403)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.request("GET", remove, cookie=cookie).status, 200)
+
+        changed = {**launch, "status": "terminated"}
+        self.write_catalog(path.name, "deployments", [changed])
+        before = path.read_bytes()
+        stale = self.request("POST", remove, {"_csrf": "test-csrf", "confirm": "yes"}, cookie=cookie)
+        self.assertEqual(stale.status, 400)
+        self.assertIn("no exact match", stale.body)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_migration_with_unfinished_image_deletion_cannot_be_removed(self):
+        migration = {"target_platform": "gcp", "vm_name": "guest", "status": "retiring"}
+        path = self.write_catalog("migration-catalog.json", "migrations", [migration])
+        remove = f"/maintenance/catalog/migration/{catalog_record_key(migration)}/remove"
+        before = path.read_bytes()
+        cookie = self.session()
+        listing = self.request("GET", "/maintenance/catalog", cookie=cookie)
+        self.assertIn("retiring", listing.body)
+        self.assertNotIn(f'href="{remove}"', listing.body)
+        result = self.request("POST", remove, {"_csrf": "test-csrf", "confirm": "yes"}, cookie=cookie)
+        self.assertEqual(result.status, 400)
+        self.assertIn("finish the image deletion", result.body)
+        self.assertEqual(path.read_bytes(), before)
 
 class JobPageTests(IsolatedState):
 

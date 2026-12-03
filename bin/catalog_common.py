@@ -14,6 +14,7 @@ drift from this one.
 import contextlib
 import datetime as dt
 import fcntl
+import hashlib
 import json
 import os
 import stat
@@ -21,6 +22,10 @@ import tempfile
 from pathlib import Path
 
 DEFAULT_ARTIFACT_ROOT = "/work/migrate-v2v"
+CATALOG_FILES = {
+    "migration": ("migration-catalog.json", "migrations"),
+    "launch": ("deployment-catalog.json", "deployments"),
+}
 
 # Catalog fields that identify a row's cloud project/account and region,
 # per target_platform. Used by list-image-catalog.py and the web UI.
@@ -244,7 +249,7 @@ def read_reconciliation_catalogs(migration_path, deployment_path, platform):
     ]
     return migration, deployment
 
-def _row_fingerprint(entry):
+def row_fingerprint(entry):
     """Stable identity of one catalog row, not of its cloud resource.
 
     Reconcile discovers specific rows, then re-reads the catalog under the
@@ -255,9 +260,41 @@ def _row_fingerprint(entry):
     """
     return json.dumps(entry, sort_keys=True, separators=(",", ":"))
 
+def catalog_record_key(entry):
+    """Key for the exact version of a record presented for manual removal."""
+    return hashlib.sha256(row_fingerprint(entry).encode()).hexdigest()
+
+def catalog_record_removable(entry, list_key):
+    return list_key != "migrations" or entry.get("status") != "retiring"
+
+def find_removable_catalog_record(rows, list_key, key):
+    matches = []
+    for index, entry in enumerate(rows):
+        if not isinstance(entry, dict):
+            raise ValueError("catalog entries must be JSON objects")
+        if catalog_record_key(entry) == key:
+            matches.append((index, entry))
+    if not matches:
+        raise ValueError("no exact match for that key; preview the catalog again")
+    if len(matches) != 1:
+        raise ValueError("the key matches duplicate records; no entry was removed")
+    index, entry = matches[0]
+    if not catalog_record_removable(entry, list_key):
+        raise ValueError("finish the image deletion before removing its catalog record")
+    return index, entry
+
+def remove_catalog_record(path, list_key, key):
+    with exclusive_lock(path):
+        catalog = load_catalog(path, list_key)
+        rows = catalog[list_key]
+        index, entry = find_removable_catalog_record(rows, list_key, key)
+        del rows[index]
+        write_catalog(path, catalog, list_key)
+    return entry
+
 def _requested_fingerprints(stale, retired):
-    fingerprints = {_row_fingerprint(entry) for entry, *_ in stale}
-    fingerprints |= {_row_fingerprint(entry) for entry in retired}
+    fingerprints = {row_fingerprint(entry) for entry, *_ in stale}
+    fingerprints |= {row_fingerprint(entry) for entry in retired}
     return fingerprints
 
 def _remove(path, list_key, fingerprints):
@@ -269,7 +306,7 @@ def _remove(path, list_key, fingerprints):
         catalog = load_catalog(path, list_key)
         retained = []
         for entry in catalog[list_key]:
-            if _row_fingerprint(entry) in fingerprints:
+            if row_fingerprint(entry) in fingerprints:
                 changed += 1
             else:
                 retained.append(entry)

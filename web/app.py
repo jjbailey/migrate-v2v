@@ -38,9 +38,10 @@ except ImportError:  # direct python3 web/app.py invocation
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
-from catalog_common import (DEFAULT_ARTIFACT_ROOT, PROJECT_FIELDS, REGION_FIELD,  # noqa: E402
-                            default_catalog_path, is_migration_history, read_optional_snapshot,
-                            read_snapshot, timestamp_sort_key)
+from catalog_common import (CATALOG_FILES, DEFAULT_ARTIFACT_ROOT, PROJECT_FIELDS, REGION_FIELD,  # noqa: E402
+                            catalog_record_key, catalog_record_removable, default_catalog_path,
+                            find_removable_catalog_record, is_migration_history, read_optional_snapshot,
+                            read_snapshot, remove_catalog_record, timestamp_sort_key)
 from image_inventory import check_deletable, inventory, set_retained  # noqa: E402
 from migration_run import RESUMABLE_TARGETS, read_run_state, run_state_path  # noqa: E402
 from vault_common import ansible_vault_bin, default_vault_path  # noqa: E402
@@ -67,6 +68,7 @@ MAX_LOGIN_PASSWORD = MAX_FIELD
 SESSION_AGE = 12 * 60 * 60
 TERMINAL_JOB_STATUSES = ("completed", "failed", "interrupted", "cancelled")
 IMAGE_DELETE_MODE = "delete-images"
+CATALOG_REMOVE_ROUTE = re.compile(r"/maintenance/catalog/(migration|launch)/([0-9a-f]{64})/remove")
 LOGIN_FAILURES = {}
 ACTIVE_PROCESS = None
 ACTIVE_LOCK = threading.Lock()
@@ -1338,9 +1340,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/maintenance":
             return self.send(200, maintenance_home(user, csrf))
         if path == "/maintenance/catalog":
-            return self.send(200, maintenance_catalog(user, csrf))
+            removed = parse_qs(urlsplit(self.path).query).get("removed") == ["1"]
+            return self.send(200, maintenance_catalog(user, csrf, removed=removed))
         if path == "/maintenance/catalog/raw":
             return self.send(200, maintenance_catalog_raw(user, csrf))
+        catalog_match = CATALOG_REMOVE_ROUTE.fullmatch(path)
+        if catalog_match:
+            try:
+                return self.send(200, confirm_catalog_removal(user, csrf, *catalog_match.groups()))
+            except (OSError, ValueError) as error:
+                return self.send(400, maintenance_catalog(user, csrf, error=str(error)))
         if path == "/maintenance/jobs":
             query = parse_qs(urlsplit(self.path).query)
             cleared = None
@@ -1466,6 +1475,18 @@ class Handler(BaseHTTPRequestHandler):
                     self.user(), self.csrf(), error="Check the confirmation box to clear finished jobs."))
             cleared, log_errors = clear_finished_jobs()
             return self.redirect(f"/maintenance/jobs?cleared={cleared}&log_errors={log_errors}")
+        catalog_match = CATALOG_REMOVE_ROUTE.fullmatch(path)
+        if catalog_match:
+            kind, key = catalog_match.groups()
+            try:
+                if posted.get("confirm") != "yes":
+                    return self.send(400, confirm_catalog_removal(
+                        self.user(), self.csrf(), kind, key, error="Confirm removal of this catalog record."))
+                filename, list_key = CATALOG_FILES[kind]
+                remove_catalog_record(CATALOG_DIR / filename, list_key, key)
+            except (OSError, ValueError) as error:
+                return self.send(400, maintenance_catalog(self.user(), self.csrf(), error=str(error)))
+            return self.redirect("/maintenance/catalog?removed=1")
         image_match = re.fullmatch(r"/maintenance/images/([0-9a-f]{64})/(retain|release|delete)", path)
         if image_match:
             key, action = image_match.groups()
@@ -1547,7 +1568,7 @@ def maintenance_home(user, token):
 <div class="maintenance-grid">
 <article class="maintenance-card panel"><div class="eyebrow">CATALOGS</div><h2>Migration and launch records</h2>
 <p>View concise provider summaries for printing, or inspect the complete catalog JSON.</p>
-<a class="button" href="/maintenance/catalog">Open printable catalog</a></article>
+<a class="button" href="/maintenance/catalog">Open catalog</a></article>
 <article class="maintenance-card panel"><div class="eyebrow">MIGRATION RECOVERY</div><h2>Manage failed jobs</h2>
 <p>{recovery_count} failed migration run{"s" if recovery_count != 1 else ""} have a resume or discard action available.</p>
 <a class="button" href="/maintenance/failed">Review failed jobs</a></article>
@@ -1668,7 +1689,7 @@ def maintenance_images_print(user, token, show_all=False):
             continue
         label = cloud_name(provider) if provider in CLOUDS else provider.title()
         sections.append(f'''<section class="provider-section"><div class="provider-heading"><h2>{esc(label)}</h2>
-<span>{len(rows)} image sets</span></div>{catalog_records('Migration', rows, inventory_summary_fields)}</section>''')
+<span>{len(rows)} image sets</span></div>{catalog_records('migration', rows, inventory_summary_fields)}</section>''')
     if not sections and not error_html:
         sections.append('<div class="panel empty">No matching catalog entries.</div>')
 
@@ -1879,27 +1900,51 @@ def deployment_summary_fields(entry):
         catalog_field(fields, label, entry.get(key))
     return fields
 
-def catalog_records(title, entries, summary_builder):
+def catalog_records(kind, entries, summary_builder=None, show_actions=False):
+    title = kind.capitalize()
     if not entries:
         return f'<p class="catalog-empty">No {esc(title.lower())} entries.</p>'
+    _, list_key = CATALOG_FILES[kind]
+    if summary_builder is None:
+        summary_builder = migration_summary_fields if kind == "migration" else deployment_summary_fields
     records = []
     for entry in entries:
         name = entry.get("vm_name") or entry.get("azure_vm_name") or "Unnamed VM"
-        timestamp = entry.get("migrated_at" if title == "Migration" else "launched_at") or ""
+        timestamp = entry.get("migrated_at" if kind == "migration" else "launched_at") or ""
         time_label = f" · {esc(timestamp)}" if timestamp else ""
         status = entry.get("status") or "unknown"
         details = ''.join(f'<tr><th scope="row">{esc(label)}</th><td><pre class="catalog-value">{esc(value)}</pre></td></tr>'
                           for label, value in summary_builder(entry))
+        actions = ""
+        if show_actions and catalog_record_removable(entry, list_key):
+            url = f"/maintenance/catalog/{kind}/{catalog_record_key(entry)}/remove"
+            actions = f'''<div class="catalog-record-actions no-print">
+<a class="back" href="{url}" aria-label="Remove {kind} record for {esc(name)}">Remove record</a></div>'''
         records.append(f'''<article class="catalog-entry panel"><header><div><h3>{esc(name)}</h3>
 <p>{esc(title)}{time_label}</p></div><span class="badge">{esc(status)}</span></header>
-<div class="table-wrap"><table><tbody>{details}</tbody></table></div></article>''')
+<div class="table-wrap"><table><tbody>{details}</tbody></table></div>{actions}</article>''')
     return ''.join(records)
 
-def maintenance_catalog(user, token):
-    migration_catalog, migration_error = load_catalog_document(
-        "migration-catalog.json", "migrations")
-    deployment_catalog, deployment_error = load_catalog_document(
-        "deployment-catalog.json", "deployments")
+def confirm_catalog_removal(user, token, kind, key, error=""):
+    filename, list_key = CATALOG_FILES[kind]
+    catalog = read_snapshot(CATALOG_DIR / filename, list_key)
+    _, entry = find_removable_catalog_record(catalog[list_key], list_key, key)
+    provider = str(entry.get("target_platform") or "unknown").lower()
+    label = cloud_name(provider) if provider in CLOUDS else provider.title()
+    warning = f'<div class="alert" role="alert">{esc(error)}</div>' if error else ""
+    body = f'''<div class="page-heading"><div><h1>Remove {kind} record</h1>
+<p>{esc(label)} · This removes the catalog record only. Cloud resources are unaffected.</p></div>
+<a class="back" href="/maintenance/catalog">← Catalog</a></div>
+{warning}{catalog_records(kind, [entry])}
+<form method="post" action="/maintenance/catalog/{kind}/{key}/remove">
+{csrf_input(token)}
+<button class="button danger-button" type="submit" name="confirm" value="yes">Remove record</button>
+</form>'''
+    return page(f"Remove {kind} record", body, user, token)
+
+def maintenance_catalog(user, token, removed=False, error=""):
+    migration_catalog, migration_error = load_catalog_document(*CATALOG_FILES["migration"])
+    deployment_catalog, deployment_error = load_catalog_document(*CATALOG_FILES["launch"])
     migrations = migration_catalog.get("migrations", []) if migration_catalog else []
     deployments = deployment_catalog.get("deployments", []) if deployment_catalog else []
     groups = {cloud: {"migrations": [], "deployments": []} for cloud in CLOUDS}
@@ -1909,8 +1954,11 @@ def maintenance_catalog(user, token):
             groups.setdefault(provider, {"migrations": [], "deployments": []})[kind].append(entry)
 
     errors = [migration_error, deployment_error]
-    error_html = ''.join(f'<div class="alert">Could not read catalog: {esc(error)}</div>'
-                         for error in errors if error)
+    error_html = ''.join(f'<div class="alert">Could not read catalog: {esc(load_error)}</div>'
+                         for load_error in errors if load_error)
+    if error:
+        error_html += f'<div class="alert" role="alert">{esc(error)}</div>'
+    notice = '<div class="notice no-print" role="status">Catalog record removed.</div>' if removed else ""
     generated = []
     if migration_catalog and migration_catalog.get("generated_at"):
         generated.append(f'Migration catalog updated {esc(migration_catalog["generated_at"])}')
@@ -1929,8 +1977,8 @@ def maintenance_catalog(user, token):
         deployment_count = len(entries["deployments"])
         sections.append(f'''<section class="provider-section"><div class="provider-heading"><h2>{esc(label)}</h2>
 <span>{migration_count} migrations · {deployment_count} launches</span></div>
-<h3 class="catalog-kind">Migrations</h3>{catalog_records('Migration', entries['migrations'], migration_summary_fields)}
-<h3 class="catalog-kind">Launches</h3>{catalog_records('Launch', entries['deployments'], deployment_summary_fields)}</section>''')
+<h3 class="catalog-kind">Migrations</h3>{catalog_records('migration', entries['migrations'], show_actions=True)}
+<h3 class="catalog-kind">Launches</h3>{catalog_records('launch', entries['deployments'], show_actions=True)}</section>''')
     if not sections and not error_html:
         sections.append('<div class="panel empty">The catalogs contain no records yet.</div>')
 
@@ -1939,8 +1987,8 @@ def maintenance_catalog(user, token):
 <div class="catalog-actions"><a class="back" href="/maintenance/catalog/raw">View raw JSON</a><a class="back" href="/maintenance">← Maintenance</a></div></div>
 <div class="catalog-meta no-print">{metadata}</div>
 <div class="print-heading"><h1>Migration and launch catalog</h1>{metadata}</div>
-{error_html}{''.join(sections)}'''
-    return page("Print catalog", body, user, token)
+{notice}{error_html}{''.join(sections)}'''
+    return page("Catalog", body, user, token)
 
 def maintenance_catalog_raw(user, token):
     catalogs = (

@@ -1769,6 +1769,27 @@ AMI or image can legitimately be launched more than once, so history is
 kept rather than overwritten; only an exact rerun against the same target
 resource identity replaces its own prior entry.
 
+### Remove an individual catalog record
+
+Use `bin/remove-catalog-entry.py` to remove the record for a migration or
+launch you have already retired. The command reads the runtime catalogs and
+previews matching records by default. It edits the chosen catalog only when
+you pass a record key with `--remove`. It makes no cloud calls.
+
+```bash
+./bin/remove-catalog-entry.py --name windows10-base
+./bin/remove-catalog-entry.py migration --status retired
+./bin/remove-catalog-entry.py launch --name windows10-test
+./bin/remove-catalog-entry.py launch --remove "$RECORD_KEY"
+```
+
+Omit the catalog type to preview both catalogs. Set `RECORD_KEY` to the key
+printed above the intended record and specify its catalog type when removing
+it. Launch records can still show the status from the original launch, so
+search by name or instance ID. If the record changed
+since the preview, run the preview again. A migration with an unfinished
+image deletion must finish that deletion before you remove its record.
+
 ### Catalog Reconciliation
 
 Reconciliation removes stale catalog entries when images or deployments were
