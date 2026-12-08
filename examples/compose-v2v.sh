@@ -6,8 +6,11 @@
 # have a vault password ready.
 # have a password for the operator ready.
 #
-# usage: VAULT_PASSWORD=... examples/compose-v2v.sh   (from any directory)
-#   (if VAULT_PASSWORD is unset and stdin is a terminal, you are prompted)
+# usage: examples/compose-v2v.sh   (from any directory, on a terminal)
+#   you are prompted for the vault password. Prefer the prompt: a password
+#   typed as VAULT_PASSWORD=... on the command line lands in shell history.
+#   VAULT_PASSWORD from the environment is still honored for automation that
+#   sets it without a command line (a secret store, an exported variable).
 # refuses to overwrite ~/.dib-vault-pass or web/.env if they exist;
 # set FORCE=1 to overwrite them.
 #
@@ -74,7 +77,9 @@ case "$ARTIFACT_ROOT" in
     *) ARTIFACT_ROOT="$PWD/$ARTIFACT_ROOT" ;;
 esac
 sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0750 "$ARTIFACT_ROOT"
-mkdir -p "$ARTIFACT_ROOT/vaults"
+# The vaults hold encrypted credentials; keep the directory private to the
+# container user, as bin/edit-vault.sh does when it creates it.
+install -d -m 0700 "$ARTIFACT_ROOT/vaults"
 [ -n "$(ls -A "$ARTIFACT_ROOT/vaults")" ] ||
     echo "WARNING: $ARTIFACT_ROOT/vaults is empty; copy the encrypted vaults there" >&2
 

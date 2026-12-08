@@ -18,8 +18,8 @@ summarizes documented scope and behavior; it is not a performance benchmark.
 
 - **Migratekit:** OpenStack only. ([README][mk])
 - **migrate-v2v:** AWS, Azure, GCP, and OpenStack, with provider-specific
-  migration and launch playbooks. ([README: flow and project
-  structure][mv-flow])
+  migration and launch playbooks. ([README: flow][mv-flow],
+  [project structure][mv-structure])
 
 ## Migration and cutover
 
@@ -98,7 +98,8 @@ summarizes documented scope and behavior; it is not a performance benchmark.
 [mv]: https://github.com/jjbailey/migrate-v2v
 [mv-readme]: https://github.com/jjbailey/migrate-v2v/blob/main/README.md
 [mv-flow]: https://github.com/jjbailey/migrate-v2v/blob/main/README.md#flow
-[mv-os-launch]: https://github.com/jjbailey/migrate-v2v/blob/main/README.md#openstack-launch-networking
+[mv-structure]: https://github.com/jjbailey/migrate-v2v/blob/main/README.md#project-structure
+[mv-os-launch]: https://github.com/jjbailey/migrate-v2v/blob/main/README.md#openstack-launch
 [mv-prereq]: https://github.com/jjbailey/migrate-v2v/blob/main/README.md#prerequisites
 [mv-tree]: https://github.com/jjbailey/migrate-v2v/tree/main
 [mv-dd-how]: https://github.com/jjbailey/migrate-v2v/blob/main/doc/datastore-direct.md#how-it-works

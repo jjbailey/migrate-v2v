@@ -31,9 +31,10 @@ def account_filter(args, legacy=False):
     any account, so they are only a fallback when no row names the account
     (see main below). A row that records another project is never one.
     """
-    if not args.project:
+    # An empty --project means no filter, as in every lookup.
+    wanted = str(args.project or "").strip()
+    if not wanted:
         return None
-    wanted = str(args.project)
     if legacy:
         return lambda entry: (not entry.get("aws_account_id")
                               and not entry.get("aws_project"))
@@ -42,14 +43,14 @@ def account_filter(args, legacy=False):
 
 def region_filter(args, legacy=False):
     account = account_filter(args, legacy)
-    if not args.region:
+    wanted = str(args.region or "").strip()
+    if not wanted:
         return account
-    wanted = args.region.strip()
     return lambda entry: (entry.get("aws_region") == wanted
                           and (account is None or account(entry)))
 
 def legacy_region_filter(args):
-    if not args.project:
+    if not str(args.project or "").strip():
         return None
     return region_filter(args, legacy=True)
 

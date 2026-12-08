@@ -24,19 +24,47 @@
   failed_when: gcp_image_import_command_check.rc != 0
   changed_when: false
 
-- name: Confirm the GCS staging bucket is accessible
-  # List only the bucket's top-level entries. This uses the object-list
-  # permission already needed by staging and fails before snapshot/export if
-  # the bucket is missing or inaccessible.
-  ansible.builtin.command:
-    argv:
-      - gcloud
-      - storage
-      - ls
-      - "gs://{{ gcs_bucket }}/"
-      - "--project={{ gcp_project }}"
-  environment: "{{ gcp_gcloud_env }}"
-  register: gcp_staging_bucket_check
-  failed_when: gcp_staging_bucket_check.rc != 0
-  changed_when: false
+# The bucket check must run as the vault's service account, not as whatever
+# account the operator's gcloud configuration holds (or none, in the
+# container). import.yml writes its own key file for the import itself.
+- name: Confirm the GCS staging bucket is accessible to the service account
+  block:
+    - name: Create a temporary file for the preflight service account key
+      ansible.builtin.tempfile:
+        state: file
+        suffix: .json
+      register: gcp_preflight_key_file
+
+    - name: Write the service account key for the preflight check
+      ansible.builtin.copy:
+        content: "{{ service_account_key }}"
+        dest: "{{ gcp_preflight_key_file.path }}"
+        mode: "0600"
+      no_log: true
+
+    - name: Confirm the GCS staging bucket is accessible
+      # List only the bucket's top-level entries. This uses the object-list
+      # permission already needed by staging and fails before snapshot/export
+      # if the bucket is missing or inaccessible.
+      ansible.builtin.command:
+        argv:
+          - gcloud
+          - storage
+          - ls
+          - "gs://{{ gcs_bucket }}/"
+          - "--project={{ gcp_project }}"
+      environment: >-
+        {{ gcp_gcloud_env | combine({
+          'CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE': gcp_preflight_key_file.path
+        }) }}
+      register: gcp_staging_bucket_check
+      failed_when: gcp_staging_bucket_check.rc != 0
+      changed_when: false
+
+  always:
+    - name: Remove the preflight service account key file
+      ansible.builtin.file:
+        path: "{{ gcp_preflight_key_file.path }}"
+        state: absent
+      when: gcp_preflight_key_file.path is defined
 

@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
 
@@ -182,3 +182,34 @@ class ProviderTests(unittest.TestCase):
         backend.delete(backend.prepare())
         client.delete_image.assert_called_once_with(image, ignore_missing=True)
         client.wait_for_delete.assert_called_once_with(image, wait=300)
+
+class DeleteCommandTests(unittest.TestCase):
+    SCRIPT = Path(__file__).resolve().parents[1] / "bin" / "delete-migration-images.py"
+
+    def test_isolated_run_uses_the_catalog_option(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as directory:
+            catalog = Path(directory) / "elsewhere.json"
+            catalog.write_text(json.dumps({"schema_version": 1, "migrations": [AWS]}))
+            result = subprocess.run(
+                [sys.executable, "-I", str(self.SCRIPT), "--catalog", str(catalog), "0" * 64],
+                capture_output=True, text=True,
+                env={"MIGRATE_V2V_CATALOG_DIR": str(Path(directory) / "missing")})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Image deletion failed:", result.stderr)
+        self.assertNotIn("no catalog", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_azure_vault_entry_missing_tenant_is_named(self):
+        import image_providers
+        entry = {"target_platform": "azure", "azure_subscription_id": "sub",
+                 "azure_resource_group": "rg"}
+        facts = SimpleNamespace(require_entry=Mock(side_effect=SystemExit("missing tenant_id")),
+                                make_client=Mock())
+        vault = {"site": {"subscription_id": "sub", "resource_group": "rg"}}
+        with patch.object(image_providers, "facts_module", return_value=facts), \
+                patch.object(image_providers, "vault_projects", return_value=vault):
+            with self.assertRaisesRegex(SystemExit, "tenant_id"):
+                image_providers.provider_for(entry, [])
+        facts.require_entry.assert_called_once_with("site", vault["site"])
+        facts.make_client.assert_not_called()

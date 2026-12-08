@@ -71,22 +71,60 @@
           s3_bucket: "{{ s3_bucket }}"
           s3_key: "{{ s3_key }}"
     region: "{{ aws_region }}"
-    # Omit this unless the source firmware is known. AWS supports both modes
-    # and can infer the mode when this optional parameter is absent.
-    boot_mode: "{{ aws_import_boot_mode | default(omit) }}"
+    # aws_import_boot_mode wins when set. Otherwise an EFI source (recorded
+    # from vSphere in the manifest, as Azure's Gen1/Gen2 choice uses) imports
+    # as uefi; any other firmware omits the parameter and AWS infers the mode.
+    boot_mode: >-
+      {{ aws_import_boot_mode | default('uefi'
+         if (artifact_manifest.source_firmware | default('')) == 'efi'
+         else omit, true) }}
   register: import_start
+
+# The module starts the task, then looks it up by its Name tag. The lookup
+# can run before the new task is visible and return import_image: {}, with
+# the task already running. Find it by the same tag (task_name sets it).
+- name: Look up the import task by name when the start returned no task ID
+  amazon.aws.ec2_import_image_info:
+    filters:
+      - Name: "tag:Name"
+        Values: ["{{ clone_name }}"]
+      - Name: "task-state"
+        Values: ["completed", "active", "deleting"]
+    region: "{{ aws_region }}"
+  register: import_lookup
+  until: import_lookup.import_image | default([]) | length > 0
+  retries: 12
+  delay: 10
+  # A miss is reported by the assert below, which names the task.
+  failed_when: false
+  when: import_start.import_image.import_task_id | default('', true) | length == 0
+
+- name: Record the import task ID
+  ansible.builtin.set_fact:
+    aws_import_task_id: >-
+      {{ import_start.import_image.import_task_id | default('', true)
+         or ((import_lookup.import_image | default([]) | first | default({})).import_task_id | default('', true)) }}
+
+- name: Fail when the import task ID is unknown
+  ansible.builtin.assert:
+    that:
+      - aws_import_task_id | length > 0
+    fail_msg: >-
+      EC2 import task '{{ clone_name }}' was requested in {{ aws_region }}, but
+      neither the start call nor a lookup by its Name tag returned a task ID.
+      It may still be running; cleanup cancels it by name.
 
 - name: Display the AWS import status
   ansible.builtin.debug:
     msg: >-
-      AWS VM Import/Export task started: task_id={{ import_start.import_image.import_task_id }},
+      AWS VM Import/Export task started: task_id={{ aws_import_task_id }},
       status={{ import_start.import_image.status | default('active') }},
       source=s3://{{ s3_bucket }}/{{ s3_key }}
 
 - name: Wait for the import task to complete
   amazon.aws.ec2_import_image_info:
     import_task_ids:
-      - "{{ import_start.import_image.import_task_id }}"
+      - "{{ aws_import_task_id }}"
     region: "{{ aws_region }}"
   register: import_status
   # An empty list (the task not visible yet) is a retry, not a hard failure.
@@ -116,7 +154,7 @@
 - name: Fail if the import task did not complete successfully
   ansible.builtin.fail:
     msg: >-
-      Import task {{ import_start.import_image.import_task_id }} ended with
+      Import task {{ aws_import_task_id }} ended with
       status {{ import_status.import_image[0].status }}:
       {{ import_status.import_image[0].status_message | default('no message') }}
   when: import_status.import_image[0].status != 'completed'

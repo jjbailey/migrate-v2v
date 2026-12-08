@@ -12,7 +12,7 @@ set -Eeuo pipefail
 # python3 web/app.py user add operator
 
 export PATH="$HOME/.dib7/bin:/usr/bin:/usr/local/bin"
-PROJECT_HOME="$(CDPATH= builtin cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && builtin pwd -P)"
+PROJECT_HOME="$(CDPATH='' builtin cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && builtin pwd -P)"
 cd "$PROJECT_HOME"
 umask 022
 

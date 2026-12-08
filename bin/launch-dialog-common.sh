@@ -393,17 +393,22 @@ choose_vm_required()
 
 vault_keys()
 {
-    local vault=$1 map_name=$2
-    # Same order as edit-vault.sh: VAULT_PASSWORD_FILE if it names a non-empty
-    # file, else ~/.dib-vault-pass.
-    local passfile="${VAULT_PASSWORD_FILE:-}"
-    [ -n "$passfile" ] && [ -s "$passfile" ] || passfile="$HOME/.dib-vault-pass"
-    [ -s "$passfile" ] || return 1
+    local vault=$1 map_name=$2 pass_args=()
+    # Same order as edit-vault.sh and ansible-run.sh: VAULT_PASSWORD_FILE
+    # (set but missing or empty fails rather than trying another password),
+    # then ansible's own ANSIBLE_VAULT_* environment, then ~/.dib-vault-pass.
+    if [ -n "${VAULT_PASSWORD_FILE:-}" ] ; then
+        [ -r "$VAULT_PASSWORD_FILE" ] && [ -s "$VAULT_PASSWORD_FILE" ] || return 1
+        pass_args=(--vault-password-file "$VAULT_PASSWORD_FILE")
+    elif [ -z "${ANSIBLE_VAULT_PASSWORD_FILE:-}" ] && [ -z "${ANSIBLE_VAULT_IDENTITY_LIST:-}" ] ; then
+        [ -s "$HOME/.dib-vault-pass" ] || return 1
+        pass_args=(--vault-password-file "$HOME/.dib-vault-pass")
+    fi
     local vault_bin=ansible-vault
     local venv_bin="${DIB7_VENV_BIN:-$HOME/.dib7/bin}"
     [ -x "$venv_bin/ansible-vault" ] && vault_bin="$venv_bin/ansible-vault"
     command -v "$vault_bin" > /dev/null 2>&1 || return 1
-    "$vault_bin" view "$vault" --vault-password-file "$passfile" 2> /dev/null < /dev/null |
+    "$vault_bin" view "$vault" ${pass_args[@]+"${pass_args[@]}"} 2> /dev/null < /dev/null |
         python3 -c 'import sys
 try:
     import yaml
@@ -479,7 +484,16 @@ finish()
         done
     fi
     if yesno "Run the ${verb} now?" no ; then
-        bash "$file"
+        local status=0
+        bash "$file" || status=$?
+        if [ "$status" -ne 0 ] && [ -z "$saved" ] ; then
+            # A failed run is when the operator most needs the command, so do
+            # not let the EXIT trap remove it.
+            dialog_tmp_files=()
+            printf '%s: the %s failed (exit %s). The generated command is kept in %s\nRerun it with: bash %s\n' \
+                "${DIALOG_NAME:-launch-dialog}" "$verb" "$status" "$file" "$file" >&2
+        fi
+        return "$status"
     else
         # Declined: the operator was told where the command is, so keep it.
         dialog_tmp_files=()

@@ -13,16 +13,17 @@ Everything else about migrating a VM is covered in the
 | Target                                                | What this repository does                                                          | Validation status                                                                                     |
 | ----------------------------------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | AWS                                                   | Passes the OVA to EC2 VM Import/Export; the playbook does not inject `virtio-win`. | End-to-end Windows migration and launch have not been tested in this project.                         |
-| Azure                                                 | Converts and registers the VHD; the playbook does not modify Windows drivers.      | End-to-end Windows migration and launch have not been tested in this project.                         |
+| Azure                                                 | Refuses a Windows guest before taking a snapshot (both methods).                   | Unsupported: images and launches are registered as Linux only.                                        |
 | Google Cloud                                          | Uses Migrate to Virtual Machines image import; it does not inject `virtio-win`.    | End-to-end Windows migration and launch have not been tested in this project.                         |
 | OpenStack, datastore-direct with `GUEST_CONVERT=true` | Injects OpenStack virtio drivers and removes VMware tools (details below).         | Tested with **Windows 10 Pro** only.                                                                  |
 | OpenStack, standard (OVF) path                        | Refuses a Windows guest before taking a snapshot.                                  | Unsupported by this path because it cannot perform the required KVM driver conversion.                |
 | OpenStack, datastore-direct without `GUEST_CONVERT`   | Refuses a Windows guest before taking a snapshot.                                  | Unsupported without guest conversion because the resulting image would lack the required KVM drivers. |
 
 Only Windows 10 Pro on OpenStack has been tested end to end by this project.
-Other Windows versions and all three AWS, Azure, and Google Cloud paths remain
-unverified here. “Unverified” does not mean those providers reject Windows;
-their own import requirements and guest adaptations still apply.
+Other Windows versions and the AWS and Google Cloud paths remain unverified
+here, and the Azure path refuses Windows. “Unverified” does not mean those
+providers reject Windows; their own import requirements and guest adaptations
+still apply.
 
 ## Why OpenStack needs drivers
 
@@ -38,9 +39,9 @@ performs Windows OS adaptations during image import. Google Compute Engine
 also maintains its own Windows storage and network drivers, including
 VirtIO-based drivers; these are distinct from the Fedora `virtio-win` ISO used
 by this project's OpenStack conversion. The Azure path here creates an image
-directly and does not run Azure Migrate's guest adaptation workflow, so its
-Windows boot and guest-agent requirements have not been verified by this
-project.
+directly, does not run Azure Migrate's guest adaptation workflow, and
+registers images and launches VMs with a Linux OS profile, so it refuses a
+Windows guest before taking a snapshot.
 
 ## How the conversion works
 

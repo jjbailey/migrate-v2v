@@ -12,9 +12,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from lookup_migration_common import main  # noqa: E402
 
 def project_filter(args):
-    if args.project is None:
+    # An empty --project means no filter, as in every lookup.
+    wanted = str(args.project or "").strip()
+    if not wanted:
         return None
-    wanted = str(args.project).strip()
     return lambda entry: str(entry.get("gcp_project", "")) == wanted
 
 def project(entry):

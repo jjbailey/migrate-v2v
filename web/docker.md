@@ -35,11 +35,18 @@ Artifacts, catalogs, vaults, tools, and web state live under
 `/work/migrate-v2v` and remain outside the image.
 
 The build context is the repository root. `.dockerignore` leaves out local
-credentials, vaults, runtime data, private local scripts, and tests; those stay
-on the host or in the mounted artifact directory.
+credentials, vaults, runtime data, private local scripts, tests, CI metadata
+(`.github/`), editor files, key and certificate files, and archives; those
+stay on the host or in the mounted artifact directory. It is a denylist, so
+keep stray secrets out of the checkout as well. Python packages come from the
+hash-locked `requirements-container-lock.txt`; see
+[the container dependency notes](../doc/ubuntu-24.04-container-dependencies.md).
 
-The supplied `controller` service runs as the host UID with all capabilities
-dropped; the `https` (Caddy) service adds back only `NET_BIND_SERVICE`. Where the web forms take files, see
+The image's default user is `10001:10001`, not root. The supplied `controller`
+service overrides it with the host UID and drops all capabilities; the `https`
+(Caddy) service adds back only `NET_BIND_SERVICE`.
+
+For files the web forms take as input, see
 [Files selected in the forms](README.md#files-selected-in-the-forms).
 
 ## Setup
@@ -50,7 +57,10 @@ it detects the host IPv4 address and always uses `compose.lan.yaml`; set
 `WEB_ADDRESS` to an IPv4 address assigned to the host to override detection.
 It creates `/work/migrate-v2v` (or `$ARTIFACT_ROOT`) owned by the invoking user
 and sets `HOST_UID` and `HOST_GID` from that user. Relative `ARTIFACT_ROOT`
-values are resolved from the repository root. You must still place the
+values are resolved from the repository root. It prompts for the vault
+password (or reads `VAULT_PASSWORD`), writes it to `~/.dib-vault-pass` with
+mode `600`, and generates `web/.env`; it stops if either file already exists
+unless `FORCE=1` is set, which overwrites both. You must still place the
 encrypted vaults in `vaults/` there.
 Both LAN setups use TCP port 8443 for HTTPS; keep it free on the controller.
 
@@ -138,7 +148,7 @@ root.
 
    ```sh
    sudo install -d -o "$USER" -g "$(id -gn)" -m 0750 /work/migrate-v2v
-   mkdir -p /work/migrate-v2v/vaults
+   install -d -m 0700 /work/migrate-v2v/vaults
    cp web/.env.example web/.env
    chmod 600 web/.env
    id -u
@@ -149,7 +159,7 @@ root.
    set `ARTIFACT_ROOT_HOST` to `/work/migrate-v2v`, and set
    `VAULT_PASSWORD_FILE_HOST` to the absolute path of the vault password file.
    For access from another computer on the LAN, also set `WEB_ADDRESS` to this
-   host's LAN IP (for example, `192.168.1.119`); the LAN Compose override below
+   host's LAN IP (for example, `192.0.2.10`); the LAN Compose override below
    publishes HTTPS on that address. Otherwise leave it as `127.0.0.1` for
    local-only access.
 
@@ -173,8 +183,9 @@ root.
 
    The account is stored in the persistent web state directory and is separate
    from the Linux account used to run Docker. To add another account or
-   reset a password, run the same command with a different `NAME`; use `user delete
-NAME` to remove one and `user list` to show the account names.
+   reset a password, run the same command with another account name in place
+   of `operator`; use `user delete NAME` to remove one and `user list` to show
+   the account names.
 
    The account file is `${ARTIFACT_ROOT_HOST}/web-state/users.json`; it contains
    password hashes, so a password cannot be read back from it. Run the same
@@ -221,6 +232,13 @@ Check service state and logs with:
 sudo docker compose --env-file web/.env -f web/compose.yaml ps
 sudo docker compose --env-file web/.env -f web/compose.yaml logs --tail=100 controller https
 ```
+
+The controller's healthcheck requests `/healthz`, which needs no sign-in and
+returns only `ok`. `compose.yaml` sets `WEB_TRUSTED_PROXIES` to loopback plus
+the private address ranges, because Caddy's address on the Compose network is
+not fixed; the controller honours `X-Forwarded-For` only from those addresses.
+If you pin the Compose network's subnet, you can narrow it to that subnet.
+Never publish the controller's port 8080: only Caddy should reach it.
 
 Use the same Compose file options for `logs`, `exec`, and `down` that you used
 for `up`. `down` stops and removes the containers and private network, but

@@ -6,7 +6,8 @@
 # has no virtio drivers, so an unconverted disk would be uploaded and then fail
 # to boot on KVM. Run before the snapshot, with source_guest_id set, from
 # common/prepare-source-manifest.yml (datastore-direct, conversion off) and
-# common/export-ova.yml (standard OVF path, which cannot convert).
+# common/export-ova.yml (standard OVF path, which cannot convert), and again
+# on a resume from openstack/import-vddk.yml with the recorded guest ID.
 # See doc/windows.md.
 
 - name: Refuse a Windows guest without guest conversion

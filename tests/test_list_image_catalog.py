@@ -69,6 +69,18 @@ class ListImageCatalogTests(unittest.TestCase):
         self.assertEqual(len(self.selected("--status", "all")), 4)
         self.assertEqual(len(self.selected("--status", "retired", "--vm-name", "vm-b")), 1)
 
+    def test_azure_region_filter_ignores_case_and_spaces(self):
+        azure = {"vm_name": "vm-z", "status": "completed", "migrated_at": "2026-10-28T10:00:00Z",
+                 "target_platform": "azure", "azure_subscription_id": "sub",
+                 "azure_location": "westus2"}
+        self.write_catalog([*self.entries, azure])
+        for region in ("westus2", "West US 2", "WESTUS2"):
+            with self.subTest(region=region):
+                self.assertEqual([row["vm_name"] for row in self.selected("--region", region)],
+                                 ["vm-z"])
+        # Other platforms still compare regions exactly.
+        self.assertEqual(self.selected("--region", "regionone"), [])
+
     def test_sort_preserves_history_and_compares_timestamp_instants(self):
         base = self.entries[0]
         self.write_catalog([

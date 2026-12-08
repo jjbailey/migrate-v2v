@@ -157,14 +157,14 @@ def validate(entry):
 
     validate_disk_order(disks)
 
+    # Every target's required fields are strings, except the OpenStack image
+    # lists checked below.
     for name in target_required:
         if name in {"openstack_image_ids", "openstack_image_names"}:
             continue
         require_nonempty_string(entry, name)
 
     if target == "aws":
-        for name in AWS_REQUIRED:
-            require_nonempty_string(entry, name)
         if entry.get("aws_account_id") is not None:
             require_nonempty_string(entry, "aws_account_id")
         if entry.get("aws_project") is not None:
@@ -192,8 +192,6 @@ def validate(entry):
         validate_image_order(names, disks, "openstack_image_names entry")
 
     if target == "gcp":
-        for name in GCP_REQUIRED:
-            require_nonempty_string(entry, name)
         data_names = validate_string_list(
             entry, "gcp_data_image_names", allow_empty=True
         )
@@ -219,8 +217,6 @@ def validate(entry):
                 "GCP image selflinks must be absolute HTTP(S) URLs")
 
     if target == "azure":
-        for name in AZURE_REQUIRED:
-            require_nonempty_string(entry, name)
         # Data disks are managed snapshots, which a launch can turn into
         # disks. Rows written before that recorded them as managed images
         # (azure_data_image_*); they still validate, but cannot be launched

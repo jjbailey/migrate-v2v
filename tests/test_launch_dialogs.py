@@ -36,6 +36,12 @@ if '--msgbox' in args and os.environ.get('TEST_MSG_LOG'):
         log.write(args[args.index('--msgbox') + 1] + '\n')
 if '--inputbox' in args:
     prompt = args[args.index('--inputbox') + 1]
+    # TEST_ECHO_DEFAULTS lists prompts answered with the offered default.
+    echo_defaults = [name for name in os.environ.get('TEST_ECHO_DEFAULTS', '').split(',') if name]
+    if any(name in prompt for name in echo_defaults):
+        position = args.index('--inputbox') + 4
+        print(args[position] if position < len(args) else '', file=sys.stderr, end='')
+        raise SystemExit(0)
     values = {
         'Allow SSH from': os.environ.get('TEST_SSH_SOURCE', '203.0.113.10/32'),
         'Azure VM name': os.environ.get('TEST_INSTANCE_NAME', ''),
@@ -60,7 +66,7 @@ if '--inputbox' in args:
         'SSH key pair name': next_answer('KEY_NAME', 'cloud') if 'SSH key pair name' in prompt else None,
         'OpenStack network name': 'Ext-Net',
         'Network UUID': '',
-        'Custom NIC definitions': os.environ.get('TEST_NICS', ''),
+        'Custom NIC definitions': next_answer('NICS', os.environ.get('TEST_NICS', '')) if 'Custom NIC definitions' in prompt else None,
     }
     value = next((value for name, value in values.items() if name in prompt), None)
     if value is None and 'Which ' in prompt:
@@ -94,6 +100,8 @@ elif '--radiolist' in args:
     value = next((value for name, value in choices.items() if name in prompt), None)
     if value is None:
         raise SystemExit(f'Unhandled radio: {prompt}')
+    if 'Should cloud-init' in prompt and 'dhcp' in args:
+        raise SystemExit('The deprecated DHCP user-data choice was offered')
     if 'Which VM size' in prompt and value != '_other':
         if value not in args or '4 vCPU, 16 GiB' not in args:
             raise SystemExit('Azure VM size and its specifications were not offered')
@@ -109,6 +117,8 @@ elif '--yesno' in args:
         sys.exit(1 if os.environ.get('TEST_PUBLIC_IP') == 'no' else 0)
     if 'NICs on the source' in prompt:
         sys.exit(1 if os.environ.get('TEST_NIC_CONFIRM') == 'no' else 0)
+    if prompt.startswith('Run the ') and os.environ.get('TEST_RUN_NOW'):
+        sys.exit(0)
     sys.exit(0 if 'Use the shared launch network' in prompt or 'Request a floating' in prompt else 1)
 '''
 
@@ -143,7 +153,7 @@ exit 1
 ''')
         timeout.chmod(0o755)
         ansible = stub_bin / "ansible-playbook"
-        ansible.write_text("#!/bin/sh\npython3 -c 'import json,os,sys; json.dump(sys.argv[1:], open(os.environ[\"TEST_ARGV\"], \"w\"))' \"$@\"\n")
+        ansible.write_text("#!/bin/sh\npython3 -c 'import json,os,sys; json.dump(sys.argv[1:], open(os.environ[\"TEST_ARGV\"], \"w\"))' \"$@\"\nexit \"${TEST_ANSIBLE_STATUS:-0}\"\n")
         ansible.chmod(0o755)
         home = self.tmp / "home"
         home.mkdir()
@@ -170,7 +180,7 @@ exit 1
             "TEST_ARGV": str(self.tmp / "argv.json"),
         }
 
-    def run_dialog(self, platform, **overrides):
+    def run_dialog(self, platform, expect_status=0, **overrides):
         env = {**self.env, "TEST_PLATFORM": platform, **overrides}
         pid, fd = pty.fork()
         if pid == 0:
@@ -187,7 +197,8 @@ exit 1
             output.extend(chunk)
         os.close(fd)
         _, status = os.waitpid(pid, 0)
-        self.assertEqual(os.waitstatus_to_exitcode(status), 0, output.decode(errors="replace"))
+        self.output = output.decode(errors="replace")
+        self.assertEqual(os.waitstatus_to_exitcode(status), expect_status, self.output)
         return sorted(self.tmp.glob(f"launch-{platform}.*"))
 
     def test_each_dialog_generates_a_wrapper_command(self):
@@ -242,6 +253,38 @@ exit 1
         nics = '[{"net-id":"abc"}]'
         files = self.run_dialog("openstack", TEST_NICS=nics)
         self.assertIn(f"export OS_NICS_JSON='{nics}'", files[0].read_text())
+
+    def test_openstack_custom_nics_must_be_objects(self):
+        # The wrapper rejects ["net"] after confirmation; the dialog asks again.
+        messages = self.tmp / "messages.log"
+        nics = '[{"net-id":"abc"}]'
+        files = self.run_dialog("openstack", TEST_NICS_SEQUENCE=f'["net"],{nics}',
+                                TEST_MSG_LOG=str(messages))
+        self.assertIn(f"export OS_NICS_JSON='{nics}'", files[0].read_text())
+        self.assertIn("NIC objects", messages.read_text())
+
+    def test_openstack_drops_the_dhcp_user_data_choice(self):
+        files = self.run_dialog("openstack")
+        self.assertNotIn("OS_DHCP_USER_DATA", files[0].read_text())
+
+    def test_existing_values_are_offered_as_defaults(self):
+        files = self.run_dialog("openstack", TEST_ECHO_DEFAULTS="Network UUID",
+                                OS_NETWORK_ID="1234-uuid")
+        self.assertIn("export OS_NETWORK_ID='1234-uuid'", files[0].read_text())
+        files[0].unlink()
+        files = self.run_dialog("gcp", TEST_ECHO_DEFAULTS="Network tags",
+                                GCP_TAGS_JSON='["web","ssh-in"]')
+        self.assertIn("""export GCP_TAGS_JSON='["web","ssh-in"]'""", files[0].read_text())
+
+    def test_failed_run_keeps_the_generated_command(self):
+        files = self.run_dialog("gcp", expect_status=1, TEST_RUN_NOW="1",
+                                TEST_ANSIBLE_STATUS="1")
+        self.assertEqual(len(files), 1)
+        self.assertIn(f"kept in {files[0]}", self.output.replace("\r\n", "\n"))
+
+    def test_successful_run_removes_the_unsaved_command(self):
+        files = self.run_dialog("gcp", TEST_RUN_NOW="1")
+        self.assertEqual(files, [])
 
     def write_two_nic_catalog(self, macs=("00:50:56:aa:00:01", "00:50:56:aa:00:02")):
         row = {
@@ -343,6 +386,39 @@ exit 1
 
     def test_cancel_stops_before_command_generation(self):
         self.assertEqual(self.run_dialog("gcp", TEST_CANCEL="1"), [])
+
+class VaultKeysTests(unittest.TestCase):
+    """vault_keys() lists a vault's map keys, resolving the vault password in
+    the same order as edit-vault.sh and ansible-run.sh."""
+
+    def run_vault_keys(self, **env):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            stub_bin = tmp / "bin"
+            stub_bin.mkdir()
+            vault = stub_bin / "ansible-vault"
+            vault.write_text("#!/bin/sh\nprintf 'aws_projects:\\n  one: {}\\n'\n")
+            vault.chmod(0o755)
+            home = tmp / "home"
+            home.mkdir()
+            (home / ".dib-vault-pass").write_text("secret\n")
+            script = ('source <(sed -n "/^vault_keys()/,/^}/p" "$1") ; '
+                      'vault_keys vault.yml aws_projects')
+            result = subprocess.run(
+                ["bash", "-c", script, "bash", str(BIN / "launch-dialog-common.sh")],
+                env={"PATH": f"{stub_bin}:{os.environ['PATH']}", "HOME": str(home),
+                     "DIB7_VENV_BIN": str(tmp / "no-venv"),
+                     **{key: value.replace("@TMP@", str(tmp)) for key, value in env.items()}},
+                capture_output=True, text=True, timeout=30, check=False)
+            return result.returncode, result.stdout
+
+    def test_default_password_file(self):
+        self.assertEqual(self.run_vault_keys(), (0, "one\n"))
+
+    def test_missing_vault_password_file_does_not_fall_back(self):
+        status, output = self.run_vault_keys(VAULT_PASSWORD_FILE="@TMP@/typo")
+        self.assertNotEqual(status, 0)
+        self.assertEqual(output, "")
 
 if __name__ == "__main__":
     unittest.main()

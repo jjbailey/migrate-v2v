@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import stat
+import sys
 import tempfile
 from pathlib import Path
 
@@ -41,6 +42,10 @@ REGION_FIELD = {
     "gcp": "gcp_import_location",
     "openstack": "openstack_region",
 }
+
+def normalize_azure_location(value):
+    """Azure location in its canonical form: "West US 2" and "westus2" match."""
+    return "".join(str(value or "").casefold().split())
 
 def default_catalog_path(filename):
     """Runtime catalog path: $MIGRATE_V2V_CATALOG_DIR, else $ARTIFACT_ROOT/catalogs."""
@@ -182,7 +187,7 @@ def validate_timestamp(value, name):
     if not isinstance(value, str) or not value.strip():
         raise ValueError(name + " must be a non-empty ISO-8601 timestamp")
     try:
-        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
     except ValueError as error:
         raise ValueError(name + " must be an ISO-8601 timestamp") from error
     if parsed.tzinfo is None:
@@ -237,6 +242,22 @@ def is_migration_history(entry):
     """A migration kept as history after the controller deleted its images."""
     return entry.get("status") == "retired" and bool(entry.get("image_retired_at"))
 
+def keep_partly_missing_migration(entry, missing, recorded):
+    """True, after saying why, when only some of a row's images are gone.
+
+    Reconcile drops a migration row only when every image it recorded is gone.
+    Dropping a partly missing row would leave the images that remain billed
+    with nothing in the catalog that names them, so neither the image
+    inventory nor a later reconcile could find them again.
+    """
+    if not missing or len(set(missing)) >= len(set(recorded)):
+        return False
+    print(f"keeping migration {entry.get('clone_name') or entry.get('vm_name') or '<unknown>'}: "
+          f"{len(set(missing))} of {len(set(recorded))} images are gone ({', '.join(missing)}); "
+          "delete the rest from the image inventory, or check that row by hand",
+          file=sys.stderr)
+    return True
+
 def read_reconciliation_catalogs(migration_path, deployment_path, platform):
     migration = read_snapshot(migration_path, "migrations")
     deployment = read_optional_snapshot(deployment_path, "deployments")
@@ -264,30 +285,63 @@ def catalog_record_key(entry):
     """Key for the exact version of a record presented for manual removal."""
     return hashlib.sha256(row_fingerprint(entry).encode()).hexdigest()
 
+def catalog_record_block_reason(entry, list_key):
+    """Why a record may not be removed by hand, or None when it may.
+
+    A retiring row is mid-deletion, and a retained row is the operator's
+    explicit protection of its image set: removing either record would leave
+    its images with nothing in the catalog that names them.
+    """
+    if list_key != "migrations":
+        return None
+    if entry.get("status") == "retiring":
+        return "finish the image deletion before removing its catalog record"
+    if entry.get("image_retained") is True:
+        return ("the image set is marked retained; release it in the image "
+                "inventory before removing its catalog record")
+    return None
+
 def catalog_record_removable(entry, list_key):
-    return list_key != "migrations" or entry.get("status") != "retiring"
+    return catalog_record_block_reason(entry, list_key) is None
+
+def catalog_record_images_may_exist(entry, list_key):
+    """A completed migration row whose images were not deleted by migrate-v2v.
+
+    Removing it leaves any images that still exist out of the image inventory
+    and every lookup, so callers ask for an explicit confirmation first.
+    """
+    return list_key == "migrations" and entry.get("status") == "completed"
 
 def find_removable_catalog_record(rows, list_key, key):
-    matches = []
+    """(index, entry) of the first row whose key matches.
+
+    The key hashes the whole row, so rows sharing it are byte-identical
+    duplicates; removing one of them removes exactly one copy and leaves the
+    rest, which a repeated removal can then take one at a time.
+    """
+    match = None
     for index, entry in enumerate(rows):
         if not isinstance(entry, dict):
             raise ValueError("catalog entries must be JSON objects")
-        if catalog_record_key(entry) == key:
-            matches.append((index, entry))
-    if not matches:
+        if match is None and catalog_record_key(entry) == key:
+            match = (index, entry)
+    if match is None:
         raise ValueError("no exact match for that key; preview the catalog again")
-    if len(matches) != 1:
-        raise ValueError("the key matches duplicate records; no entry was removed")
-    index, entry = matches[0]
-    if not catalog_record_removable(entry, list_key):
-        raise ValueError("finish the image deletion before removing its catalog record")
+    index, entry = match
+    reason = catalog_record_block_reason(entry, list_key)
+    if reason:
+        raise ValueError(reason)
     return index, entry
 
-def remove_catalog_record(path, list_key, key):
+def remove_catalog_record(path, list_key, key, check=None):
+    """Remove one exact record. check(entry), when given, runs under the
+    catalog lock and raises ValueError to refuse the removal."""
     with exclusive_lock(path):
         catalog = load_catalog(path, list_key)
         rows = catalog[list_key]
         index, entry = find_removable_catalog_record(rows, list_key, key)
+        if check is not None:
+            check(entry)
         del rows[index]
         write_catalog(path, catalog, list_key)
     return entry

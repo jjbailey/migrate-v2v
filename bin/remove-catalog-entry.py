@@ -11,8 +11,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from catalog_common import (CATALOG_FILES, PROJECT_FIELDS, REGION_FIELD, catalog_record_key,
-                            default_catalog_path, read_optional_snapshot, read_snapshot,
-                            remove_catalog_record)
+                            catalog_record_images_may_exist, default_catalog_path,
+                            read_optional_snapshot, read_snapshot, remove_catalog_record)
 MIGRATION_FIELDS = {
     "aws": ("ami_id", "import_task_id"),
     "azure": ("azure_boot_image_id",),
@@ -83,6 +83,8 @@ def main():
     parser.add_argument("--status", help="match the recorded status, ignoring case")
     parser.add_argument("--remove", metavar="KEY",
                         help="remove the exact record identified by a key from the preview")
+    parser.add_argument("--force", action="store_true",
+                        help="remove a completed migration record whose cloud images may still exist")
     args = parser.parse_args()
 
     if args.kind is None:
@@ -90,6 +92,8 @@ def main():
             parser.error("--remove requires a catalog type (migration or launch)")
         if args.catalog is not None:
             parser.error("--catalog requires a catalog type (migration or launch)")
+    if args.force and args.remove is None:
+        parser.error("--force applies only with --remove")
     if args.remove is None:
         preview(args)
         return
@@ -98,9 +102,19 @@ def main():
     path = args.catalog or default_catalog_path(filename)
     if args.name is not None or args.status is not None:
         catalog = read_snapshot(path, list_key)
-        if not list(matching_rows(catalog[list_key], args, args.kind)):
-            raise ValueError("no exact match for that key; preview the catalog again")
-    row = remove_catalog_record(path, list_key, args.remove)
+        # matching_rows already keeps only rows whose key is args.remove.
+        if not any(True for _ in matching_rows(catalog[list_key], args, args.kind)):
+            raise ValueError("--name/--status exclude that key, or it matches no record; "
+                             "preview the catalog again")
+
+    def check(entry):
+        if catalog_record_images_may_exist(entry, list_key) and not args.force:
+            raise ValueError(
+                "this migration is completed, so its cloud images may still exist and would "
+                "drop out of the image inventory; delete them there first, or pass --force "
+                "if they are already gone")
+
+    row = remove_catalog_record(path, list_key, args.remove, check)
 
     print(f"Removed one {args.kind} record from {path}")
     print_record(row, args.remove, args.kind)

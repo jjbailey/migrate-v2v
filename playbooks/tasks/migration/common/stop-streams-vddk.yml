@@ -9,9 +9,9 @@
 #
 # Runs after a failure, and also at the start of a resume or discard: a run
 # whose ansible-playbook was killed outright never reached its own cleanup,
-# and its async conversions outlive it. The socket directory is named after
-# the run id, so the resume finds their pidfiles before its own conversions
-# overwrite them.
+# and its async conversions outlive it. Each attempt has its own random socket
+# directory; the target's initialize reads the earlier attempts' from the run
+# directory into vddk_previous_socket_dirs, so the resume finds their pidfiles.
 #
 # A pidfile may be stale and its pid reused, so a pid is only signalled while
 # its command line still names this disk's socket. The password file is removed
@@ -20,7 +20,7 @@
 
 - name: Find the running disk streams
   ansible.builtin.find:
-    paths: "{{ vddk_socket_dir }}"
+    paths: "{{ ([vddk_socket_dir] + (vddk_previous_socket_dirs | default([]))) | unique }}"
     patterns: "disk-*.pid"
   register: vddk_stream_pids
   when:
@@ -60,7 +60,7 @@
 
 - name: Find vCenter password files left in the socket directory
   ansible.builtin.find:
-    paths: "{{ vddk_socket_dir }}"
+    paths: "{{ ([vddk_socket_dir] + (vddk_previous_socket_dirs | default([]))) | unique }}"
     patterns: "password-*"
   register: vddk_password_files
   when:

@@ -279,15 +279,16 @@ class ImportResumeAzure(ResumeTestCase):
         self.assertEqual(self.count("create-snapshot", f"{IMAGE}-disk-1"), 2)
         self.assertEqual(self.azure()["snapshots"], {f"{IMAGE}-disk-1": "Succeeded"})
 
-    def test_resume_will_not_replace_a_failed_resource_unless_allowed(self):
+    def test_resume_replaces_its_own_failed_resource_even_without_replacement(self):
+        # The leftover carries this run's ID in its name, so it is the run's
+        # own; azure_replace_existing_image governs only other resources.
         self.set_azure(fail={"snapshot": [f"{IMAGE}-disk-1"]})
         self.assertNotEqual(self.import_disks(resume=False).returncode, 0)
-        calls = len(self.azure()["calls"])
         resumed = self.import_disks(resume=True, azure_replace_existing_image=False)
-        self.assertNotEqual(resumed.returncode, 0)
-        self.assertIn(f"Azure resource(s) {IMAGE}-disk-1 already exist", self.output(resumed))
-        self.assertIn("azure_replace_existing_image=true", self.output(resumed))
-        self.assertEqual(len(self.azure()["calls"]), calls)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assertNotIn("already exist", self.output(resumed))
+        self.assertEqual(self.count("delete-snapshot", f"{IMAGE}-disk-1"), 1)
+        self.assertEqual(self.azure()["snapshots"], {f"{IMAGE}-disk-1": "Succeeded"})
 
     def test_resume_with_everything_present_uploads_nothing(self):
         self.set_azure(images={f"{IMAGE}-disk-0": "Succeeded"},

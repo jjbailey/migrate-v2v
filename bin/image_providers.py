@@ -37,12 +37,15 @@ def provider_for(entry, resources):
         subscription = entry["azure_subscription_id"].casefold()
         group = entry["azure_resource_group"].casefold()
         projects = vault_projects(vault, "azure_projects") or {}
-        matches = [value for value in projects.values()
+        matches = [(key, value) for key, value in projects.items()
                    if str(value.get("subscription_id", "")).casefold() == subscription
                    and str(value.get("resource_group", "")).casefold() == group]
         if len(matches) != 1:
             raise ValueError("The Azure vault must have one matching subscription and resource group.")
-        return AzureImages(facts.make_client(matches[0]), entry, resources)
+        key, config = matches[0]
+        # Name a missing credential field instead of failing on a bare KeyError.
+        facts.require_entry(key, config)
+        return AzureImages(facts.make_client(config), entry, resources)
     if cloud == "gcp":
         project = entry["gcp_project"]
         _, config = facts.select_vault_entry(vault, project)

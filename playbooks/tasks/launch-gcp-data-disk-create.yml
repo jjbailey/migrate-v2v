@@ -68,7 +68,15 @@
       - --quiet
   environment: "{{ gcp_gcloud_env }}"
   when: gcp_data_disk_check.rc != 0
+  register: gcp_data_disk_create
   changed_when: true
+
+# Only disks this run created; one an earlier attempt left (and this run
+# reuses above) is not removed by the launch's rescue.
+- name: Record a GCP data disk this run created
+  ansible.builtin.set_fact:
+    gcp_created_data_disk_names: "{{ gcp_created_data_disk_names | default([]) + [gcp_data_disk_name] }}"
+  when: gcp_data_disk_create is not skipped
 
 - name: Record the GCP data disk to attach
   ansible.builtin.set_fact:

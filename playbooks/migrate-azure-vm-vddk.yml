@@ -45,9 +45,9 @@
     # Blob container the VHDs are staged in (an azure_projects entry may set
     # storage_container instead). Created when missing by the first upload.
     azure_storage_container: "migrate-v2v-images"
-    # A same-named managed image is replaced so reruns publish the current
-    # artifact; the resource ID is derived from the name, so it stays stable
-    # across runs while its content changes - like GCP.
+    # Image and snapshot names carry the run ID. A resume always replaces its
+    # own run's failed or unfinished ones; this setting decides only whether a
+    # new run may replace a resource that already holds one of its names.
     azure_replace_existing_image: true
     azure_image_lookup_retries: 20
     azure_image_lookup_delay: 3

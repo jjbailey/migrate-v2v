@@ -197,7 +197,11 @@ for trusting the local HTTPS certificate and service details.
 Ubuntu 24.04 marks its system Python as externally managed. Keep Ansible and
 the `bin/` Python scripts together in a virtual environment; running the
 global `python3 -m pip install` command fails on a fresh Ubuntu installation.
-Install the base host packages and create the environment:
+Install the base host packages and create the environment. The `~/.dib7`
+virtual environment and the `~/.dib-vault-pass` password file are named after
+dib7, the author's companion image-build project; sharing them lets both
+projects use one Python environment and one vault password. Any other names
+work if you set `DIB7_VENV_BIN` and `VAULT_PASSWORD_FILE` to match:
 
 ```bash
 sudo apt-get update
@@ -353,7 +357,8 @@ Notes:
 Before a full migration, run the same source and destination checks without
 creating a snapshot or exporting disks by setting `PREFLIGHT_ONLY=true` on a
 wrapper, choosing **Preflight only** in a dialog or web form, or passing
-`-e preflight_only=true` to a playbook. The check also estimates local artifact
+`-e preflight_only=true` to a playbook. For a new run (not a resume or
+discard, which may run after the source VM is gone) the check also estimates local artifact
 space from the source disks' provisioned capacity (see `bin/check-artifact-space.py`)
 and warns when that estimate
 is larger than the available space. Thin disks can make this estimate high;
@@ -442,13 +447,21 @@ the AWS bootstrap is a one-time administrative step.
 
 All credentials live in the Ansible-vault-encrypted files under
 `/work/migrate-v2v/vaults/` by default. Set `MIGRATE_V2V_VAULT_DIR` to use
-another directory. The vault password is expected at
-`~/.dib-vault-pass` (any of `--ask-vault-pass`, `--vault-password-file
-<file>`, `--vault-id`, or `VAULT_PASSWORD_FILE` also works; see
-`bin/ansible-run.sh`).
+another directory. The vault password is looked up in this order (see `bin/ansible-run.sh`):
 
-Edit (or create) a vault with its helper, which uses the
-same password lookup and falls back to a prompt. Keep the password file outside
+1. a vault option on the command line (`--ask-vault-pass`,
+   `--vault-password-file <file>`, or `--vault-id`);
+2. `VAULT_PASSWORD_FILE`. If it is set but names a missing, unreadable or
+   empty file, the run stops (exit 2) instead of trying the next source;
+3. Ansible's own `ANSIBLE_VAULT_PASSWORD_FILE` or
+   `ANSIBLE_VAULT_IDENTITY_LIST`, which the wrapper leaves to Ansible;
+4. `~/.dib-vault-pass`;
+5. an interactive prompt.
+
+Edit (or create) a vault with its helper, which uses the same lookup order.
+The dialog pickers that list vault entries follow it too, so a bad
+`VAULT_PASSWORD_FILE` stops them rather than silently using another
+password. Keep the password file outside
 the repository with owner-only permissions:
 
 ```bash
@@ -467,19 +480,21 @@ When upgrading from a checkout that still keeps its vaults in the repository's
 `vaults/` directory, move them once. Until you do, the playbooks fail to find
 `vsphere.yml`, and a vault helper opens a new, empty vault instead of yours.
 The old files do not show in `git status`, because `vaults/.gitignore` ignores
-`*.yml`:
+everything in that directory:
 
 ```bash
-install -d -m 700 /work/migrate-v2v /work/migrate-v2v/vaults
+install -d -m 750 /work/migrate-v2v
+install -d -m 700 /work/migrate-v2v/vaults
 mv -n vaults/*.yml /work/migrate-v2v/vaults/
 chmod 600 /work/migrate-v2v/vaults/*.yml
 ```
 
 For a Docker bind mount, mount `/work/migrate-v2v` at that same container path
 and run the container with the host directory owner's UID and GID. Create the
-workspace and vault directories with mode `700`, as above (the vault helpers
-create theirs that way), and keep vault files at mode `600`, so a different
-non-root container user cannot read or write them. Directories the playbooks
+workspace with mode `750` and the vault directory with mode `700`, as above
+(the vault helpers and the example setup scripts create theirs that way), and
+keep vault files at mode `600`, so a different non-root container user cannot
+read or write them. Directories the playbooks
 and catalog tools create below the workspace follow the process umask.
 
 For the vault password, use a separate read-only file mount. Mount the host's
@@ -564,7 +579,6 @@ in `ps` for the whole export. On a shared host, mount `/proc` with
     my-project-b:
       gcp_project: "my-project-b"
       gcs_bucket: "my-bucket-b"
-      gcp_import_location: "us-east1"
       service_account_key: |
         { ... JSON ... }
   ```
@@ -579,19 +593,23 @@ in `ps` for the whole export. On a shared host, mount `/proc` with
 --location`. It does **not** control where `gcs_bucket` lives (fixed when
   the bucket is created; the import reads the staged VMDK across regions) or
   where the finished image lives (a GCE Compute image is a _global_ resource).
-  It only picks which region does the conversion, so it can be changed freely,
-  including to route around a regional outage:
+  It only picks which region does the conversion, so a new run can use
+  another region, for example to route around a regional outage:
 
   ```bash
   ./bin/migrate-gcp-vm.sh -e vm_name=my-vm -e gcp_import_location=us-east1
   ```
 
-  On 2026-08-12 the import service in `us-central1` failed four consecutive
-  times at the `loadingSourceFiles` step with `code 13`, "Internal migration
-  service error", while the byte-identical staged object imported cleanly in
-  `us-east1`. If an import fails with an internal error and no useful detail,
-  retrying in another region is the fastest way to tell a bad artifact apart
-  from a bad region.
+  The location is part of a run's identity, though: a failed run resumes only
+  in the location it started in, and a resume that names another one is
+  refused. To move a failed run to another region, start a new run there,
+  then remove the old run's staging objects
+  (`gcloud storage rm --recursive gs://<bucket>/migrate-v2v/<old-run-id>/`)
+  and any images it created (`<vm>-migration-<old-run-id>-disk-N`).
+
+  If an import fails with an internal error and no useful detail, retrying in
+  another region is the fastest way to tell a bad artifact apart from a bad
+  region; see [doc/vaults.md](doc/vaults.md#gcp_import_location) for an example.
 
 - **`openstack.yml`** - `openstack_projects`, a mapping of project key
   to an OpenStack authentication mapping: `auth_url`, `username`, `password`,
@@ -723,9 +741,11 @@ offer the same workflows.
 
 Run `playbooks/bootstrap-aws-import.yml` once per AWS account and region, or
 when the staging bucket or import role changes. It creates the S3 bucket and
-`vmimport` IAM role. `playbooks/migrate-aws-vm.yml` then exports the VM to an
-AMI. A failed import is canceled, while its staged OVA stays in S3 by default
-for another attempt.
+`vmimport` IAM role, and gives the bucket a rule that aborts incomplete
+multipart uploads after 7 days (an existing lifecycle configuration is left
+alone). `playbooks/migrate-aws-vm.yml` then exports the VM to an AMI. A failed
+import is canceled and its staged OVA is deleted from S3, because AWS runs do
+not resume; set `aws_keep_failed_ova=true` to keep it for a manual import.
 
 ```bash
 ./bin/run-playbook.sh playbooks/bootstrap-aws-import.yml
@@ -736,7 +756,9 @@ for another attempt.
 The boot disk must appear first in the OVF because VM Import uses descriptor
 order for the root volume. `aws_allow_boot_order_mismatch=true` overrides the
 preflight check; the imported snapshot count must still match the manifest.
-For known firmware, set `aws_import_boot_mode=uefi` or `legacy-bios`.
+An EFI source VM imports with `boot_mode=uefi`, from the firmware recorded in
+the run's manifest; for other firmware the parameter is left out and AWS
+infers the mode. Set `aws_import_boot_mode=uefi` or `legacy-bios` to override.
 
 The local AWS OVA is written under
 `/work/migrate-v2v/aws/<vm-name>/<run-id>` by default; set
@@ -768,7 +790,8 @@ in the playbook). `bin/launch-aws-instance.sh` passes `AWS_KEY_NAME` as the EC2
 key pair and defaults it to `cloud`, which must exist in the region. Set it to
 the key pair you use, or set `AWS_KEY_NAME=` to omit one. The playbook's
 `key_name` has no default. The wrapper also reads `AWS_TARGET_PROJECT` (vault
-project or account) and `AWS_INSTANCE_TYPE`. Launch also accepts `extra_tags`.
+project or account), `AWS_INSTANCE_TYPE`, `AWS_SUBNET_ID`, and
+`AWS_SECURITY_GROUPS_JSON` (default `["default"]`). Launch also accepts `extra_tags`.
 
 ### Azure
 
@@ -802,18 +825,19 @@ images and snapshots:
    managed image, but it can from a snapshot, which is how a launch attaches
    data disks; both are billed by used size. The image's Hyper-V generation follows the source VM's firmware - `V2`
    (Gen2/UEFI) for an `efi` guest, `V1` (Gen1/BIOS) otherwise - unless
-   `-e azure_hyper_v_generation=V1|V2` overrides it. A same-named image or
-   snapshot is deleted and recreated by default
-   (`azure_replace_existing_image: true`);
-   the resource ID is derived from the name, so it stays stable across runs
-   while its content changes, exactly as GCP does.
-5. Once the run succeeds, the staged VHD blobs are deleted - a managed image
-   or snapshot holds its own copy of the disk. A failed run keeps them (and
-   the run directory) so `-e resume_run_id=<id>` can reuse completed images
-   and snapshots and redo only what is left. Pending disks are uploaded again
-   because an interrupted upload can leave an incomplete page blob;
-   `discard_failed_artifacts=true` removes them and this run's images and
-   snapshots instead.
+   `-e azure_hyper_v_generation=V1|V2` overrides it. Image and snapshot names
+   carry the run ID. When a new run finds one of its names already taken, the
+   resource is deleted and recreated by default
+   (`azure_replace_existing_image: true`); set it to `false` to refuse instead.
+   A resume always replaces its own run's failed or unfinished images and
+   snapshots, whatever that setting says.
+5. The staged VHD blobs are deleted however the run ends - a managed image or
+   snapshot holds its own copy of the disk, and a resume uploads every pending
+   disk again because an interrupted upload can leave an incomplete page blob.
+   A failed run keeps the run directory so `-e resume_run_id=<id>` can reuse
+   completed images and snapshots and redo only what is left;
+   `discard_failed_artifacts=true` removes this run's images and snapshots
+   instead.
 
 Select a subscription with `-e azure_target_project=<vault-key-or-subscription-id>`
 (`AZURE_TARGET_PROJECT` for the wrappers); a single-entry vault is selected
@@ -881,7 +905,7 @@ VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub ./bin/launch-azure-instance.sh
 - The launch dialog and web form suggest VM sizes for the chosen subscription
   and its configured region, with vCPU and memory details. You can also enter
   a size manually. Run `./bin/azure-project-facts.py <subscription> --vm-sizes`
-  to see the list. The wrapper defaults `AZURE_VM_SIZE` to `Standard_B2s_v2`.
+  to see the list. When `AZURE_VM_SIZE` is unset, the playbook uses `Standard_B2s_v2`.
   The VM name follows
   `INSTANCE_NAME` or `VM_NAME`, lowercased to letters, digits, and hyphens.
   An existing VM of that name is reused only when its tags mark it as a
@@ -906,7 +930,8 @@ Before creating a snapshot or exporting, preflight verifies that the configured
 Cloud Storage staging bucket is accessible. The bucket must already exist; the
 workflow does not create it.
 Check the [supported guest OS list](https://docs.cloud.google.com/migrate/virtual-machines/docs/5.0/discover/supported-os-versions)
-before migrating. GCP starts imports for all disks before waiting for them. The guest must be
+before migrating. GCP starts imports for all disks before waiting for them, so
+total import time is the slowest disk instead of the sum of all of them. The guest must be
 on Google's supported list because M2VM adapts the boot disk for Compute
 Engine. Image names embed the run ID and are truncated to Compute Engine's
 63-character limit. The staged VMDKs live at
@@ -918,9 +943,6 @@ by default (`gcp_replace_existing_image=true`).
 ./bin/run-playbook.sh playbooks/migrate-gcp-vm.yml \
   -e vm_name=my-vm -e datacenter=Datacenter
 ```
-
-Imports for a multi-disk VM run concurrently, so total import time is
-bounded by the slowest disk instead of the sum of them.
 
 A clean Ubuntu 24.04.5 controller migrated a one-disk, 40 GiB UEFI Ubuntu
 26.04.1 VM to GCP. The 1.65 GiB stream-optimized VMDK uploaded to the configured
@@ -947,12 +969,18 @@ GCP uses the selected VPC network and subnet. It has no named key-pair
 resource: project or instance `ssh-keys` metadata supplies access. Migrated
 images do not have `google-guest-agent`, so use ordinary `ssh` with an
 inherited key; `gcloud compute ssh` and the Console's temporary-key flow
-depend on that agent. A launch retry reuses an instance only when its metadata
+depend on that agent. A failed launch deletes the data disks it created
+(disks an earlier attempt left and this one reused are kept, so a retry can use
+them again). A launch retry reuses an instance only when its metadata
 identifies the same VM and migration and its disks come from the selected
 images. Launch accepts `gcp_disk_type` and network and tag options.
-The wrapper reads `GCP_TARGET_PROJECT`, `GCP_SUBNETWORK` and `GCP_TAGS_JSON` (a
+The wrapper reads `GCP_TARGET_PROJECT`, `GCP_ZONE`, `GCP_MACHINE_TYPE`,
+`GCP_NETWORK` (default `default`), `GCP_SUBNETWORK` and `GCP_TAGS_JSON` (a
 JSON array of network tags).
-Set `GCP_NO_ADDRESS=true` to create an instance without an external IP. The
+Set `GCP_NO_ADDRESS=true` to create an instance without an external IP. With an
+external IP, the launch warns when a firewall rule on the network admits SSH
+from `0.0.0.0/0` to the instance (the `default` network's `default-allow-ssh`
+does): the migrated guest keeps its source credentials. The
 clean-controller test launched `gcp-controller-test-ubuntu26041` as an
 `e2-standard-2` in `us-central1-a` this way; its private IP was `10.128.0.17`,
 and the serial console reached the Ubuntu login prompt. SSH was not tested from
@@ -1022,11 +1050,14 @@ convert while the current one uploads.
   -e openstack_target_project=my-project-a
 ```
 
-OpenStack converts the next disk while the current one uploads to Glance.
+OpenStack converts the next disk while the current one uploads to Glance,
+which costs one extra staged QCOW2 in `migration_run_dir/disks` and hides the
+shorter of the two steps on every disk after the first.
 `openstack_convert_args` (default `['-m', '16', '-W']`) tunes the qemu-img
 coroutine count, and `openstack_convert_async_timeout` bounds one conversion.
-The arguments can also be a whitespace-separated string, for example
-`-e openstack_convert_args='-m 8 -W'`.
+The arguments can also be a string, for example
+`-e openstack_convert_args='-m 8 -W'`: a string that starts with `[` is read as
+a YAML list, anything else is split on whitespace.
 
 For large OpenStack migrations, the persistent run directory must have enough
 space for the exported OVF disk set plus two temporary QCOW2 files: the disk
@@ -1106,28 +1137,23 @@ vault entry can also supply the guest SSH login (`ssh_username`, `ssh_password`,
 guests are detected and skipped, as are VMs that are not CentOS or not reachable
 over SSH. `-a` gives an address for VMs whose vCenter name is not in DNS. On CentOS,
 `playbooks/templates/stage-v2v.sh.j2` is installed as `/etc/init.d/stage-v2v.sh`
-and enabled with `chkconfig`. On first boot on OpenStack it switches the NIC to DHCP,
-restarts networking, and disables itself. If the NIC's ifcfg file is missing or cannot
+and enabled with `chkconfig`. On first boot on OpenStack (it acts only at start,
+not at shutdown) it switches the NIC to DHCP, restarts networking (the legacy
+`network` service where it exists, otherwise NetworkManager through `nmcli`, as
+on EL8 without network-scripts and on EL9), and disables itself. If the NIC's ifcfg file is missing or cannot
 be rewritten, it still disables itself, leaves networking alone, and exits non-zero,
 so it never retries on every boot.
-
-Multi-disk VMs overlap their slow steps rather than running them end to end.
-GCP starts every M2VM image import before waiting on any of them, so total
-import time is the slowest disk instead of the sum of all of them. OpenStack
-converts the next disk while the current one uploads to Glance, which costs one
-extra staged qcow2 in `migration_run_dir/disks` and hides the shorter of the two
-steps on every disk after the first; `openstack_convert_args` (default
-`['-m', '16', '-W']`) tunes the qemu-img coroutine count, and
-`openstack_convert_async_timeout` bounds one conversion.
-`openstack_convert_args` may also be a string, so a bare
-`-e openstack_convert_args='-m 8 -W'` works: a string that starts with `[` is
-read as a YAML list, anything else is split on whitespace.
 
 #### OpenStack Launch
 
 `playbooks/launch-openstack-instance.yml` creates a Nova server from the
 latest completed migration in the selected project and region. It boots from
-the first image and creates Cinder volumes for the remaining disks.
+the first image and creates Cinder volumes for the remaining disks. If the
+server comes up but its deployment-catalog entry cannot be appended, the run
+fails without deleting the server: it saves the entry as
+`$ARTIFACT_ROOT/openstack-deployment-entry-<server-id>.json` and prints the
+`bin/append-deployment-catalog.py` command that records it (or the
+`openstack server delete` command, if you would rather remove the server).
 
 ```bash
 ./bin/run-playbook.sh playbooks/launch-openstack-instance.yml \
@@ -1251,7 +1277,10 @@ The two explicit sources are mutually exclusive. `openstack_dhcp_user_data`
 is a deprecated compatibility option that attaches the historical `network:`
 sample as ordinary user-data. Cloud-init does not apply network configuration
 from user-data, so leave this option false and configure DHCP through Neutron
-and the instance network metadata/configuration instead.
+and the instance network metadata/configuration instead. The launch dialog and
+the web controller no longer offer it; `bin/launch-openstack-instance.sh`
+still accepts `OS_DHCP_USER_DATA=true` for existing scripts and prints a
+deprecation warning.
 
 Recommended launch shape when using config-drive network metadata:
 
@@ -1339,7 +1368,8 @@ come from the same vault entry. Overriding `vcenter_hostname` by itself can
 pair one host with another entry's credentials.
 
 `bin/run-playbook.sh` runs the playbook locally and automatically supplies the
-Ansible Vault password from `~/.dib-vault-pass`, `VAULT_PASSWORD_FILE`, or
+Ansible Vault password in the order listed under [Secrets](#secrets):
+`VAULT_PASSWORD_FILE` when it is set, otherwise `~/.dib-vault-pass`, otherwise
 an interactive prompt:
 
 ```bash
@@ -1357,9 +1387,12 @@ artifact root to `/work/migrate-v2v`, the same as the playbooks, and accept
 wrappers are useful when you want the playbook runner, vault handling,
 and verbosity applied consistently.
 
-The interactive `bin/*-dialog.sh` front ends build these wrapper commands for
+Every migrate and launch wrapper needs `VM_NAME` (playbooks: `vm_name`); there
+is no default VM name, and a launch without one stops before it reads the
+catalog. The interactive `bin/*-dialog.sh` front ends build these wrapper commands for
 you; see [Interactive Dialogs](#interactive-dialogs). Ready-to-run command
-examples (OpenStack networking matrix and migrate, OpenStack reconcile,
+examples (Docker Compose and host controller installs, OpenStack networking
+matrix, OpenStack standard and datastore-direct migrate, OpenStack reconcile,
 AWS, GCP, and Caddy; there are no Azure examples) are collected in
 [examples/README.md](examples/README.md).
 
@@ -1396,7 +1429,8 @@ What each kind asks:
   (`QUIESCE_SNAPSHOT`). Without a selected vCenter they also ask for the legacy
   `VCENTER_DATACENTER` override. The datastore-direct dialogs
   (`migrate-openstack-vddk-dialog.sh`, `migrate-azure-vddk-dialog.sh`) also ask
-  for the transfer backend (`BACKEND`, default auto), whether to discard a
+  for the transfer backend (`BACKEND`, default auto), whether to require
+  Changed Block Tracking on the source VM (`REQUIRE_CBT`), whether to discard a
   failed run (`DISCARD_RUN_ID`), and an optional vCenter CA bundle
   (`VCENTER_CA_BUNDLE`). The OpenStack one also asks whether to compress the
   QCOW2 images (`COMPRESS`, default no; yes if `COMPRESS=true` is already set)
@@ -1449,8 +1483,9 @@ examples are collected in
 ### Resume and Discard
 
 After an Azure, GCP, or OpenStack OVF run fails, the package, manifest,
-and referenced VMDKs are retained for resume. Azure also retains staged VHD
-blobs. AWS retains its OVA in S3 according to its existing flow.
+and referenced VMDKs are retained for resume. GCP also retains its GCS
+staging objects. Azure removes its staged VHD blobs, because a resume
+uploads every disk it still needs again.
 
 The OVF descriptor, checksum file, and large VMDKs stay in the
 run-directory root; `disks/` contains only transient QCOW2 conversion
@@ -1485,10 +1520,9 @@ If an Azure or OpenStack standard migration was interrupted during a disk
 conversion, wait for the previous conversion to exit before resuming. Each
 attempt uses its own conversion staging directory.
 
-AWS does not resume with `resume_run_id`; a failed import is canceled while
-its staged OVA remains in S3 for a follow-up import. Set
-`discard_failed_artifacts=true` to delete the S3 object on failure.
-To retry the retained OVA manually, use the bucket, key, and region printed in
+AWS does not resume with `resume_run_id`; a failed import is canceled and
+its staged OVA is deleted from S3. Set `aws_keep_failed_ova=true` to keep the
+S3 object for a follow-up import. To retry a kept OVA manually, use the bucket, key, and region printed in
 the failed run's output. The AWS account needs the configured `vmimport` role
 and access to that object:
 
@@ -1676,7 +1710,8 @@ The report includes migration time and ID, source vCenter/datacenter,
 project/account and region, and the AMI or ordered per-disk images. `--platform`
 is an alias for `--provider`; `--project` matches recorded project names/keys or
 IDs (AWS: account ID or project key). `--region` requires an exact recorded
-region; for GCP it matches the import location, not an instance's zone. Rows
+region, except that Azure locations ignore case and spaces (`West US 2`
+matches `westus2`); for GCP it matches the import location, not an instance's zone. Rows
 without that scope do not match a scope filter. `--status` defaults to
 `completed`; use `all` to include every status. Rows are grouped by VM and
 platform with newest migrations first, and `--json` returns the matching full
@@ -1787,14 +1822,22 @@ Omit the catalog type to preview both catalogs. Set `RECORD_KEY` to the key
 printed above the intended record and specify its catalog type when removing
 it. Launch records can still show the status from the original launch, so
 search by name or instance ID. If the record changed
-since the preview, run the preview again. A migration with an unfinished
-image deletion must finish that deletion before you remove its record.
+since the preview, run the preview again. When identical duplicate records
+share a key, each removal takes one copy. A migration record is refused
+while its image deletion is unfinished or its image set is marked retained
+(release it in the image inventory first). A **completed** migration's images
+may still exist, and removing its record drops them from the image inventory
+and every lookup, so the command refuses it unless you add `--force`: delete
+the images from the image inventory first if they should go too, and use
+`--force` only for a record whose images are already gone.
 
 Removal is also available from the controller: in **Maintenance**, open
 **Catalog**, choose **Remove record** on a migration or launch panel, review
 the record, and confirm ([web/README.md](web/README.md#accounts-jobs-and-security)).
-The same rules apply: the record must still match what the page showed, and a
-migration whose image deletion is in progress cannot be removed.
+The same rules apply: the record must still match what the page showed, a
+retained migration or one whose image deletion is queued or in progress cannot
+be removed, and the confirmation page for a completed migration warns that its
+images may still exist (confirming there takes the place of `--force`).
 
 ### Catalog Reconciliation
 
@@ -1825,7 +1868,7 @@ this repository. It removes completed migration rows whose managed images or
 snapshots are gone, active deployment rows whose Azure VMs are gone, and
 legacy rows already marked `retired` from either catalog. It never deletes cloud resources.
 It scopes one subscription per run (inferred when the catalogs hold one, else
-`--subscription`, alias `--project`), verifies each migration image or snapshot
+`--subscription`, aliases `--project` and `--project-id`), verifies each migration image or snapshot
 ID belongs to that subscription, and refuses unusually large removals unless
 `--force` is supplied. Use `--dry-run` first. Exported `AZURE_TENANT` (or
 `AZURE_TENANT_ID`), `AZURE_CLIENT_ID`, and `AZURE_SECRET` (or
@@ -1867,9 +1910,9 @@ Reconcile OpenStack migration images and deployments against the live cloud
 when resources may have been removed outside this repository. The script uses
 resource UUIDs from both catalogs and removes the exact entries whose resources
 are missing. A shared clone name or server ID does not remove any other row.
-It never deletes cloud resources, but removed rows are not kept anywhere:
-if your catalogs are committed to Git, its history holds the previous state;
-otherwise copy the catalog files first. It also removes OpenStack entries
+It never deletes cloud resources, but removed rows are not kept anywhere, so
+copy the catalog files under `$ARTIFACT_ROOT/catalogs` first if you may want
+the previous state back. It also removes OpenStack entries
 already marked `retired` by an older reconciliation run. Use `--dry-run` first:
 
 ```bash
@@ -2016,7 +2059,7 @@ migrate-v2v/
 │   ├── aws-project-facts.py     # Subnets, security groups, keypairs for one AWS account/region
 │   ├── azure-project-facts.py   # SSH public keys and regional VM sizes for Azure
 │   ├── check-artifact-space.py  # Estimates local artifact space from a source VM (preflight check)
-│   ├── delete-migration-images.py  # Deletes one image set for a controller deletion job
+│   ├── delete-migration-images.py  # Deletes one image set for a controller deletion job (--catalog overrides the catalog path)
 │   ├── enable-cbt.py            # Enables Changed Block Tracking without a power cycle
 │   ├── gcp-project-facts.py     # Zones, machine types, networks, subnetworks for one GCP project
 │   ├── inspect-ova.py           # OVA inspection
@@ -2098,6 +2141,14 @@ credentials, datastore-direct streams, and the web controller). It is a
 static/structure gate rather than a cloud integration test: no vSphere or cloud
 operations are performed. Run it before submitting changes. It also runs
 pyflakes when it is installed (CI installs it).
+
+The GitHub Actions workflow (`.github/workflows/validate.yml`) runs the gate on
+every push and pull request and weekly. It installs the hash-locked
+`requirements-container-lock.txt` and fails if a pin in `requirements.txt` or
+`requirements-container-azure.txt` disagrees with the lock. A second job builds
+the container image without pushing it and checks that it runs as UID 10001,
+unpacks the libguestfs appliance, and runs Ansible. That build is heavy, so it
+runs only weekly and on demand (`workflow_dispatch`).
 
 The unit tests that run the real `ansible-playbook` take most of a full run,
 which can approach 40 minutes. For a quick check while working, skip them:

@@ -27,10 +27,10 @@ load_aws_subnet_choices()
     python3 -c '
 import json, sys
 try:
-    facts = json.loads(sys.argv[1])
+    facts = json.load(sys.stdin)
 except Exception:
     raise SystemExit(1)
-current = sys.argv[2] if len(sys.argv) > 2 else ""
+current = sys.argv[1] if len(sys.argv) > 1 else ""
 out = []
 for item in facts.get("subnets") or []:
     sid = str(item.get("id") or "").strip()
@@ -65,7 +65,7 @@ if not out:
     raise SystemExit(1)
 if current and not any(row.split("\t")[0] == current for row in out):
     out.append("%s\t%s\t%s" % (current, current + " (current value, not in list)", "ON"))
-print("\n".join(out))' "$facts" "$current" 2> /dev/null
+print("\n".join(out))' "$current" <<< "$facts" 2> /dev/null
 }
 
 # Try to list the EC2 security groups for PROJECT, for the multi-select
@@ -83,7 +83,7 @@ load_aws_security_group_choices()
     python3 -c '
 import json, sys
 try:
-    facts = json.loads(sys.argv[1])
+    facts = json.load(sys.stdin)
 except Exception:
     raise SystemExit(1)
 out = []
@@ -103,7 +103,7 @@ for group in facts.get("security_groups") or []:
     out.append("%s\t%s\t%s" % (gid, label, status))
 if not out:
     raise SystemExit(1)
-print("\n".join(out))' "$facts" 2> /dev/null
+print("\n".join(out))' <<< "$facts" 2> /dev/null
 }
 
 # Try to list the EC2 keypairs for PROJECT, for the single-select picker.
@@ -117,10 +117,10 @@ load_aws_keypair_choices()
     python3 -c '
 import json, sys
 try:
-    facts = json.loads(sys.argv[1])
+    facts = json.load(sys.stdin)
 except Exception:
     raise SystemExit(1)
-cur = sys.argv[2] if len(sys.argv) > 2 else ""
+cur = sys.argv[1] if len(sys.argv) > 1 else ""
 out = []
 for pair in facts.get("keypairs") or []:
     name = str(pair.get("name") or "").strip()
@@ -138,7 +138,7 @@ if not out:
     raise SystemExit(1)
 if cur and not any(row.split("\t")[0] == cur for row in out):
     out.append("%s\t%s\t%s" % (cur, cur + " (current value, not in list)", "ON"))
-print("\n".join(out))' "$facts" "$current" 2> /dev/null
+print("\n".join(out))' "$current" <<< "$facts" 2> /dev/null
 }
 
 # Curated EC2 instance types: the full list is hundreds long, so offer the
@@ -167,9 +167,13 @@ load_aws_instance_type_choices()
 
 AWS_TARGET_PROJECT=$(choose_target "Which AWS account should this VM launch into?" "$MIGRATE_V2V_VAULT_DIR/aws.yml" aws_projects "${AWS_TARGET_PROJECT:-}") || abort
 choose_vm_required aws AWS "$AWS_TARGET_PROJECT" || abort
-GUEST_PROBE=${GUEST_PROBE:-false}
-if yesno "Wait for SSH TCP port 22 after launch?\n\nThis checks network reachability from this controller, not SSH authentication." "$GUEST_PROBE" ; then
+# yesno takes yes/no for its default; GUEST_PROBE holds true/false.
+probe_default=no
+[ "${GUEST_PROBE:-false}" != true ] || probe_default=yes
+if yesno "Wait for SSH TCP port 22 after launch?\n\nThis checks network reachability from this controller, not SSH authentication." "$probe_default" ; then
     GUEST_PROBE=true
+else
+    GUEST_PROBE=false
 fi
 INSTANCE_NAME=$(input "EC2 instance Name tag (blank to use $VM_NAME):" "${INSTANCE_NAME:-}") || abort
 

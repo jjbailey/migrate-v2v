@@ -42,6 +42,17 @@
     - not (openstack_guest_convert | bool)
     - openstack_pending_disks | length > 0
 
+# A fresh run refuses an unconverted Windows guest in
+# prepare-source-manifest.yml, which a resume skips. The marker above only
+# exists once virt-v2v-in-place has finished, so check the recorded guest
+# again here: otherwise a resume of a run that failed earlier, without
+# GUEST_CONVERT, would upload disks that cannot boot and catalog them.
+- name: Require guest conversion for a Windows guest on resume
+  ansible.builtin.include_tasks: guest-convert-required-vddk.yml
+  vars:
+    source_guest_id: "{{ artifact_manifest.source_guest_id | default('') }}"
+  when: not (openstack_guest_convert | bool)
+
 # virt-v2v-in-place converts a guest's disks together, so a partly uploaded set
 # cannot be finished by converting only the rest: the active images are
 # redone with it. They carry this run's ID in their names, so nothing else is

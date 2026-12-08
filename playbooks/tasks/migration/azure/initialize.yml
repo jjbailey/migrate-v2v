@@ -88,14 +88,6 @@
     # built from the raw VM name.
     catalog_entry_path: "{{ migration_run_dir }}/catalog-entry.json"
 
-- name: Derive the private NBD socket directory for datastore-direct runs
-  ansible.builtin.set_fact:
-    # Unix socket paths are limited to 107 bytes, which a long VM name in the
-    # run directory could exceed, so the sockets get a short directory of
-    # their own.
-    vddk_socket_dir: "/tmp/.vddk-{{ migration_run_id }}"
-  when: export_format == 'datastore'
-
 - name: Identify the resolved Azure destination
   ansible.builtin.set_fact:
     migration_destination_scope:
@@ -114,10 +106,7 @@
     state: directory
     mode: "0700"
 
-- name: Create the private NBD socket directory
-  ansible.builtin.file:
-    path: "{{ vddk_socket_dir }}"
-    state: directory
-    mode: "0700"
+- name: Prepare this attempt's private NBD socket directory
+  ansible.builtin.include_tasks: ../common/socket-dir-vddk.yml
   when: export_format == 'datastore'
 

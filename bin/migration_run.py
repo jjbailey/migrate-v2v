@@ -50,6 +50,8 @@ def exclusive_lock(path, busy_message):
 
 def catalog_has_completed_run(path, target, run_id):
     catalog = load_or_init_catalog(path, "migrations")
+    if any(not isinstance(entry, dict) for entry in catalog["migrations"]):
+        raise ValueError(f"{path}: every catalog migration must be a JSON object")
     return any(
         entry.get("target_platform") == target
         and entry.get("status") in ("completed", "retiring", "retired")

@@ -48,6 +48,10 @@ exported credentials is never asked for the vault password; one that exists
 but cannot be decrypted stops the run rather than falling through to a cached
 login. The password comes from `VAULT_PASSWORD_FILE`, else
 `~/.dib-vault-pass`, else an interactive prompt.
+(The reconcile scripts only read vaults, so a `VAULT_PASSWORD_FILE` they cannot
+read gets a warning and the next source; the playbook wrappers, `edit-vault.sh`
+and the dialog pickers stop instead. See
+[Secrets](../README.md#secrets) for the full order.)
 
 Each reconcile prints the source it used, for example `(credentials: vault
 entry 'lab')` or `(credentials: AZURE_* environment; azure.yml not
@@ -72,8 +76,10 @@ aws_projects:
     aws_region: "my-region"
     s3_bucket: "my-bucket"
     vmimport_role_name: "vmimport-role"
-    # Optional: aws_profile, aws_access_key_id,
-    # aws_secret_access_key, aws_session_token
+    # Optional: aws_profile (alias profile), aws_access_key_id,
+    # aws_secret_access_key, aws_session_token. account_id is accepted as an
+    # alias of aws_account_id. A profile is used only when the entry has no
+    # access keys.
 ```
 
 Select an account with `-e aws_target_project=<key-or-account-id>`. A
@@ -144,8 +150,12 @@ gcp_projects:
       }
 ```
 
-Select a project with `-e gcp_target_project=<key-or-project-id>`. A
-single-entry map is auto-selected. A legacy flat mapping containing
+Select a project with `-e gcp_target_project=<key-or-project-id>`; the
+request matches an entry's key, its `gcp_project`, or an optional entry-level
+`project_id`. Keep each `gcp_projects` key equal to its `gcp_project`:
+`tests/check_vault_schema.py` (run by `tests/validate.sh`) rejects a key that
+differs, even though the playbooks accept it. A single-entry map is
+auto-selected. A legacy flat mapping containing
 `gcp_project`, `gcs_bucket`, optional `gcp_import_location`, and
 `service_account_key` remains supported.
 When both layouts exist and no project is specified, the playbook and facts
@@ -168,12 +178,19 @@ misread this as a storage setting, so, concretely, it does **not** control:
   resource, so the imported image is equally usable from every region no
   matter which one converted it.
 
-So this is purely a choice of which region does the conversion work, and it
-can be changed freely - including to route around a regional outage:
+So this is purely a choice of which region does the conversion work, and a
+new run can use another region - for example to route around a regional
+outage:
 
 ```sh
 ./bin/migrate-gcp-vm.sh -e vm_name=my-vm -e gcp_import_location=us-east1
 ```
+
+A failed run resumes only in the location it started in. To move a failed
+run to another region, start a new run there, then remove the old run's
+staging objects (`gcloud storage rm --recursive
+gs://<bucket>/migrate-v2v/<old-run-id>/`) and any images it created
+(`<vm>-migration-<old-run-id>-disk-N`).
 
 On 2026-08-12 the import service in `us-central1` failed four consecutive
 times at the `loadingSourceFiles` step with `code 13`, "Internal migration
@@ -186,7 +203,7 @@ from a bad region.
 
 openstack.yml
 
-```txt
+```yaml
 openstack_projects:
   my-project-a:
     auth_url: "https://keystone.example.com:5000/v3"
@@ -241,6 +258,8 @@ vsphere_projects:
     vcenter_password: "my-admin-password"
     datacenter: "Datacenter"
     validate_certs: true
+    # Optional: govc_insecure ("1" or "0") overrides the GOVC_INSECURE value
+    # govc gets, which otherwise follows validate_certs.
     # Optional guest SSH login, used only by bin/stage-v2v.sh
     ssh_username: "root"
     ssh_password: "my-guest-password"

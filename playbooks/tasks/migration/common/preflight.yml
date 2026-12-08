@@ -38,6 +38,13 @@
   failed_when: govc_check.rc != 0
   changed_when: false
 
+# Only a new run reads the source VM here. A resume continues from what the
+# earlier run left (OVF export files, or a datastore-direct snapshot that
+# common/resume-vddk.yml checks itself), and a discard must work after the
+# source VM is gone, so neither needs - or may require - the VM to resolve.
 - name: Estimate local artifact space before migration
   ansible.builtin.import_tasks: estimate-artifact-space.yml
+  when:
+    - resume_run_id | default('') | length == 0
+    - discard_run_id | default('') | length == 0
 

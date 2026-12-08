@@ -23,7 +23,7 @@ import tempfile
 import threading
 import time
 from collections import Counter
-from functools import cached_property
+from functools import cached_property, lru_cache
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -39,20 +39,24 @@ except ImportError:  # direct python3 web/app.py invocation
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
 from catalog_common import (CATALOG_FILES, DEFAULT_ARTIFACT_ROOT, PROJECT_FIELDS, REGION_FIELD,  # noqa: E402
-                            catalog_record_key, catalog_record_removable, default_catalog_path,
+                            catalog_record_images_may_exist, catalog_record_key,
+                            catalog_record_removable, default_catalog_path,
                             find_removable_catalog_record, is_migration_history, read_optional_snapshot,
                             read_snapshot, remove_catalog_record, timestamp_sort_key)
-from image_inventory import check_deletable, inventory, set_retained  # noqa: E402
+from image_inventory import check_deletable, image_key, inventory, set_retained  # noqa: E402
 from migration_run import RESUMABLE_TARGETS, read_run_state, run_state_path  # noqa: E402
 from vault_common import ansible_vault_bin, default_vault_path  # noqa: E402
 
 # Same resolution as the bin/ scripts: an empty variable counts as unset.
-ARTIFACT_ROOT = Path(os.environ.get("ARTIFACT_ROOT") or DEFAULT_ARTIFACT_ROOT).expanduser()
+ARTIFACT_ROOT = Path(os.environ.get("ARTIFACT_ROOT")
+                     or DEFAULT_ARTIFACT_ROOT).expanduser()
 STATE = Path(os.environ.get("WEB_STATE_DIR", str(ARTIFACT_ROOT / "web-state")))
-INPUT_DIR = Path(os.environ.get("WEB_INPUT_DIR", str(ARTIFACT_ROOT / "web-inputs")))
+INPUT_DIR = Path(os.environ.get(
+    "WEB_INPUT_DIR", str(ARTIFACT_ROOT / "web-inputs")))
 VAULT_DIR = default_vault_path("")
 CATALOG_DIR = default_catalog_path("")
-PASSFILE = Path(os.environ.get("VAULT_PASSWORD_FILE", "/run/secrets/migrate-v2v-vault-password"))
+PASSFILE = Path(os.environ.get("VAULT_PASSWORD_FILE",
+                "/run/secrets/migrate-v2v-vault-password"))
 USERS = STATE / "users.json"
 KEY = STATE / "session.key"
 DB = STATE / "jobs.sqlite3"
@@ -66,15 +70,21 @@ TEMPLATE_ERROR = "must not contain Ansible template syntax ({{, {% or {#)."
 MAX_LOGIN_NAME = 32
 MAX_LOGIN_PASSWORD = MAX_FIELD
 SESSION_AGE = 12 * 60 * 60
+FLASH_AGE = 60
+LOGIN_ACCOUNT_LIMIT = 10
+LOGIN_IP_LIMIT = 30
+DEFAULT_TRUSTED_PROXIES = "127.0.0.0/8,::1"
 TERMINAL_JOB_STATUSES = ("completed", "failed", "interrupted", "cancelled")
 IMAGE_DELETE_MODE = "delete-images"
-CATALOG_REMOVE_ROUTE = re.compile(r"/maintenance/catalog/(migration|launch)/([0-9a-f]{64})/remove")
+CATALOG_REMOVE_ROUTE = re.compile(
+    r"/maintenance/catalog/(migration|launch)/([0-9a-f]{64})/remove")
 LOGIN_FAILURES = {}
 ACTIVE_PROCESS = None
 ACTIVE_LOCK = threading.Lock()
 STOP_EVENT = threading.Event()
 LOGIN_LOCK = threading.Lock()
 LOGIN_HASH_SLOTS = threading.BoundedSemaphore(4)
+SESSION_GENERATIONS_LOCK = threading.Lock()
 VAULT_CACHE = {}
 VAULT_CACHE_LOCK = threading.Lock()
 VAULT_FILE_LOCKS = {}
@@ -115,7 +125,8 @@ def db():
 
 def password_hash(password, salt=None):
     salt = salt or secrets.token_bytes(16)
-    digest = hashlib.scrypt(password.encode(), salt=salt, n=2**15, r=8, p=1, maxmem=64 * 1024 * 1024)
+    digest = hashlib.scrypt(password.encode(), salt=salt,
+                            n=2**15, r=8, p=1, maxmem=64 * 1024 * 1024)
     return f"scrypt:32768:8:1:{salt.hex()}:{digest.hex()}"
 
 def verify_password(password, encoded):
@@ -123,7 +134,8 @@ def verify_password(password, encoded):
         scheme, n, r, p, salt, digest = encoded.split(":")
         if scheme != "scrypt":
             return False
-        actual = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=int(n), r=int(r), p=int(p), maxmem=64 * 1024 * 1024)
+        actual = hashlib.scrypt(password.encode(), salt=bytes.fromhex(
+            salt), n=int(n), r=int(r), p=int(p), maxmem=64 * 1024 * 1024)
         return hmac.compare_digest(actual, bytes.fromhex(digest))
     except (ValueError, TypeError):
         return False
@@ -198,26 +210,87 @@ def save_users(entries):
             os.unlink(temp)
 
 def sign(payload):
-    raw = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode().rstrip("=")
+    raw = base64.urlsafe_b64encode(json.dumps(
+        payload, separators=(",", ":")).encode()).decode().rstrip("=")
     mac = hmac.new(KEY.read_bytes(), raw.encode(), hashlib.sha256).hexdigest()
     return f"{raw}.{mac}"
 
 def unsign(token):
     try:
         raw, mac = token.rsplit(".", 1)
-        expected = hmac.new(KEY.read_bytes(), raw.encode(), hashlib.sha256).hexdigest()
+        expected = hmac.new(KEY.read_bytes(), raw.encode(),
+                            hashlib.sha256).hexdigest()
         if not hmac.compare_digest(mac, expected):
             return None
-        data = json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
+        data = json.loads(base64.urlsafe_b64decode(
+            raw + "=" * (-len(raw) % 4)))
         if not isinstance(data, dict) or int(data.get("exp", 0)) < time.time():
             return None
         return data
     except (ValueError, TypeError, json.JSONDecodeError):
         return None
 
+def auth_version(stored):
+    """Changes whenever the account's password hash does."""
+    return hashlib.sha256(stored.encode()).hexdigest()
+
+def session_generations_path():
+    return STATE / "session-generations.json"
+
+def session_generations():
+    """{user: generation}. Signing out bumps the user's generation, which
+    ends every session token issued before it, not just the cookie."""
+    path = session_generations_path()
+    try:
+        data = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: expected a JSON object")
+    return data
+
+def session_generation(name):
+    value = session_generations().get(name, 0)
+    return value if type(value) is int else 0
+
+def end_sessions(name):
+    with SESSION_GENERATIONS_LOCK:
+        entries = session_generations()
+        current = entries.get(name, 0)
+        entries[name] = (current if type(current) is int else 0) + 1
+        path = session_generations_path()
+        fd, temp = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w") as stream:
+                fd = -1
+                json.dump(entries, stream, indent=2, sort_keys=True)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp, path)
+        finally:
+            if fd >= 0:
+                os.close(fd)
+            if os.path.exists(temp):
+                os.unlink(temp)
+
+def session_token(name, stored, csrf, expires):
+    return sign({"user": name, "auth": auth_version(stored), "gen": session_generation(name),
+                 "exp": int(expires), "csrf": csrf})
+
+def flash_token(message):
+    """A short-lived signed notice for the page a POST redirects to."""
+    return sign({"flash": message, "exp": int(time.time()) + FLASH_AGE})
+
+def read_flash(token, message):
+    data = unsign(token) if token else None
+    return bool(data) and data.get("flash") == message
+
 def vault_keys(filename, map_name):
     """Return only entry names; decrypted credentials never enter a response."""
     vault = VAULT_DIR / filename
+
     def signature(path):
         try:
             info = path.stat()
@@ -242,7 +315,8 @@ def vault_keys(filename, map_name):
             except ImportError:
                 yaml = None
             if yaml is None:
-                print("web: PyYAML is unavailable; cannot read vault entries", file=sys.stderr)
+                print(
+                    "web: PyYAML is unavailable; cannot read vault entries", file=sys.stderr)
             else:
                 try:
                     command = [ansible_vault_bin(), "view", str(vault),
@@ -256,11 +330,14 @@ def vault_keys(filename, map_name):
                         names = sorted(str(name) for name in entries)
                 except (OSError, subprocess.SubprocessError, ValueError,
                         AttributeError, yaml.YAMLError, SystemExit) as error:
-                    print(f"web: could not read {filename} vault entries: {error}", file=sys.stderr)
+                    print(
+                        f"web: could not read {filename} vault entries: {error}", file=sys.stderr)
                     names = []
         elif vault.is_file():
-            print(f"web: vault password file is missing; cannot read {filename} entries", file=sys.stderr)
-        VAULT_CACHE[filename] = (source_signature, now + VAULT_CACHE_TTL, names)
+            print(
+                f"web: vault password file is missing; cannot read {filename} entries", file=sys.stderr)
+        VAULT_CACHE[filename] = (
+            source_signature, now + VAULT_CACHE_TTL, names)
         return list(names)
 
 def targets(cloud, mode):
@@ -299,7 +376,8 @@ def catalog_migrations(cloud, project=None, *, entries=None):
     if project_selected:
         selected = project_selected
     return sorted(selected,
-                  key=lambda entry: timestamp_sort_key(entry.get("migrated_at")),
+                  key=lambda entry: timestamp_sort_key(
+                      entry.get("migrated_at")),
                   reverse=True)
 
 class LaunchCatalog:
@@ -334,7 +412,8 @@ def launch_nic_macs(cloud, migrations, migration_id):
     for entry in migrations:
         if str(entry.get("clone_name")) == migration_id:
             manifest = entry.get("artifact_manifest")
-            macs = manifest.get("source_mac_addresses") if isinstance(manifest, dict) else None
+            macs = manifest.get("source_mac_addresses") if isinstance(
+                manifest, dict) else None
             if not isinstance(macs, list):
                 return []
             return [mac.strip() for mac in macs if isinstance(mac, str) and mac.strip()]
@@ -342,7 +421,8 @@ def launch_nic_macs(cloud, migrations, migration_id):
 
 def catalog_migration_label(cloud, entry):
     project_fields = PROJECT_FIELDS.get(cloud, ())
-    project = next((str(entry.get(field)) for field in project_fields if entry.get(field)), "project unknown")
+    project = next((str(entry.get(field))
+                   for field in project_fields if entry.get(field)), "project unknown")
     region_field = REGION_FIELD.get(cloud)
     region = str(entry.get(region_field) or "region unknown")
     source = str(entry.get("source_vcenter_key") or "source vCenter unknown")
@@ -357,7 +437,8 @@ def target_key(cloud):
 def cloud_name(cloud):
     return {"aws": "AWS", "azure": "Azure", "gcp": "Google Cloud", "openstack": "OpenStack"}[cloud]
 
-_ICON_FILE = {"aws": "aws.svg", "azure": "azure.svg", "gcp": "google-cloud.svg", "openstack": "openstack.svg"}
+_ICON_FILE = {"aws": "aws.svg", "azure": "azure.svg",
+              "gcp": "google-cloud.svg", "openstack": "openstack.svg"}
 _ICON_CACHE = {}
 
 def icon_html(cloud):
@@ -379,7 +460,8 @@ def validate(mode, cloud, method, posted, *, catalog=None):
     errors = []
     allowed_targets = targets(cloud, mode)
     if not allowed_targets:
-        errors.append(f"No {cloud_name(cloud)} entries could be read from the vault.")
+        errors.append(
+            f"No {cloud_name(cloud)} entries could be read from the vault.")
     # A source VM with several NICs is launched with one NIC per source NIC
     # unless the operator chooses a single NIC ; the NIC list then replaces
     # the single-network fields.
@@ -389,7 +471,8 @@ def validate(mode, cloud, method, posted, *, catalog=None):
         migration_id = posted.get("MIGRATION_ID", "").strip()
         if cloud == "openstack" and migration_id:
             project = posted.get(target_key(cloud), "").strip()
-            nic_macs = launch_nic_macs(cloud, catalog.migrations(project), migration_id)
+            nic_macs = launch_nic_macs(
+                cloud, catalog.migrations(project), migration_id)
     multi_nic = len(nic_macs) > 1 and posted.get("_nic_multi", "yes") == "yes"
     for name in fields:
         meta = F[name]
@@ -413,7 +496,8 @@ def validate(mode, cloud, method, posted, *, catalog=None):
         if meta.kind == "json" and value:
             try:
                 items = json.loads(value)
-                allowed_types = (str, dict) if name == "OS_NICS_JSON" else (str,)
+                allowed_types = (
+                    str, dict) if name == "OS_NICS_JSON" else (str,)
                 if not isinstance(items, list) or any(not isinstance(item, allowed_types) for item in items):
                     raise ValueError()
             except ValueError:
@@ -431,9 +515,11 @@ def validate(mode, cloud, method, posted, *, catalog=None):
             )
             if resolved is None:
                 if name == "VIRTIO_WIN":
-                    errors.append(f"{meta.label} must name a readable file or directory under {INPUT_DIR}, or the default virtio-win ISO path.")
+                    errors.append(
+                        f"{meta.label} must name a readable file or directory under {INPUT_DIR}, or the default virtio-win ISO path.")
                 else:
-                    errors.append(f"{meta.label} must name a readable file under {INPUT_DIR}.")
+                    errors.append(
+                        f"{meta.label} must name a readable file under {INPUT_DIR}.")
             else:
                 value = str(resolved)
         values[name] = value
@@ -460,24 +546,29 @@ def validate(mode, cloud, method, posted, *, catalog=None):
                 (entry for entry in catalog.migrations(project)
                  if str(entry.get("clone_name")) == migration_id), None)
             if selected_migration is None:
-                errors.append("Select a completed migration for the chosen project.")
+                errors.append(
+                    "Select a completed migration for the chosen project.")
             else:
                 values["VM_NAME"] = str(selected_migration["vm_name"])
         elif values.get("VM_NAME") not in catalog.vm_names:
-            errors.append("Select a VM with a completed migration in the catalog.")
+            errors.append(
+                "Select a VM with a completed migration in the catalog.")
         if project in allowed_targets:
             available, _, _ = launch_choices(cloud, project, values)
             for name in ("AWS_SECURITY_GROUPS_JSON", "OS_SECURITY_GROUPS_JSON", "OS_SECURITY_GROUP_IDS_JSON"):
                 picked = posted.get(f"_pick_{name}", [])
                 if picked and not set(picked).issubset({item[0] for item in available.get(name, [])}):
-                    errors.append(f"Refresh {F[name].label} choices for the selected network.")
+                    errors.append(
+                        f"Refresh {F[name].label} choices for the selected network.")
         if cloud == "azure" and values.get("AZURE_NO_PUBLIC_IP") == "true":
             values["AZURE_SSH_SOURCE_PREFIX"] = ""
         elif cloud == "azure" and not values.get("AZURE_SSH_SOURCE_PREFIX"):
-            errors.append("Allow SSH from is required when assigning a public IP.")
+            errors.append(
+                "Allow SSH from is required when assigning a public IP.")
         if cloud == "openstack":
             if posted.get("_nic_multi", "yes") not in ("yes", "no"):
-                errors.append("Choose whether to create one NIC per source NIC.")
+                errors.append(
+                    "Choose whether to create one NIC per source NIC.")
             if multi_nic:
                 nic_networks = [posted.get(f"_nic_network_{index + 1}", "").strip()
                                 for index in range(len(nic_macs))]
@@ -486,7 +577,8 @@ def validate(mode, cloud, method, posted, *, catalog=None):
                 elif any(marker in net for net in nic_networks for marker in TEMPLATE_MARKERS):
                     errors.append(f"NIC networks {TEMPLATE_ERROR}")
                 elif values.get("OS_NICS_JSON") not in ("", "[]"):
-                    errors.append("Clear Custom NICs, or choose a single NIC: a network was already chosen for each source NIC.")
+                    errors.append(
+                        "Clear Custom NICs, or choose a single NIC: a network was already chosen for each source NIC.")
                 else:
                     values["OS_NICS_JSON"] = json.dumps([{"net-name": net} for net in nic_networks],
                                                         separators=(",", ":"))
@@ -496,15 +588,20 @@ def validate(mode, cloud, method, posted, *, catalog=None):
                     except ValueError:
                         continue
                     if count and count != len(nic_macs):
-                        errors.append(f"{F[key].label} must list exactly {len(nic_macs)} entries, one per NIC.")
+                        errors.append(
+                            f"{F[key].label} must list exactly {len(nic_macs)} entries, one per NIC.")
             if values.get("OS_FIXED_IPS_JSON") not in ("", "[]") and values.get("OS_AUTO_IP") == "true":
-                errors.append("Fixed IPs and an automatic floating IP cannot be combined.")
-            needs_ports = values.get("OS_FIXED_IPS_JSON") not in ("", "[]") or values.get("OS_PRESERVE_MAC") == "true"
+                errors.append(
+                    "Fixed IPs and an automatic floating IP cannot be combined.")
+            needs_ports = values.get("OS_FIXED_IPS_JSON") not in (
+                "", "[]") or values.get("OS_PRESERVE_MAC") == "true"
             if needs_ports and values.get("OS_SECURITY_GROUPS_JSON") in ("", "[]") and values.get("OS_SECURITY_GROUP_IDS_JSON") in ("", "[]"):
-                errors.append("Fixed IPs and preserved MACs require a security group.")
+                errors.append(
+                    "Fixed IPs and preserved MACs require a security group.")
             if values.get("OS_MAC_ADDRESSES_JSON") not in ("", "[]") and values.get("OS_PRESERVE_MAC") != "true":
-                errors.append("Enable preserved MACs when specifying manual MAC addresses.")
-            if sum(bool(values.get(key)) for key in ("OS_USER_DATA", "OS_USER_DATA_FILE")) + (values.get("OS_DHCP_USER_DATA") == "true") > 1:
+                errors.append(
+                    "Enable preserved MACs when specifying manual MAC addresses.")
+            if all(values.get(key) for key in ("OS_USER_DATA", "OS_USER_DATA_FILE")):
                 errors.append("Choose one cloud-init user-data source.")
             for key in ("OS_FIXED_IPS_JSON", "OS_MAC_ADDRESSES_JSON"):
                 if values.get(key) not in ("", "[]"):
@@ -516,7 +613,8 @@ def validate(mode, cloud, method, posted, *, catalog=None):
                             elif not re.fullmatch(r"[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}", item):
                                 raise ValueError()
                     except (ValueError, TypeError):
-                        errors.append(f"{F[key].label} contains an invalid address.")
+                        errors.append(
+                            f"{F[key].label} contains an invalid address.")
     return values, errors
 
 def assigns_run_id(mode, cloud, values):
@@ -533,7 +631,7 @@ def insert_job(conn, user, mode, cloud, method, vm, target, values):
     cur = conn.execute("""INSERT INTO jobs
         (created,user,mode,cloud,method,vm,target,status,values_json)
         VALUES (datetime('now'),?,?,?,?,?,?, 'queued',?)""",
-        (user, mode, cloud, method, vm, target, json.dumps(values)))
+                       (user, mode, cloud, method, vm, target, json.dumps(values)))
     return cur.lastrowid
 
 def migration_catalog_path():
@@ -567,10 +665,12 @@ def queue_image_deletion(user, key):
     with db() as conn:
         conn.execute("BEGIN IMMEDIATE")
         if key in pending_image_deletions(conn):
-            raise ValueError("Deletion is already queued or running for this image set.")
+            raise ValueError(
+                "Deletion is already queued or running for this image set.")
         entry = inventory(migration_catalog_path()).get(key)
         if entry is None:
-            raise ValueError("The catalog entry changed. Reload the inventory.")
+            raise ValueError(
+                "The catalog entry changed. Reload the inventory.")
         check_deletable(entry)
         return insert_job(conn, user, IMAGE_DELETE_MODE, entry["target_platform"], "catalog",
                           entry.get("vm_name") or "Image set", image_project(entry), {"_image_key": key})
@@ -579,11 +679,13 @@ def cancel_queued_job(job_id):
     """Cancel only a job the worker has not claimed yet."""
     with db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
+        row = conn.execute(
+            "SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
         if not row:
             raise ValueError("That job no longer exists.")
         if row["status"] != "queued":
-            raise ValueError("Only a queued job can be cancelled. Running jobs may already have created cloud resources.")
+            raise ValueError(
+                "Only a queued job can be cancelled. Running jobs may already have created cloud resources.")
         log_path = STATE / f"job-{job_id}.log"
         conn.execute(
             "UPDATE jobs SET status='cancelled', finished=datetime('now'), log_path=? WHERE id=? AND status='queued'",
@@ -614,8 +716,10 @@ def recovery_log(row):
 
 def recovery_hinted_run_ids(row):
     log = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", recovery_log(row))
-    resume_ids = re.findall(r"-e(?:\s|\\n)+resume_run_id=([0-9]{1,20})\b", log, re.IGNORECASE)
-    discard_ids = re.findall(r"-e(?:\s|\\n)+discard_run_id=([0-9]{1,20})\b", log, re.IGNORECASE)
+    resume_ids = re.findall(
+        r"-e(?:\s|\\n)+resume_run_id=([0-9]{1,20})\b", log, re.IGNORECASE)
+    discard_ids = re.findall(
+        r"-e(?:\s|\\n)+discard_run_id=([0-9]{1,20})\b", log, re.IGNORECASE)
     return {"resume_run_id": resume_ids[-1] if resume_ids else "",
             "discard_run_id": discard_ids[-1] if discard_ids else ""}
 
@@ -625,7 +729,8 @@ def recovery_run_key(row, run_id):
 def recorded_run(row, hint=""):
     """Read the run ID reserved before launch and its on-disk checkpoint."""
     values = recovery_metadata(row)
-    run_id = values.get("_recovery_run_id") or values.get("_migration_run_id") or hint
+    run_id = values.get("_recovery_run_id") or values.get(
+        "_migration_run_id") or hint
     if not isinstance(run_id, str):
         return "", None
     try:
@@ -706,7 +811,8 @@ def preserve_for_recovery(row, resolved_runs):
         return False
     metadata = recovery_metadata(row)
     hinted = recovery_hinted_run_ids(row)
-    run_id, state = recorded_run(row, hinted["resume_run_id"] or hinted["discard_run_id"])
+    run_id, state = recorded_run(
+        row, hinted["resume_run_id"] or hinted["discard_run_id"])
     return not (metadata.get("_interruption_reviewed") or metadata.get("_recovery_completed_by")
                 or (state and state["status"] == "discarded")
                 or recovery_run_key(row, run_id) in resolved_runs)
@@ -714,7 +820,8 @@ def preserve_for_recovery(row, resolved_runs):
 def review_interrupted_job(job_id):
     with db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        row = conn.execute("SELECT * FROM jobs WHERE id=?",
+                           (job_id,)).fetchone()
         resolved_runs = resolved_discard_runs(conn)
         if (not row or row["status"] != "interrupted"
                 or not preserve_for_recovery(row, resolved_runs)
@@ -722,7 +829,8 @@ def review_interrupted_job(job_id):
             raise ValueError("This job is no longer awaiting manual review.")
         values = recovery_metadata(row)
         values["_interruption_reviewed"] = True
-        conn.execute("UPDATE jobs SET values_json=? WHERE id=?", (json.dumps(values), job_id))
+        conn.execute("UPDATE jobs SET values_json=? WHERE id=?",
+                     (json.dumps(values), job_id))
 
 def recovery_group_actions(conn, row):
     """Combine actions reported by failed attempts for the same retained run."""
@@ -777,7 +885,8 @@ def recovery_jobs():
         actions = recovery_actions(row, resolved_runs)
         run_id = actions["resume_run_id"] or actions["discard_run_id"]
         if run_id:
-            key = (row["cloud"], row["target"], row["vm"], row["method"], run_id)
+            key = (row["cloud"], row["target"],
+                   row["vm"], row["method"], run_id)
             if key not in grouped:
                 grouped[key] = {"row": row, "actions": actions,
                                 "pending_job_id": pending_by_run.get(run_id)}
@@ -795,9 +904,11 @@ def recovery_jobs():
                              and preserve_for_recovery(row, resolved_runs)})
     for key, resolution in resolved_runs.items():
         source_id = resolution.get("source_job_id")
-        display_row = rows_by_id.get(int(source_id)) if str(source_id or "").isdigit() else None
+        display_row = rows_by_id.get(int(source_id)) if str(
+            source_id or "").isdigit() else None
         if display_row is None:
-            display_row = rows_by_id.get(resolution["job_id"], resolution["row"])
+            display_row = rows_by_id.get(
+                resolution["job_id"], resolution["row"])
         inactive.append({"row": display_row,
                          "actions": {"resume_run_id": "", "discard_run_id": ""},
                          "resolved_run_id": resolution["run_id"],
@@ -813,17 +924,20 @@ def queue_recovery(user, job_id, action, adopt_legacy=False):
         raise ValueError("Unknown recovery action.")
     with db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        row = conn.execute("SELECT * FROM jobs WHERE id=?",
+                           (job_id,)).fetchone()
         if not row:
             raise ValueError("That failed job no longer exists.")
         actions = recovery_group_actions(conn, row)
         field = "resume_run_id" if action == "resume" else "discard_run_id"
         run_id = actions[field]
         if not run_id:
-            raise ValueError("That run is no longer available for this action.")
+            raise ValueError(
+                "That run is no longer available for this action.")
         _, state = recorded_run(row, run_id)
         if state is None and not adopt_legacy:
-            raise ValueError("Confirm that you verified the original source and destination of this older run.")
+            raise ValueError(
+                "Confirm that you verified the original source and destination of this older run.")
 
         # One recovery operation per retained run may be queued or running at
         # a time, even if older failed jobs refer to the same run ID.
@@ -833,11 +947,13 @@ def queue_recovery(user, job_id, action, adopt_legacy=False):
         for pending_row in pending:
             pending_values = recovery_metadata(pending_row)
             if pending_values.get("_recovery_run_id") == run_id:
-                raise ValueError(f"A recovery action for run {run_id} is already queued or running as job #{pending_row['id']}.")
+                raise ValueError(
+                    f"A recovery action for run {run_id} is already queued or running as job #{pending_row['id']}.")
 
         values = recovery_metadata(row)
         if not values.get("VM_NAME") or not values.get(target_key(row["cloud"])):
-            raise ValueError("The original job is missing its migration inputs.")
+            raise ValueError(
+                "The original job is missing its migration inputs.")
         values["DISCARD_RUN_ID"] = ""
         values["_recovery_action"] = action
         values["_recovery_run_id"] = run_id
@@ -846,7 +962,7 @@ def queue_recovery(user, job_id, action, adopt_legacy=False):
         cur = conn.execute("""INSERT INTO jobs
             (created,user,mode,cloud,method,vm,target,status,values_json)
             VALUES (datetime('now'),?,?,?,?,?,?, 'queued',?)""",
-            (user, row["mode"], row["cloud"], row["method"], row["vm"], row["target"], json.dumps(values)))
+                           (user, row["mode"], row["cloud"], row["method"], row["vm"], row["target"], json.dumps(values)))
         return cur.lastrowid
 
 def mark_recovery_complete(conn, source_job_id, recovery_job_id):
@@ -855,13 +971,15 @@ def mark_recovery_complete(conn, source_job_id, recovery_job_id):
     current = source_job_id
     while current and current not in seen:
         seen.add(current)
-        row = conn.execute("SELECT values_json FROM jobs WHERE id=?", (current,)).fetchone()
+        row = conn.execute(
+            "SELECT values_json FROM jobs WHERE id=?", (current,)).fetchone()
         if not row:
             break
         values = recovery_metadata(row)
         parent = values.get("_recovery_source_job_id")
         values["_recovery_completed_by"] = recovery_job_id
-        conn.execute("UPDATE jobs SET values_json=? WHERE id=?", (json.dumps(values), current))
+        conn.execute("UPDATE jobs SET values_json=? WHERE id=?",
+                     (json.dumps(values), current))
         current = parent
 
 def worker():
@@ -871,13 +989,15 @@ def worker():
         try:
             with db() as conn:
                 conn.execute("BEGIN IMMEDIATE")
-                row = conn.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
+                row = conn.execute(
+                    "SELECT * FROM jobs WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
                 if row:
                     log_path = STATE / f"job-{row['id']}.log"
                     conn.execute("UPDATE jobs SET status='running', started=datetime('now'), log_path=? WHERE id=?",
                                  (str(log_path), row["id"]))
         except Exception as error:
-            sys.stderr.write(f"web worker: could not fetch queued job: {error}\n")
+            sys.stderr.write(
+                f"web worker: could not fetch queued job: {error}\n")
             STOP_EVENT.wait(1)
             continue
         if not row:
@@ -891,14 +1011,16 @@ def worker():
         try:
             with open(log_path, "wb", buffering=0) as log:
                 os.chmod(log_path, 0o600)
-                log.write(f"Running {row['mode']} {row['cloud']} for {row['vm']}\n".encode())
+                log.write(
+                    f"Running {row['mode']} {row['cloud']} for {row['vm']}\n".encode())
                 try:
                     values = json.loads(row["values_json"])
                     if not isinstance(values, dict):
                         raise ValueError("job values are not a JSON object")
                     recovery_action = values.pop("_recovery_action", "")
                     recovery_run_id = values.pop("_recovery_run_id", "")
-                    recovery_source_job_id = values.pop("_recovery_source_job_id", None)
+                    recovery_source_job_id = values.pop(
+                        "_recovery_source_job_id", None)
                     adopt_legacy = values.pop("_recovery_adopt_legacy", False)
                     migration_run_id = values.pop("_migration_run_id", "")
                     if not (recovery_action or migration_run_id) and assigns_run_id(
@@ -906,7 +1028,8 @@ def worker():
                         # Jobs queued before run IDs were stored still need one
                         # committed to SQLite before the wrapper starts.
                         migration_run_id = str(time.time_ns())
-                        stored = {**values, "_migration_run_id": migration_run_id}
+                        stored = {
+                            **values, "_migration_run_id": migration_run_id}
                         with db() as conn:
                             conn.execute("UPDATE jobs SET values_json=? WHERE id=?",
                                          (json.dumps(stored), row["id"]))
@@ -925,10 +1048,12 @@ def worker():
                         image_key = values.get("_image_key", "")
                         if not isinstance(image_key, str) or not re.fullmatch(r"[0-9a-f]{64}", image_key):
                             raise ValueError("Invalid catalog image-set key.")
-                        command = [sys.executable, str(ROOT / "bin/delete-migration-images.py"), image_key]
+                        command = [sys.executable, str(
+                            ROOT / "bin/delete-migration-images.py"), image_key]
                     else:
                         env.update(values)
-                        command = [str(wrapper_path(row["mode"], row["cloud"], row["method"]))]
+                        command = [
+                            str(wrapper_path(row["mode"], row["cloud"], row["method"]))]
                     if recovery_action:
                         if (recovery_action not in ("resume", "discard")
                                 or not isinstance(recovery_run_id, str)
@@ -947,8 +1072,10 @@ def worker():
                             f"from job #{recovery_source_job_id}\n".encode()
                         )
                     elif migration_run_id:
-                        command.extend(("-e", json.dumps({"migration_new_run_id": migration_run_id})))
-                        log.write(f"Migration run ID {migration_run_id}\n".encode())
+                        command.extend(
+                            ("-e", json.dumps({"migration_new_run_id": migration_run_id})))
+                        log.write(
+                            f"Migration run ID {migration_run_id}\n".encode())
                     # Check for shutdown under the same lock stop_active_process
                     # takes: otherwise a SIGTERM between the check and Popen
                     # finds no active process, and the job starts orphaned.
@@ -960,20 +1087,29 @@ def worker():
                             command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
                             stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                     code = ACTIVE_PROCESS.wait()
+                    # wait() reaps only the session leader. Stop anything it
+                    # left behind in its process group before the next job.
+                    try:
+                        os.killpg(ACTIVE_PROCESS.pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
                     if STOP_EVENT.is_set():
                         stopped = True
-                        log.write(b"Job stopped because the controller is shutting down\n")
+                        log.write(
+                            b"Job stopped because the controller is shutting down\n")
                     elif code < 0:
                         stopped = True
                 except Exception as error:
                     error_text = str(error)
-                    log.write(f"Job failed before completion: {error}\n".encode(errors="replace"))
+                    log.write(f"Job failed before completion: {error}\n".encode(
+                        errors="replace"))
                 finally:
                     with ACTIVE_LOCK:
                         ACTIVE_PROCESS = None
         except Exception as error:
             error_text = str(error)
-            sys.stderr.write(f"web worker: job {row['id']} log error: {error}\n")
+            sys.stderr.write(
+                f"web worker: job {row['id']} log error: {error}\n")
         finally:
             # A job ended by controller shutdown is "interrupted", the same
             # status a restart gives a job left running, whichever of the two
@@ -990,9 +1126,23 @@ def worker():
                         "UPDATE jobs SET status=?, finished=datetime('now'), exit_code=?, log_path=? WHERE id=?",
                         (status, code, str(log_path), row["id"]))
                     if status == "completed" and recovery_source_job_id:
-                        mark_recovery_complete(conn, recovery_source_job_id, row["id"])
+                        mark_recovery_complete(
+                            conn, recovery_source_job_id, row["id"])
             except Exception as error:
-                sys.stderr.write(f"web worker: could not save job {row['id']} status: {error}\n")
+                sys.stderr.write(
+                    f"web worker: could not save job {row['id']} status: {error}\n")
+
+def job_stop_timeout():
+    """Seconds a running job gets to clean up after SIGTERM before SIGKILL.
+
+    Keep it below the container's stop_grace_period (web/compose.yaml) and the
+    unit's TimeoutStopSec, or the job is killed before its cleanup finishes.
+    """
+    try:
+        seconds = int(os.environ.get("WEB_STOP_TIMEOUT", "90"))
+    except ValueError:
+        seconds = 90
+    return max(5, min(seconds, 3600))
 
 def stop_active_process():
     with ACTIVE_LOCK:
@@ -1004,7 +1154,7 @@ def stop_active_process():
     except ProcessLookupError:
         process.wait()
         return
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + job_stop_timeout()
     while True:
         if process.poll() is None:
             try:
@@ -1024,8 +1174,41 @@ def stop_active_process():
         STOP_EVENT.wait(0.1)
     process.wait()
 
+@lru_cache(maxsize=4)
+def parse_trusted_proxies(spec):
+    """Networks from a comma-separated list of IP addresses and CIDRs."""
+    networks = []
+    for item in spec.split(","):
+        item = item.strip()
+        if item:
+            try:
+                networks.append(ipaddress.ip_network(item, strict=False))
+            except ValueError as error:
+                raise ValueError(
+                    f"WEB_TRUSTED_PROXIES: {item!r} is not an IP address or CIDR") from error
+    return tuple(networks)
+
+def trusted_proxies():
+    return parse_trusted_proxies(os.environ.get("WEB_TRUSTED_PROXIES", DEFAULT_TRUSTED_PROXIES))
+
 def trusted_client_ip(handler):
-    """Use Caddy's forwarded client IP; the application port is proxy-private."""
+    """The client address for per-address rate limits.
+
+    X-Forwarded-For counts only when the connection comes from a trusted
+    proxy (WEB_TRUSTED_PROXIES). Caddy replaces any client-supplied header and
+    appends the address it saw, so its last entry is the one to use. A local
+    user who can reach the app port from a trusted address can still choose
+    this value; the per-account limit does not depend on it.
+    """
+    peer = handler.client_address[0]
+    try:
+        address = ipaddress.ip_address(peer)
+    except ValueError:
+        return peer
+    if getattr(address, "ipv4_mapped", None):
+        address = address.ipv4_mapped
+    if not any(address in network for network in trusted_proxies()):
+        return str(address)
     forwarded = handler.headers.get("X-Forwarded-For", "")
     if forwarded:
         candidate = forwarded.split(",")[-1].strip()
@@ -1033,7 +1216,7 @@ def trusted_client_ip(handler):
             return str(ipaddress.ip_address(candidate))
         except ValueError:
             pass
-    return handler.client_address[0]
+    return str(address)
 
 def prune_login_failures(now):
     with LOGIN_LOCK:
@@ -1044,7 +1227,8 @@ def prune_login_failures(now):
             else:
                 del LOGIN_FAILURES[key]
         if len(LOGIN_FAILURES) > 10000:
-            oldest = sorted(LOGIN_FAILURES, key=lambda key: LOGIN_FAILURES[key][-1])
+            oldest = sorted(
+                LOGIN_FAILURES, key=lambda key: LOGIN_FAILURES[key][-1])
             for key in oldest[:len(LOGIN_FAILURES) - 10000]:
                 del LOGIN_FAILURES[key]
 
@@ -1056,7 +1240,8 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
             limit = int(os.environ.get("WEB_MAX_REQUEST_THREADS", "64"))
         except ValueError:
             limit = 64
-        self.request_slots = threading.BoundedSemaphore(max(8, min(limit, 256)))
+        self.request_slots = threading.BoundedSemaphore(
+            max(8, min(limit, 256)))
         super().__init__(*args, **kwargs)
 
     def process_request(self, request, client_address):
@@ -1088,8 +1273,11 @@ def csrf_input(token):
 
 def project_picker(mode, cloud, method, user, token, errors=()):
     available = targets(cloud, mode)
-    options = ''.join(f'<option value="{esc(name)}">{esc(name)}</option>' for name in available)
-    warning = '<div class="alert">' + '<br>'.join(esc(error) for error in errors) + '</div>' if errors else ''
+    options = ''.join(
+        f'<option value="{esc(name)}">{esc(name)}</option>' for name in available)
+    warning = '<div class="alert">' + \
+        '<br>'.join(esc(error)
+                    for error in errors) + '</div>' if errors else ''
     if not available:
         warning += f'<div class="alert">No {esc(cloud_name(cloud))} environments could be read from the vault.</div>'
     path = f'/new/{mode}/{cloud}/{method}'
@@ -1109,7 +1297,8 @@ def nic_fields_html(macs, posted, suggested):
     options = ''.join(
         f'<option value="{value}"{" selected" if multi == value else ""}>{esc(label)}</option>'
         for value, label in (("yes", f"Yes - create {count} NICs"), ("no", "No - create a single NIC")))
-    listing = ', '.join(f'NIC {index + 1}: {mac}' for index, mac in enumerate(macs))
+    listing = ', '.join(
+        f'NIC {index + 1}: {mac}' for index, mac in enumerate(macs))
     html = (f'<div class="field"><label for="_nic_multi">Source VM had {count} NICs</label>'
             f'<select id="_nic_multi" name="_nic_multi">{options}</select>'
             f'<small>{esc(listing)}. Choose No to use the single network below instead. '
@@ -1137,7 +1326,8 @@ def form_html(mode, cloud, method, token, posted=None, errors=(), user=None, *, 
     project = posted.get(target_key(cloud), "")
     if project not in targets(cloud, mode):
         return project_picker(mode, cloud, method, user, token, errors or (["Select an environment from the vault."] if project else []))
-    choices, defaults, unavailable = launch_choices(cloud, project, posted) if mode == "launch" else ({}, {}, [])
+    choices, defaults, unavailable = launch_choices(
+        cloud, project, posted) if mode == "launch" else ({}, {}, [])
     migrations = []
     if mode == "launch":
         catalog = catalog or LaunchCatalog(cloud)
@@ -1149,21 +1339,27 @@ def form_html(mode, cloud, method, token, posted=None, errors=(), user=None, *, 
     sections = []
     for name in fields:
         if name == target_key(cloud):
-            sections.append(f'<input type="hidden" name="{name}" value="{esc(project)}">')
+            sections.append(
+                f'<input type="hidden" name="{name}" value="{esc(project)}">')
             continue
         meta = F[name]
         if name == "OS_NETWORK" and len(nic_macs) > 1:
-            sections.append(nic_fields_html(nic_macs, posted, choices.get("OS_NETWORK", [])))
-        field_default = str(INPUT_DIR / "virtio-win.iso") if name == "VIRTIO_WIN" else meta.default
+            sections.append(nic_fields_html(
+                nic_macs, posted, choices.get("OS_NETWORK", [])))
+        field_default = str(
+            INPUT_DIR / "virtio-win.iso") if name == "VIRTIO_WIN" else meta.default
         value = posted.get(name, defaults.get(name, field_default))
         options = None
         if name == "VSPHERE_TARGET_VCENTER":
-            options = [(t, t) for t in vault_keys("vsphere.yml", "vsphere_projects")]
+            options = [(t, t)
+                       for t in vault_keys("vsphere.yml", "vsphere_projects")]
         elif name == "VM_NAME" and mode == "launch" and migrations:
-            selected_id = posted.get("MIGRATION_ID") or str(migrations[0].get("clone_name", ""))
+            selected_id = posted.get("MIGRATION_ID") or str(
+                migrations[0].get("clone_name", ""))
             selected = next((row for row in migrations
                              if str(row.get("clone_name", "")) == selected_id), migrations[0])
-            sections.append(f'<input type="hidden" id="VM_NAME" name="VM_NAME" value="{esc(selected.get("vm_name", ""))}">')
+            sections.append(
+                f'<input type="hidden" id="VM_NAME" name="VM_NAME" value="{esc(selected.get("vm_name", ""))}">')
             continue
         elif name == "VM_NAME" and mode == "launch":
             options = [(v, v) for v in catalog.vm_names]
@@ -1183,20 +1379,23 @@ def form_html(mode, cloud, method, token, posted=None, errors=(), user=None, *, 
         if mode == "launch" and name in ("AWS_SECURITY_GROUPS_JSON", "OS_SECURITY_GROUPS_JSON", "OS_SECURITY_GROUP_IDS_JSON"):
             selected = posted.get(f"_pick_{name}", [])
             if fresh and not selected:
-                selected = [v for v, label in suggested if v == "default" or "default ·" in label]
+                selected = [v for v, label in suggested if v ==
+                            "default" or "default ·" in label]
             picked = ''.join(
                 f'<label class="choice-row"><input type="checkbox" name="_pick_{name}" value="{esc(v)}"'
                 f'{" checked" if v in selected else ""}><span>{esc(label)}</span></label>'
                 for v, label in suggested)
             chooser = f'<div class="choice-list" role="group" aria-label="{esc(meta.label)}">{picked}</div>' if suggested else ''
-            control = chooser + f'<input id="{name}" name="{name}" type="text" value="{esc(value)}" autocomplete="off" aria-label="Manual JSON override"><small>Or enter a JSON array of names or IDs manually. A nonempty manual value overrides the selection.</small>'
+            control = chooser + \
+                f'<input id="{name}" name="{name}" type="text" value="{esc(value)}" autocomplete="off" aria-label="Manual JSON override"><small>Or enter a JSON array of names or IDs manually. A nonempty manual value overrides the selection.</small>'
         elif name == "MIGRATION_ID" and mode == "launch" and options:
             control = f'<select id="{name}" name="{name}" required>' + ''.join(
                 f'<option value="{esc(v)}" data-vm="{esc(migrations[index].get("vm_name", ""))}"'
                 f'{" selected" if value == v else ""}>{esc(label)}</option>'
                 for index, (v, label) in enumerate(options)) + '</select>'
         elif options is not None:
-            placeholder = '<option value="">Select…</option>' if meta.required or name == target_key(cloud) else ''
+            placeholder = '<option value="">Select…</option>' if meta.required or name == target_key(
+                cloud) else ''
             control = f'<select id="{name}" name="{name}">{placeholder}' + ''.join(
                 f'<option value="{esc(v)}"{" selected" if value == v else ""}>{esc(label)}</option>' for v, label in options) + '</select>'
         elif meta.kind == "textarea":
@@ -1212,19 +1411,26 @@ def form_html(mode, cloud, method, token, posted=None, errors=(), user=None, *, 
         if cloud == "azure" and name == "AZURE_SSH_SOURCE_PREFIX":
             no_public_ip = posted.get(
                 "AZURE_NO_PUBLIC_IP",
-                defaults.get("AZURE_NO_PUBLIC_IP", F["AZURE_NO_PUBLIC_IP"].default),
+                defaults.get("AZURE_NO_PUBLIC_IP",
+                             F["AZURE_NO_PUBLIC_IP"].default),
             )
             required = no_public_ip != "true"
-        sections.append(f'<div class="field"><label for="{name}">{esc(meta.label)}{" <b>*</b>" if required else ""}</label>{control}{help_text}</div>')
-    error_html = '<div class="alert">' + '<br>'.join(esc(e) for e in errors) + '</div>' if errors else ''
+        sections.append(
+            f'<div class="field"><label for="{name}">{esc(meta.label)}{" <b>*</b>" if required else ""}</label>{control}{help_text}</div>')
+    error_html = '<div class="alert">' + \
+        '<br>'.join(esc(e) for e in errors) + '</div>' if errors else ''
     if unavailable:
-        error_html += '<div class="notice">Could not load ' + esc(", ".join(unavailable)) + '. Enter known values manually.</div>'
+        error_html += '<div class="notice">Could not load ' + \
+            esc(", ".join(unavailable)) + \
+            '. Enter known values manually.</div>'
     if "DISCARD_RUN_ID" in fields:
         checked = " checked" if posted.get("_confirm_discard") == "yes" else ""
-        sections.append(f'<div class="field"><label class="check-label"><input type="checkbox" name="_confirm_discard" value="yes"{checked}> Confirm discarding the failed run if a run ID is entered</label></div>')
+        sections.append(
+            f'<div class="field"><label class="check-label"><input type="checkbox" name="_confirm_discard" value="yes"{checked}> Confirm discarding the failed run if a run ID is entered</label></div>')
     action = f'/new/{mode}/{cloud}/{method}'
     project_banner = f'<div class="project-banner panel"><span><small>{esc(F[target_key(cloud)].label)}</small><strong>{esc(project)}</strong></span><a href="{action}">Change project</a></div>'
-    refresh = '<button class="text-button" type="submit" name="_refresh" value="1" formnovalidate>Update choices</button>' if mode == "launch" and cloud in ("aws", "gcp", "openstack") else ''
+    refresh = '<button class="text-button" type="submit" name="_refresh" value="1" formnovalidate>Update choices</button>' if mode == "launch" and cloud in (
+        "aws", "gcp", "openstack") else ''
     return page(f'{mode.title()} to {cloud_name(cloud)}', f'''<div class="eyebrow">{esc(mode)} / {esc(cloud)} / {esc(method)}</div>
 <div class="page-heading"><div><h1>{esc(mode.title())} · {esc(cloud_name(cloud))}</h1><p>Review the values before adding this operation to the queue.</p></div><a class="back" href="/">← All environments</a></div>
 {project_banner}{error_html}<form class="panel form-panel" method="post" action="{action}">{csrf_input(token)}<div class="fields">{''.join(sections)}</div>
@@ -1233,6 +1439,12 @@ def form_html(mode, cloud, method, token, posted=None, errors=(), user=None, *, 
 class Handler(BaseHTTPRequestHandler):
     server_version = "migrate-v2v-web"
     timeout = 15
+
+    def log_request(self, code="-", size="-"):
+        # Health checks run every few seconds; keep them out of the log.
+        if str(code) == "200" and urlsplit(self.path).path == "/healthz":
+            return
+        super().log_request(code, size)
 
     def log_message(self, fmt, *args):
         sys.stderr.write(f"web: {self.address_string()} {fmt % args}\n")
@@ -1246,7 +1458,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "same-origin")
-        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; style-src 'self'; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
         for key, value in (headers or {}).items():
             self.send_header(key, value)
         self.end_headers()
@@ -1266,12 +1479,19 @@ class Handler(BaseHTTPRequestHandler):
     def user(self):
         session = self.session()
         name = session.get("user") if session else None
-        stored = users().get(name) if name else None
-        version = hashlib.sha256(stored.encode()).hexdigest() if stored else None
-        return name if version and hmac.compare_digest(session.get("auth", ""), version) else None
+        stored = users().get(name) if isinstance(name, str) else None
+        if not stored or not hmac.compare_digest(str(session.get("auth", "")), auth_version(stored)):
+            return None
+        # A token from before session generations existed has no "gen" and
+        # counts as signed out.
+        generation = session.get("gen")
+        if type(generation) is not int or generation != session_generation(name):
+            return None
+        return name
 
     def session_cookie(self, token, max_age=SESSION_AGE):
-        secure = "; Secure" if os.environ.get("WEB_SECURE_COOKIE", "true").lower() == "true" else ""
+        secure = "; Secure" if os.environ.get(
+            "WEB_SECURE_COOKIE", "true").lower() == "true" else ""
         return f"session={token}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Strict{secure}"
 
     def csrf(self):
@@ -1289,6 +1509,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
+        if path == "/healthz":
+            # Unauthenticated liveness probe: no session, cookie or data.
+            return self.send(200, "ok\n", content_type="text/plain; charset=utf-8")
         if path == "/static/style.css":
             return self.send(200, (ROOT / "web/static/style.css").read_bytes(), content_type="text/css; charset=utf-8")
         if path == "/login":
@@ -1312,15 +1535,22 @@ class Handler(BaseHTTPRequestHandler):
             cards = []
             for cloud in CLOUDS:
                 for mode in ("migrate", "launch"):
-                    methods = ("standard", "vddk") if mode == "migrate" and cloud in ("azure", "openstack") else ("standard",)
-                    links = ''.join(f'<a href="/new/{mode}/{cloud}/{method}">{"Datastore direct" if method == "vddk" else "Open form"} <span>↗</span></a>' for method in methods)
-                    cards.append(f'<article class="cloud-card"><div class="card-icon {cloud}">{icon_html(cloud)}</div><div><div class="card-kicker">{mode.upper()}</div><h3>{cloud_name(cloud)}</h3></div><div class="card-links">{links}</div></article>')
+                    methods = ("standard", "vddk") if mode == "migrate" and cloud in (
+                        "azure", "openstack") else ("standard",)
+                    links = ''.join(
+                        f'<a href="/new/{mode}/{cloud}/{method}">{"Datastore direct" if method == "vddk" else "Open form"} <span>↗</span></a>' for method in methods)
+                    cards.append(
+                        f'<article class="cloud-card"><div class="card-icon {cloud}">{icon_html(cloud)}</div><div><div class="card-kicker">{mode.upper()}</div><h3>{cloud_name(cloud)}</h3></div><div class="card-links">{links}</div></article>')
             with db() as conn:
-                recent = conn.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 5").fetchall()
+                recent = conn.execute(
+                    "SELECT * FROM jobs ORDER BY id DESC LIMIT 5").fetchall()
             body = '''<section class="hero"><div class="eyebrow"><i></i>VMWARE TO CLOUD</div><h1>Move with clarity.</h1><p>Choose a cloud, migrate a VM, then launch from its completed image. Operations are queued and run one at a time.</p></section>'''
-            body += '<div class="section-title"><h2>Migrate</h2><p>Create a cloud image from a vSphere VM.</p></div><div class="card-grid">' + ''.join(cards[::2]) + '</div>'
-            body += '<div class="section-title"><h2>Launch</h2><p>Start an instance from a completed migration.</p></div><div class="card-grid">' + ''.join(cards[1::2]) + '</div>'
-            body += '<div class="section-title"><h2>Recent jobs</h2><a href="/jobs">View all →</a></div>' + jobs_table(recent)
+            body += '<div class="section-title"><h2>Migrate</h2><p>Create a cloud image from a vSphere VM.</p></div><div class="card-grid">' + \
+                ''.join(cards[::2]) + '</div>'
+            body += '<div class="section-title"><h2>Launch</h2><p>Start an instance from a completed migration.</p></div><div class="card-grid">' + \
+                ''.join(cards[1::2]) + '</div>'
+            body += '<div class="section-title"><h2>Recent jobs</h2><a href="/jobs">View all →</a></div>' + \
+                jobs_table(recent)
             return self.send(200, page("Overview", body, user, csrf))
         if path.startswith("/new/"):
             parts = path.strip("/").split("/")
@@ -1328,19 +1558,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(404)
             _, mode, cloud, method = parts
             try:
-                selected = parse_qs(urlsplit(self.path).query).get("project", [""])[-1]
-                posted = {target_key(cloud): selected} if mode in ("migrate", "launch") and cloud in CLOUDS and selected else None
+                selected = parse_qs(urlsplit(self.path).query).get(
+                    "project", [""])[-1]
+                posted = {target_key(cloud): selected} if mode in (
+                    "migrate", "launch") and cloud in CLOUDS and selected else None
                 return self.send(200, form_html(mode, cloud, method, csrf, posted=posted, user=user))
             except ValueError:
                 return self.send(404)
         if path == "/jobs":
             with db() as conn:
-                rows = conn.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 100").fetchall()
+                rows = conn.execute(
+                    "SELECT * FROM jobs ORDER BY id DESC LIMIT 100").fetchall()
             return self.send(200, page("Jobs", '<div class="page-heading"><div><div class="eyebrow"><i></i>VMWARE TO CLOUD / OPERATIONS</div><h1>Jobs</h1><p>Queued jobs run in submission order.</p></div></div>' + jobs_table(rows), user, csrf))
         if path == "/maintenance":
             return self.send(200, maintenance_home(user, csrf))
         if path == "/maintenance/catalog":
-            removed = parse_qs(urlsplit(self.path).query).get("removed") == ["1"]
+            notice = parse_qs(urlsplit(self.path).query).get(
+                "notice", [""])[-1]
+            removed = read_flash(notice, "catalog-removed")
             return self.send(200, maintenance_catalog(user, csrf, removed=removed))
         if path == "/maintenance/catalog/raw":
             return self.send(200, maintenance_catalog_raw(user, csrf))
@@ -1363,9 +1598,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/maintenance/images":
             return self.send(200, maintenance_images(user, csrf))
         if path == "/maintenance/images/print":
-            show_all = parse_qs(urlsplit(self.path).query).get("status", [""])[-1] == "all"
+            show_all = parse_qs(urlsplit(self.path).query).get(
+                "status", [""])[-1] == "all"
             return self.send(200, maintenance_images_print(user, csrf, show_all))
-        image_match = re.fullmatch(r"/maintenance/images/([0-9a-f]{64})/delete", path)
+        image_match = re.fullmatch(
+            r"/maintenance/images/([0-9a-f]{64})/delete", path)
         if image_match:
             try:
                 return self.send(200, confirm_image_deletion(user, csrf, image_match.group(1)))
@@ -1379,11 +1616,13 @@ class Handler(BaseHTTPRequestHandler):
         if match:
             job_id = int(match.group(1))
             with db() as conn:
-                row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+                row = conn.execute(
+                    "SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
             if not row:
                 return self.send(404)
             log = ""
-            log_path = Path(row["log_path"]) if row["log_path"] else STATE / f"job-{row['id']}.log"
+            log_path = Path(
+                row["log_path"]) if row["log_path"] else STATE / f"job-{row['id']}.log"
             if log_path.is_file():
                 with open(log_path, "rb") as stream:
                     stream.seek(max(0, stream.seek(0, 2) - 200000))
@@ -1406,13 +1645,17 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             return self.send(400)
-        if not 0 < length <= MAX_BODY:
+        if length <= 0:
+            return self.send(400)
+        if length > MAX_BODY:
             return self.send(413)
         try:
-            raw = parse_qs(self.rfile.read(length).decode("utf-8"), keep_blank_values=True)
+            raw = parse_qs(self.rfile.read(length).decode(
+                "utf-8"), keep_blank_values=True)
         except UnicodeDecodeError:
             return self.send(400)
-        posted = {k: (v if k.startswith("_pick_") else v[-1]) for k, v in raw.items()}
+        posted = {k: (v if k.startswith("_pick_")
+                      else v[-1]) for k, v in raw.items()}
         submitted_csrf = posted.get("_csrf", "")
         if (not self.csrf() or not submitted_csrf.isascii()
                 or not hmac.compare_digest(submitted_csrf, self.csrf())):
@@ -1420,13 +1663,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/login":
             ip = trusted_client_ip(self)
             now = time.time()
-            name, password = posted.get("username", ""), posted.get("password", "")
+            name, password = posted.get(
+                "username", ""), posted.get("password", "")
             if (not name or len(name) > MAX_LOGIN_NAME
                     or not 12 <= len(password) <= MAX_LOGIN_PASSWORD):
                 return self.send(400, page(
                     "Invalid sign-in", '<div class="alert">Username or password is outside the allowed length.</div>'))
-            failure_key = (ip, name.casefold())
-            ip_key = (ip, None)
+            # The account limit ignores the client address, so a forged or
+            # rotating address cannot get around it.
+            failure_key = ("account", name.casefold())
+            ip_key = ("ip", ip)
             prune_login_failures(now)
             if not LOGIN_HASH_SLOTS.acquire(blocking=False):
                 return self.send(429, page(
@@ -1438,28 +1684,35 @@ class Handler(BaseHTTPRequestHandler):
                 with LOGIN_LOCK:
                     failures = LOGIN_FAILURES.get(failure_key, [])
                     ip_failures = LOGIN_FAILURES.get(ip_key, [])
-                    limited = len(failures) >= 10 or len(ip_failures) >= 30
+                    limited = len(failures) >= LOGIN_ACCOUNT_LIMIT or len(
+                        ip_failures) >= LOGIN_IP_LIMIT
                     if not limited:
-                        failures = LOGIN_FAILURES.setdefault(failure_key, failures)
-                        ip_failures = LOGIN_FAILURES.setdefault(ip_key, ip_failures)
+                        failures = LOGIN_FAILURES.setdefault(
+                            failure_key, failures)
+                        ip_failures = LOGIN_FAILURES.setdefault(
+                            ip_key, ip_failures)
                         failures.append(now)
                         ip_failures.append(now)
                 if limited:
                     return self.send(429, page("Try later", '<div class="alert">Too many sign-in attempts. Try again in five minutes.</div>'))
                 stored = users().get(name, "")
-                matched = verify_password(password, stored or DUMMY_PASSWORD_HASH)
+                matched = verify_password(
+                    password, stored or DUMMY_PASSWORD_HASH)
             finally:
                 LOGIN_HASH_SLOTS.release()
             if not stored or not matched:
                 return self.send(401, page("Sign in", '<div class="alert">Invalid username or password.</div><a href="/login">Try again</a>'))
             with LOGIN_LOCK:
                 LOGIN_FAILURES.pop(failure_key, None)
-            token = sign({"user": name, "auth": hashlib.sha256(stored.encode()).hexdigest(),
-                          "exp": int(now) + SESSION_AGE, "csrf": secrets.token_urlsafe(24)})
+            token = session_token(
+                name, stored, secrets.token_urlsafe(24), now + SESSION_AGE)
             return self.redirect("/", {"Set-Cookie": self.session_cookie(token)})
         if not self.require_auth():
             return
         if path == "/logout":
+            # End this user's tokens server-side too, so a copied cookie
+            # stops working (this signs the user out of every browser).
+            end_sessions(self.user())
             return self.redirect("/login", {"Set-Cookie": self.session_cookie("", 0)})
         match = re.fullmatch(r"/jobs/(\d{1,18})/cancel", path)
         if match:
@@ -1483,11 +1736,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(400, confirm_catalog_removal(
                         self.user(), self.csrf(), kind, key, error="Confirm removal of this catalog record."))
                 filename, list_key = CATALOG_FILES[kind]
-                remove_catalog_record(CATALOG_DIR / filename, list_key, key)
+                remove_catalog_record(
+                    CATALOG_DIR / filename, list_key, key, refuse_pending_image_job)
             except (OSError, ValueError) as error:
                 return self.send(400, maintenance_catalog(self.user(), self.csrf(), error=str(error)))
-            return self.redirect("/maintenance/catalog?removed=1")
-        image_match = re.fullmatch(r"/maintenance/images/([0-9a-f]{64})/(retain|release|delete)", path)
+            return self.redirect("/maintenance/catalog?notice=" + flash_token("catalog-removed"))
+        image_match = re.fullmatch(
+            r"/maintenance/images/([0-9a-f]{64})/(retain|release|delete)", path)
         if image_match:
             key, action = image_match.groups()
             try:
@@ -1501,7 +1756,8 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError) as error:
                 return self.send(400, maintenance_images(self.user(), self.csrf(), error=str(error)))
             return self.redirect("/maintenance/images")
-        match = re.fullmatch(r"/maintenance/failed/(\d{1,18})/(resume|discard|review)", path)
+        match = re.fullmatch(
+            r"/maintenance/failed/(\d{1,18})/(resume|discard|review)", path)
         if match:
             job_id, action = int(match.group(1)), match.group(2)
             if action == "review":
@@ -1523,14 +1779,16 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as error:
                 return self.send(400, maintenance_failed_jobs(self.user(), self.csrf(), error=str(error)))
             return self.redirect(f"/jobs/{recovery_job_id}")
-        match = re.fullmatch(r"/new/(migrate|launch)/(aws|azure|gcp|openstack)/(standard|vddk)", path)
+        match = re.fullmatch(
+            r"/new/(migrate|launch)/(aws|azure|gcp|openstack)/(standard|vddk)", path)
         if match:
             mode, cloud, method = match.groups()
             try:
                 if mode == "launch" and posted.get("_refresh") == "1":
                     return self.send(200, form_html(mode, cloud, method, self.csrf(), posted, user=self.user()))
                 catalog = LaunchCatalog(cloud) if mode == "launch" else None
-                values, errors = validate(mode, cloud, method, posted, catalog=catalog)
+                values, errors = validate(
+                    mode, cloud, method, posted, catalog=catalog)
             except ValueError:
                 return self.send(404)
             if errors:
@@ -1551,7 +1809,8 @@ def jobs_table(rows):
 
 def job_status_counts():
     with db() as conn:
-        rows = conn.execute("SELECT status, COUNT(*) AS total FROM jobs GROUP BY status").fetchall()
+        rows = conn.execute(
+            "SELECT status, COUNT(*) AS total FROM jobs GROUP BY status").fetchall()
     return {row["status"]: row["total"] for row in rows}
 
 def maintenance_home(user, token):
@@ -1600,7 +1859,8 @@ def maintenance_images(user, token, error=""):
         entries = {}
         error = error or str(problem)
     try:
-        deployments = read_optional_snapshot(CATALOG_DIR / "deployment-catalog.json", "deployments")["deployments"]
+        deployments = read_optional_snapshot(
+            CATALOG_DIR / "deployment-catalog.json", "deployments")["deployments"]
     except (OSError, ValueError) as problem:
         deployments = None
         error = error or str(problem)
@@ -1613,7 +1873,8 @@ def maintenance_images(user, token, error=""):
         cloud, status = entry["target_platform"], entry["status"]
         region = entry.get(REGION_FIELD[cloud]) or "—"
         target = f"/maintenance/images/{key}"
-        label = {"retiring": "Deletion incomplete", "retired": "Retired"}.get(status, "Available")
+        label = {"retiring": "Deletion incomplete",
+                 "retired": "Retired"}.get(status, "Available")
         if is_migration_history(entry):
             label = "Images deleted"
         actions = ""
@@ -1624,7 +1885,8 @@ def maintenance_images(user, token, error=""):
             retained = entry.get("image_retained") is True
             if retained:
                 label = "Retained"
-            action, button = ("release", "Allow deletion") if retained else ("retain", "Retain")
+            action, button = ("release", "Allow deletion") if retained else (
+                "retain", "Retain")
             actions = (f'<form method="post" action="{target}/{action}">{csrf_input(token)}'
                        f'<button class="text-button" type="submit">{button}</button></form>')
         if status != "retired" and key not in pending and not entry.get("image_retained"):
@@ -1663,16 +1925,20 @@ def inventory_summary_fields(entry):
 
 def maintenance_images_print(user, token, show_all=False):
     """Printable image inventory: the web counterpart of bin/list-image-catalog.py."""
-    catalog, error = load_catalog_document("migration-catalog.json", "migrations")
+    catalog, error = load_catalog_document(
+        "migration-catalog.json", "migrations")
     entries = catalog.get("migrations", []) if catalog else []
     if not show_all:
-        entries = [entry for entry in entries if entry.get("status") == "completed"]
+        entries = [entry for entry in entries if entry.get(
+            "status") == "completed"]
     # Same order as list-image-catalog.py: by VM name, then newest migration first.
-    entries = sorted(entries, key=lambda entry: timestamp_sort_key(entry.get("migrated_at")), reverse=True)
+    entries = sorted(entries, key=lambda entry: timestamp_sort_key(
+        entry.get("migrated_at")), reverse=True)
     entries.sort(key=lambda entry: str(entry.get("vm_name", "")))
     groups = {}
     for entry in entries:
-        groups.setdefault(str(entry.get("target_platform") or "unknown").lower(), []).append(entry)
+        groups.setdefault(str(entry.get("target_platform")
+                          or "unknown").lower(), []).append(entry)
 
     scope = "all statuses" if show_all else "completed image sets"
     meta = [f"{len(entries)} entries ({scope})"]
@@ -1681,17 +1947,20 @@ def maintenance_images_print(user, token, show_all=False):
     metadata = '<p class="catalog-meta">' + ' · '.join(meta) + '</p>'
     error_html = f'<div class="alert">Could not read catalog: {esc(error)}</div>' if error else ""
 
-    ordered = list(CLOUDS) + sorted(provider for provider in groups if provider not in CLOUDS)
+    ordered = list(
+        CLOUDS) + sorted(provider for provider in groups if provider not in CLOUDS)
     sections = []
     for provider in ordered:
         rows = groups.get(provider)
         if not rows:
             continue
-        label = cloud_name(provider) if provider in CLOUDS else provider.title()
+        label = cloud_name(
+            provider) if provider in CLOUDS else provider.title()
         sections.append(f'''<section class="provider-section"><div class="provider-heading"><h2>{esc(label)}</h2>
 <span>{len(rows)} image sets</span></div>{catalog_records('migration', rows, inventory_summary_fields)}</section>''')
     if not sections and not error_html:
-        sections.append('<div class="panel empty">No matching catalog entries.</div>')
+        sections.append(
+            '<div class="panel empty">No matching catalog entries.</div>')
 
     toggle = ('<a class="back" href="/maintenance/images/print">Completed only</a>' if show_all
               else '<a class="back" href="/maintenance/images/print?status=all">Include all statuses</a>')
@@ -1709,7 +1978,8 @@ def confirm_image_deletion(user, token, key, error=""):
         raise ValueError("The catalog entry changed. Reload the inventory.")
     resources = check_deletable(entry)
     cloud = entry["target_platform"]
-    identifiers = "".join(f'<li><code class="image-identifier">{esc(item)}</code></li>' for item in resources)
+    identifiers = "".join(
+        f'<li><code class="image-identifier">{esc(item)}</code></li>' for item in resources)
     aws_note = "<p>EC2 also attempts to delete the AMI’s backing snapshots. Snapshots used by other AMIs are kept.</p>" if cloud == "aws" else ""
     warning = f'<div class="alert">{esc(error)}</div>' if error else ""
     body = f'''<div class="page-heading"><div><h1>Delete migration images</h1>
@@ -1734,7 +2004,8 @@ def maintenance_failed_jobs(user, token, error=""):
         discard_id = actions["discard_run_id"]
         hinted = recovery_hinted_run_ids(row)
         known_id, state = recorded_run(row, resume_id or discard_id)
-        run_ids = sorted({value for value in (*hinted.values(), known_id, resume_id, discard_id) if value})
+        run_ids = sorted({value for value in (
+            *hinted.values(), known_id, resume_id, discard_id) if value})
         if item.get("resolved_run_id"):
             run_cell = esc(item["resolved_run_id"])
         elif run_ids:
@@ -1820,7 +2091,8 @@ def catalog_field(fields, label, value):
         for index, item in enumerate(value):
             catalog_field(fields, f"{label} {index + 1}", item)
     elif isinstance(value, dict):
-        fields.append((label, json.dumps(value, ensure_ascii=False, sort_keys=True)))
+        fields.append(
+            (label, json.dumps(value, ensure_ascii=False, sort_keys=True)))
     else:
         fields.append((label, str(value)))
 
@@ -1850,30 +2122,41 @@ def migration_summary_fields(entry):
         ids = entry.get("openstack_image_ids") or []
         names = entry.get("openstack_image_names") or []
         for index in range(max(len(ids), len(names))):
-            catalog_field(fields, f"Disk {index} ID", ids[index] if index < len(ids) else None)
-            catalog_field(fields, f"Disk {index} name", names[index] if index < len(names) else None)
+            catalog_field(fields, f"Disk {index} ID",
+                          ids[index] if index < len(ids) else None)
+            catalog_field(
+                fields, f"Disk {index} name", names[index] if index < len(names) else None)
     elif cloud == "gcp":
         catalog_field(fields, "Boot image", entry.get("gcp_boot_image_name"))
-        catalog_field(fields, "Boot image URL", entry.get("gcp_boot_image_selflink"))
+        catalog_field(fields, "Boot image URL",
+                      entry.get("gcp_boot_image_selflink"))
         names = entry.get("gcp_data_image_names") or []
         links = entry.get("gcp_data_image_selflinks") or []
         for index in range(max(len(names), len(links))):
-            catalog_field(fields, f"Disk {index + 1} name", names[index] if index < len(names) else None)
-            catalog_field(fields, f"Disk {index + 1} URL", links[index] if index < len(links) else None)
+            catalog_field(
+                fields, f"Disk {index + 1} name", names[index] if index < len(names) else None)
+            catalog_field(
+                fields, f"Disk {index + 1} URL", links[index] if index < len(links) else None)
     elif cloud == "azure":
         catalog_field(fields, "Boot image", entry.get("azure_boot_image_name"))
-        catalog_field(fields, "Boot image ID", entry.get("azure_boot_image_id"))
-        names = entry.get("azure_data_snapshot_names", entry.get("azure_data_image_names")) or []
-        ids = entry.get("azure_data_snapshot_ids", entry.get("azure_data_image_ids")) or []
+        catalog_field(fields, "Boot image ID",
+                      entry.get("azure_boot_image_id"))
+        names = entry.get("azure_data_snapshot_names",
+                          entry.get("azure_data_image_names")) or []
+        ids = entry.get("azure_data_snapshot_ids",
+                        entry.get("azure_data_image_ids")) or []
         for index in range(max(len(names), len(ids))):
-            catalog_field(fields, f"Disk {index + 1} name", names[index] if index < len(names) else None)
-            catalog_field(fields, f"Disk {index + 1} ID", ids[index] if index < len(ids) else None)
+            catalog_field(
+                fields, f"Disk {index + 1} name", names[index] if index < len(names) else None)
+            catalog_field(fields, f"Disk {index + 1} ID",
+                          ids[index] if index < len(ids) else None)
     return fields
 
 def deployment_summary_fields(entry):
     cloud = str(entry.get("target_platform") or "").lower()
     fields = []
-    common = (("Status", entry.get("status")), ("Launched at", entry.get("launched_at")))
+    common = (("Status", entry.get("status")),
+              ("Launched at", entry.get("launched_at")))
     for label, value in common:
         catalog_field(fields, label, value)
     if cloud == "aws":
@@ -1883,7 +2166,8 @@ def deployment_summary_fields(entry):
     elif cloud == "openstack":
         details = (("Server ID", "openstack_server_id"), ("Project", "openstack_project"),
                    ("Region", "openstack_region"), ("Flavor", "openstack_flavor"),
-                   ("Network", "openstack_network"), ("Image IDs", "openstack_image_ids"),
+                   ("Network", "openstack_network"), ("Image IDs",
+                                                      "openstack_image_ids"),
                    ("Data volume IDs", "openstack_data_volume_ids"))
     elif cloud == "gcp":
         details = (("Instance", "gcp_instance_name"), ("Project", "gcp_project"),
@@ -1891,8 +2175,10 @@ def deployment_summary_fields(entry):
                    ("Boot image", "gcp_boot_image_name"), ("Data disks", "gcp_data_disk_names"))
     elif cloud == "azure":
         details = (("Azure VM", "azure_vm_name"), ("Subscription", "azure_subscription_id"),
-                   ("Resource group", "azure_resource_group"), ("Location", "azure_location"),
-                   ("VM size", "azure_vm_size"), ("Boot image ID", "azure_boot_image_id"),
+                   ("Resource group", "azure_resource_group"), ("Location",
+                                                                "azure_location"),
+                   ("VM size", "azure_vm_size"), ("Boot image ID",
+                                                  "azure_boot_image_id"),
                    ("Data disks", "azure_data_disk_names"))
     else:
         details = ()
@@ -1909,8 +2195,10 @@ def catalog_records(kind, entries, summary_builder=None, show_actions=False):
         summary_builder = migration_summary_fields if kind == "migration" else deployment_summary_fields
     records = []
     for entry in entries:
-        name = entry.get("vm_name") or entry.get("azure_vm_name") or "Unnamed VM"
-        timestamp = entry.get("migrated_at" if kind == "migration" else "launched_at") or ""
+        name = entry.get("vm_name") or entry.get(
+            "azure_vm_name") or "Unnamed VM"
+        timestamp = entry.get("migrated_at" if kind ==
+                              "migration" else "launched_at") or ""
         time_label = f" · {esc(timestamp)}" if timestamp else ""
         status = entry.get("status") or "unknown"
         details = ''.join(f'<tr><th scope="row">{esc(label)}</th><td><pre class="catalog-value">{esc(value)}</pre></td></tr>'
@@ -1925,13 +2213,34 @@ def catalog_records(kind, entries, summary_builder=None, show_actions=False):
 <div class="table-wrap"><table><tbody>{details}</tbody></table></div>{actions}</article>''')
     return ''.join(records)
 
+def refuse_pending_image_job(entry):
+    """Catalog-removal check: a queued or running image deletion needs its row."""
+    if entry.get("status") not in ("completed", "retiring"):
+        return
+    with db() as conn:
+        job_id = pending_image_deletions(conn).get(image_key(entry))
+    if job_id is not None:
+        raise ValueError(f"Image deletion job #{job_id} is queued or running for this record; "
+                         "let it finish before removing the record.")
+
 def confirm_catalog_removal(user, token, kind, key, error=""):
     filename, list_key = CATALOG_FILES[kind]
     catalog = read_snapshot(CATALOG_DIR / filename, list_key)
-    _, entry = find_removable_catalog_record(catalog[list_key], list_key, key)
+    rows = catalog[list_key]
+    _, entry = find_removable_catalog_record(rows, list_key, key)
     provider = str(entry.get("target_platform") or "unknown").lower()
     label = cloud_name(provider) if provider in CLOUDS else provider.title()
     warning = f'<div class="alert" role="alert">{esc(error)}</div>' if error else ""
+    # The key hashes the whole row, so rows sharing it are identical copies.
+    copies = sum(1 for row in rows if catalog_record_key(row) == key)
+    if copies > 1:
+        warning += (f'<div class="notice" role="status">The catalog holds {copies} identical copies '
+                    'of this record. Removing it removes one copy.</div>')
+    if catalog_record_images_may_exist(entry, list_key):
+        warning += ('<div class="alert" role="alert">This migration is completed, so its cloud images '
+                    'may still exist. Removing the record drops them from the image inventory and '
+                    'every lookup. If they should go too, delete them from the '
+                    '<a href="/maintenance/images">image inventory</a> first.</div>')
     body = f'''<div class="page-heading"><div><h1>Remove {kind} record</h1>
 <p>{esc(label)} · This removes the catalog record only. Cloud resources are unaffected.</p></div>
 <a class="back" href="/maintenance/catalog">← Catalog</a></div>
@@ -1943,15 +2252,20 @@ def confirm_catalog_removal(user, token, kind, key, error=""):
     return page(f"Remove {kind} record", body, user, token)
 
 def maintenance_catalog(user, token, removed=False, error=""):
-    migration_catalog, migration_error = load_catalog_document(*CATALOG_FILES["migration"])
-    deployment_catalog, deployment_error = load_catalog_document(*CATALOG_FILES["launch"])
-    migrations = migration_catalog.get("migrations", []) if migration_catalog else []
-    deployments = deployment_catalog.get("deployments", []) if deployment_catalog else []
+    migration_catalog, migration_error = load_catalog_document(
+        *CATALOG_FILES["migration"])
+    deployment_catalog, deployment_error = load_catalog_document(
+        *CATALOG_FILES["launch"])
+    migrations = migration_catalog.get(
+        "migrations", []) if migration_catalog else []
+    deployments = deployment_catalog.get(
+        "deployments", []) if deployment_catalog else []
     groups = {cloud: {"migrations": [], "deployments": []} for cloud in CLOUDS}
     for kind, entries in (("migrations", migrations), ("deployments", deployments)):
         for entry in entries:
             provider = str(entry.get("target_platform") or "unknown").lower()
-            groups.setdefault(provider, {"migrations": [], "deployments": []})[kind].append(entry)
+            groups.setdefault(provider, {"migrations": [], "deployments": []})[
+                kind].append(entry)
 
     errors = [migration_error, deployment_error]
     error_html = ''.join(f'<div class="alert">Could not read catalog: {esc(load_error)}</div>'
@@ -1961,18 +2275,23 @@ def maintenance_catalog(user, token, removed=False, error=""):
     notice = '<div class="notice no-print" role="status">Catalog record removed.</div>' if removed else ""
     generated = []
     if migration_catalog and migration_catalog.get("generated_at"):
-        generated.append(f'Migration catalog updated {esc(migration_catalog["generated_at"])}')
+        generated.append(
+            f'Migration catalog updated {esc(migration_catalog["generated_at"])}')
     if deployment_catalog and deployment_catalog.get("generated_at"):
-        generated.append(f'Launch catalog updated {esc(deployment_catalog["generated_at"])}')
-    metadata = '<p class="catalog-meta">' + ' · '.join(generated) + '</p>' if generated else ''
+        generated.append(
+            f'Launch catalog updated {esc(deployment_catalog["generated_at"])}')
+    metadata = '<p class="catalog-meta">' + \
+        ' · '.join(generated) + '</p>' if generated else ''
 
-    ordered = list(CLOUDS) + sorted(provider for provider in groups if provider not in CLOUDS)
+    ordered = list(
+        CLOUDS) + sorted(provider for provider in groups if provider not in CLOUDS)
     sections = []
     for provider in ordered:
         entries = groups.get(provider, {"migrations": [], "deployments": []})
         if not entries["migrations"] and not entries["deployments"]:
             continue
-        label = cloud_name(provider) if provider in CLOUDS else provider.title()
+        label = cloud_name(
+            provider) if provider in CLOUDS else provider.title()
         migration_count = len(entries["migrations"])
         deployment_count = len(entries["deployments"])
         sections.append(f'''<section class="provider-section"><div class="provider-heading"><h2>{esc(label)}</h2>
@@ -1980,7 +2299,8 @@ def maintenance_catalog(user, token, removed=False, error=""):
 <h3 class="catalog-kind">Migrations</h3>{catalog_records('migration', entries['migrations'], show_actions=True)}
 <h3 class="catalog-kind">Launches</h3>{catalog_records('launch', entries['deployments'], show_actions=True)}</section>''')
     if not sections and not error_html:
-        sections.append('<div class="panel empty">The catalogs contain no records yet.</div>')
+        sections.append(
+            '<div class="panel empty">The catalogs contain no records yet.</div>')
 
     body = f'''<div class="page-heading no-print"><div><div class="eyebrow">MAINTENANCE / CATALOG</div><h1>Catalog</h1>
 <p>Migration and launch records grouped by cloud provider. Use your browser’s Print command to print or save as PDF.</p></div>
@@ -2000,12 +2320,15 @@ def maintenance_catalog_raw(user, token):
     for filename, list_key in catalogs:
         catalog, error = load_catalog_document(filename, list_key)
         if error:
-            errors.append(f'<div class="alert">Could not read catalog: {esc(error)}</div>')
+            errors.append(
+                f'<div class="alert">Could not read catalog: {esc(error)}</div>')
         elif catalog is None:
-            sections.append(f'<section class="raw-catalog"><h2>{esc(filename)}</h2><p class="catalog-empty">This catalog does not exist yet.</p></section>')
+            sections.append(
+                f'<section class="raw-catalog"><h2>{esc(filename)}</h2><p class="catalog-empty">This catalog does not exist yet.</p></section>')
         else:
             raw = json.dumps(catalog, ensure_ascii=False, indent=2)
-            sections.append(f'<section class="raw-catalog"><h2>{esc(filename)}</h2><pre class="raw-catalog-json">{esc(raw)}</pre></section>')
+            sections.append(
+                f'<section class="raw-catalog"><h2>{esc(filename)}</h2><pre class="raw-catalog-json">{esc(raw)}</pre></section>')
     body = f'''<div class="page-heading no-print"><div><div class="eyebrow">MAINTENANCE / CATALOG</div><h1>Raw catalog JSON</h1>
 <p>Complete catalog files as stored on this controller.</p></div>
 <div class="catalog-actions"><a class="back" href="/maintenance/catalog">Summary view</a><a class="back" href="/maintenance">← Maintenance</a></div></div>
@@ -2028,7 +2351,8 @@ def clear_finished_jobs():
         clear_ids = [row["id"] for row in clear_rows]
         if clear_ids:
             clear_placeholders = ",".join("?" for _ in clear_ids)
-            conn.execute(f"DELETE FROM jobs WHERE id IN ({clear_placeholders})", clear_ids)
+            conn.execute(
+                f"DELETE FROM jobs WHERE id IN ({clear_placeholders})", clear_ids)
 
     log_errors = 0
     for row in clear_rows:
@@ -2049,7 +2373,8 @@ def maintenance_jobs(user, token, cleared=None, log_errors=0, error=""):
         ).fetchall()
         resolved_runs = resolved_discard_runs(conn)
         image_jobs = recoverable_image_deletions(conn)
-    preserved = len(image_jobs) + sum(preserve_for_recovery(row, resolved_runs) for row in failed_rows)
+    preserved = len(image_jobs) + sum(preserve_for_recovery(row,
+                                                            resolved_runs) for row in failed_rows)
     clearable = finished - preserved
     notice = ''
     if cleared is not None and cleared > 0:
@@ -2057,7 +2382,7 @@ def maintenance_jobs(user, token, cleared=None, log_errors=0, error=""):
     elif cleared == 0:
         notice += '<div class="notice">There were no clearable finished jobs to remove.</div>'
     if log_errors:
-        notice += f'<div class="alert">{log_errors} job output log{ "s" if log_errors != 1 else ""} could not be deleted.</div>'
+        notice += f'<div class="alert">{log_errors} job output log{"s" if log_errors != 1 else ""} could not be deleted.</div>'
     if error:
         notice += f'<div class="alert">{esc(error)}</div>'
     status_rows = ''.join(
@@ -2075,16 +2400,18 @@ def maintenance_jobs(user, token, cleared=None, log_errors=0, error=""):
 <p>This removes {clearable} finished job records and their saved output logs.</p>
 <form method="post" action="/maintenance/jobs/clear">{csrf_input(token)}
 <label class="confirm-row"><input type="checkbox" name="confirm" value="yes" required> I understand this removes clearable finished job history.</label>
-<button class="button" type="submit"{disabled}>Clear {clearable} finished job{ "s" if clearable != 1 else ""}</button></form></section></div>'''
+<button class="button" type="submit"{disabled}>Clear {clearable} finished job{"s" if clearable != 1 else ""}</button></form></section></div>'''
     return page("Manage job queue", body, user, token)
 
 def add_user(name):
     if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_.-]{2,31}", name):
-        raise SystemExit("Username must be 3–32 letters, digits, dots, underscores or hyphens.")
+        raise SystemExit(
+            "Username must be 3–32 letters, digits, dots, underscores or hyphens.")
     password = getpass.getpass("Password: ")
     if (not 12 <= len(password) <= MAX_LOGIN_PASSWORD
             or password != getpass.getpass("Confirm password: ")):
-        raise SystemExit(f"Passwords must match and contain 12–{MAX_LOGIN_PASSWORD} characters.")
+        raise SystemExit(
+            f"Passwords must match and contain 12–{MAX_LOGIN_PASSWORD} characters.")
     entries = users()
     entries[name] = password_hash(password)
     save_users(entries)
@@ -2113,8 +2440,13 @@ def main():
             entries.pop(args.name, None)
             save_users(entries)
         return
+    try:
+        trusted_proxies()
+    except ValueError as error:
+        raise SystemExit(str(error))
     if not users():
-        raise SystemExit("Create an account first: python3 web/app.py user add OPERATOR")
+        raise SystemExit(
+            "Create an account first: python3 web/app.py user add OPERATOR")
     if not PASSFILE.is_file():
         raise SystemExit(f"Vault password file is missing: {PASSFILE}")
     import fcntl
@@ -2122,12 +2454,15 @@ def main():
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        raise SystemExit("Another web controller is already running for this state directory")
+        raise SystemExit(
+            "Another web controller is already running for this state directory")
     # A restart must not silently re-run a job that may have changed cloud state.
     with db() as conn:
-        conn.execute("UPDATE jobs SET status='interrupted', finished=datetime('now') WHERE status='running'")
+        conn.execute(
+            "UPDATE jobs SET status='interrupted', finished=datetime('now') WHERE status='running'")
     server = BoundedThreadingHTTPServer((args.host, args.port), Handler)
     print(f"Listening on {args.host}:{args.port}", flush=True)
+
     def handle_shutdown(signum, _frame):
         STOP_EVENT.set()
         raise SystemExit(128 + signum)

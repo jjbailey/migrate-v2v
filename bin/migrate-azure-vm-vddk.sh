@@ -43,10 +43,7 @@ case "$DISCARD_RUN_ID" in
 esac
 case "$BACKEND" in
     "" | auto | vddk | curl) ;;
-    *)
-        echo "$wrapper_name: error: BACKEND must be auto, vddk, or curl (got '$BACKEND')" >&2
-        exit 2
-        ;;
+    *) wrapper_error "BACKEND must be auto, vddk, or curl (got '$BACKEND')" ;;
 esac
 
 args=()

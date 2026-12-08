@@ -99,23 +99,34 @@ class RemoveCatalogEntryTests(unittest.TestCase):
         self.assertIn("gcp_project='first'", first_summary)
         self.assertIn("gcp_project='second'", second_summary)
 
-        result = self.run_cli("launch", "--remove", first_key)
+        result = self.run_cli("launch", "--name", "other-name", "--remove", first_key)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--name/--status exclude that key", result.stderr)
+
+        result = self.run_cli("launch", "--name", "windows10-test", "--remove", first_key)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(self.deployments.read_text())["deployments"], [other_project])
 
-    def test_reject_stale_keys_and_duplicate_records(self):
+    def test_reject_stale_keys_and_remove_one_duplicate_record(self):
         row = {"vm_name": "guest", "target_platform": "azure", "azure_vm_name": "guest-test"}
         self.write(self.deployments, "deployments", [row])
         key = self.preview_key("launch")
-        for rows, error in [([{**row, "status": "STOPPED"}], "no exact match"),
-                            ([row, row], "duplicate records")]:
-            with self.subTest(error=error):
-                self.write(self.deployments, "deployments", rows)
-                before = self.deployments.read_bytes()
-                result = self.run_cli("launch", "--remove", key)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(error, result.stderr)
-                self.assertEqual(self.deployments.read_bytes(), before)
+
+        self.write(self.deployments, "deployments", [{**row, "status": "STOPPED"}])
+        before = self.deployments.read_bytes()
+        result = self.run_cli("launch", "--remove", key)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no exact match", result.stderr)
+        self.assertEqual(self.deployments.read_bytes(), before)
+
+        # The key hashes the whole row, so duplicates are identical; one
+        # removal takes exactly one copy.
+        other = {**row, "azure_vm_name": "other"}
+        self.write(self.deployments, "deployments", [row, other, row])
+        result = self.run_cli("launch", "--remove", key)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        remaining = json.loads(self.deployments.read_text())["deployments"]
+        self.assertEqual(sorted(remaining, key=json.dumps), sorted([row, other], key=json.dumps))
 
     def test_reject_migration_with_unfinished_image_deletion(self):
         row = {"vm_name": "guest", "target_platform": "openstack", "status": "retiring"}
@@ -126,6 +137,47 @@ class RemoveCatalogEntryTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("finish the image deletion", result.stderr)
         self.assertEqual(self.migrations.read_bytes(), before)
+
+    def test_completed_migration_needs_force(self):
+        row = {"vm_name": "guest", "target_platform": "aws", "status": "completed", "ami_id": "ami-1"}
+        self.write(self.migrations, "migrations", [row])
+        before = self.migrations.read_bytes()
+        key = self.preview_key("migration")
+        result = self.run_cli("migration", "--remove", key)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cloud images may still exist", result.stderr)
+        self.assertEqual(self.migrations.read_bytes(), before)
+
+        result = self.run_cli("migration", "--remove", key, "--force")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.migrations.read_text())["migrations"], [])
+
+    def test_retained_migration_is_refused_even_with_force(self):
+        row = {"vm_name": "guest", "target_platform": "gcp", "status": "completed",
+               "gcp_boot_image_name": "img", "image_retained": True}
+        self.write(self.migrations, "migrations", [row])
+        before = self.migrations.read_bytes()
+        key = self.preview_key("migration")
+        result = self.run_cli("migration", "--remove", key, "--force")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("marked retained", result.stderr)
+        self.assertEqual(self.migrations.read_bytes(), before)
+
+    def test_filters_that_exclude_the_key_are_named(self):
+        rows = [{"vm_name": "one", "target_platform": "aws", "instance_id": "i-1"},
+                {"vm_name": "two", "target_platform": "aws", "instance_id": "i-2"}]
+        self.write(self.deployments, "deployments", rows)
+        key = self.preview_key("launch", "--name", "one")
+        before = self.deployments.read_bytes()
+        result = self.run_cli("launch", "--name", "two", "--remove", key)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--name/--status exclude that key", result.stderr)
+        self.assertEqual(self.deployments.read_bytes(), before)
+
+    def test_force_requires_remove(self):
+        result = self.run_cli("migration", "--force")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--force applies only with --remove", result.stderr)
 
 if __name__ == "__main__":
     unittest.main()

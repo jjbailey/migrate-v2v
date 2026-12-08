@@ -16,9 +16,13 @@ source "$script_dir/launch-dialog-common.sh"
 
 GCP_TARGET_PROJECT=$(choose_target "Which GCP project should this VM launch into?" "$MIGRATE_V2V_VAULT_DIR/gcp.yml" gcp_projects "${GCP_TARGET_PROJECT:-}") || abort
 choose_vm_required gcp GCP "$GCP_TARGET_PROJECT" || abort
-GUEST_PROBE=${GUEST_PROBE:-false}
-if yesno "Wait for SSH TCP port 22 after launch?\n\nThis checks network reachability from this controller, not SSH authentication." "$GUEST_PROBE" ; then
+# yesno takes yes/no for its default; GUEST_PROBE holds true/false.
+probe_default=no
+[ "${GUEST_PROBE:-false}" != true ] || probe_default=yes
+if yesno "Wait for SSH TCP port 22 after launch?\n\nThis checks network reachability from this controller, not SSH authentication." "$probe_default" ; then
     GUEST_PROBE=true
+else
+    GUEST_PROBE=false
 fi
 INSTANCE_NAME=$(input "GCP instance name (blank to derive it from $VM_NAME):" "${INSTANCE_NAME:-}") || abort
 
@@ -35,9 +39,9 @@ load_gcp_section_choices()
     facts=$(project_facts_json gcp-project-facts.py "$project" "$flag" "$@") || return 1
     python3 -c '
 import json, sys
-facts = json.loads(sys.argv[1])
-cur = sys.argv[2] if len(sys.argv) > 2 else ""
-kind = sys.argv[3] if len(sys.argv) > 3 else ""
+facts = json.load(sys.stdin)
+cur = sys.argv[1] if len(sys.argv) > 1 else ""
+kind = sys.argv[2] if len(sys.argv) > 2 else ""
 key = {"zones": "zones", "machine_types": "machine_types",
        "networks": "networks", "subnetworks": "subnetworks"}.get(kind, "")
 rows = facts.get(key) or []
@@ -69,7 +73,7 @@ if not out:
 if cur and not any(row.split("\t")[0] == cur for row in out):
     out.append("%s\t%s\t%s" % (
         cur, cur + " (current value, not in list)", "ON"))
-print("\n".join(out))' "$facts" "$current" "$kind" 2> /dev/null
+print("\n".join(out))' "$current" "$kind" <<< "$facts" 2> /dev/null
 }
 
 # Single-select GCP picker with manual fallback; see pick_from_facts.
@@ -109,7 +113,19 @@ while : ; do
         break
     fi
 done
-tags=$(input "Network tags, comma-separated (optional):" "") || abort
+# Offer an existing GCP_TAGS_JSON (a JSON array) back as the comma list the
+# prompt takes.
+tags_default=""
+if [ -n "${GCP_TAGS_JSON:-}" ] ; then
+    tags_default=$(printf '%s' "$GCP_TAGS_JSON" | python3 -c 'import json,sys
+try:
+    tags = json.load(sys.stdin)
+except ValueError:
+    raise SystemExit(1)
+if isinstance(tags, list):
+    print(",".join(str(tag) for tag in tags))' 2> /dev/null) || tags_default=""
+fi
+tags=$(input "Network tags, comma-separated (optional):" "$tags_default") || abort
 GCP_TAGS_JSON=$(json_list "$tags")
 address_default=yes
 [ "${GCP_NO_ADDRESS:-false}" = true ] && address_default=no

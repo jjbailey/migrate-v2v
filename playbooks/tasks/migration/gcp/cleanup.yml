@@ -8,17 +8,130 @@
 # 0600 service-account key in /tmp.
 - name: Clean up GCP resources
   block:
+    # A discard must reach everything the run left in GCP, not only what this
+    # attempt touched: a resume that fails before import.yml has neither the
+    # service-account credentials nor the lists of earlier attempts' objects,
+    # images and imports. Set the credentials up here when import.yml did not,
+    # then find the run's resources by the names its run ID fixes.
+    - name: Prepare service-account credentials for the discard
+      when:
+        - not (migration_succeeded | default(false) | bool)
+        - discard_failed_artifacts | bool
+        - gcp_sa_key_file is not defined or gcp_sa_key_file.path is not defined
+        - service_account_key is defined
+      block:
+        # Registered under its own name: a skipped task still sets its
+        # register variable, which on a successful run would overwrite
+        # import.yml's gcp_sa_key_file and leave that key in /tmp. A skipped
+        # set_fact changes nothing.
+        - name: Create a temporary file for the service account key
+          ansible.builtin.tempfile:
+            state: file
+            suffix: .json
+          register: gcp_discard_key_tempfile
+
+        - name: Use the discard key file for the cleanup below
+          ansible.builtin.set_fact:
+            gcp_sa_key_file: "{{ gcp_discard_key_tempfile }}"
+
+        - name: Write the service account key to the temporary file
+          ansible.builtin.copy:
+            content: "{{ service_account_key }}"
+            dest: "{{ gcp_sa_key_file.path }}"
+            mode: "0600"
+          no_log: true
+
+        - name: Configure gcloud to use only the temporary service-account key
+          ansible.builtin.set_fact:
+            gcp_gcloud_env: >-
+              {{ (gcp_gcloud_env | default({})) | combine({
+                'CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE': gcp_sa_key_file.path
+              }) }}
+          no_log: true
+
+    - name: Find every image import this run started
+      ansible.builtin.command:
+        argv:
+          - gcloud
+          - compute
+          - migration
+          - image-imports
+          - list
+          - "--location={{ gcp_import_location }}"
+          - "--project={{ gcp_project }}"
+          - --format=value(name.basename())
+      environment: "{{ gcp_gcloud_env | default({}) }}"
+      register: gcp_discard_import_list
+      changed_when: false
+      failed_when: false
+      when: &gcp_discard_lookup
+        - not (migration_succeeded | default(false) | bool)
+        - discard_failed_artifacts | bool
+        - gcp_image_prefix is defined
+
+    - name: Find every image this run created
+      ansible.builtin.command:
+        argv:
+          - gcloud
+          - compute
+          - images
+          - list
+          - "--project={{ gcp_project }}"
+          - "--filter=name~^{{ gcp_image_prefix }}-disk-[0-9]+$"
+          - --format=value(name)
+      environment: "{{ gcp_gcloud_env | default({}) }}"
+      register: gcp_discard_image_list
+      changed_when: false
+      failed_when: false
+      when: *gcp_discard_lookup
+
+    - name: Record the run's imports and images found for the discard
+      vars:
+        gcp_run_name_pattern: "^{{ gcp_image_prefix | default('') | regex_escape }}-disk-[0-9]+$"
+      ansible.builtin.set_fact:
+        gcp_discard_import_names: >-
+          {{ gcp_discard_import_list.stdout_lines | default([])
+             | select('match', gcp_run_name_pattern) | list }}
+        gcp_reused_image_names: >-
+          {{ (gcp_reused_image_names | default([]))
+             | union(gcp_discard_image_list.stdout_lines | default([])
+                     | select('match', gcp_run_name_pattern) | list) }}
+        # common/cleanup.yml keeps the run directory when either lookup
+        # failed, so the discard can be run again.
+        migration_discard_incomplete: >-
+          {{ (gcp_discard_import_list.rc | default(1)) != 0
+             or (gcp_discard_image_list.rc | default(1)) != 0 }}
+      when: *gcp_discard_lookup
+
+    - name: Report a discard that could not list the run's GCP resources
+      ansible.builtin.debug:
+        msg: >-
+          The discard could not list this run's image imports or images in
+          project {{ gcp_project }}, so some may remain; the run directory was
+          kept. Run the discard again, or remove images named
+          {{ gcp_image_prefix }}-disk-N and their image imports by hand.
+          Detail: {{ (gcp_discard_import_list.stderr | default('')) ~ ' ' ~
+                     (gcp_discard_image_list.stderr | default('')) | trim }}
+      when:
+        - migration_discard_incomplete | default(false) | bool
+
+    # On a discard the run's whole staging prefix goes, which also covers
+    # objects an earlier attempt uploaded. Otherwise only this attempt's objects:
+    # one gcloud invocation for every object, rather than one API round trip
+    # per object through the storage module.
     - name: Remove staging objects from GCS
-      # One gcloud invocation for every object, rather than one API round trip per
-      # object through the storage module.
       ansible.builtin.command:
         argv: >-
           {{ ['gcloud', 'storage', 'rm', '--project=' ~ gcp_project]
-             + (gcp_gcs_object_names | map('regex_replace', '^', 'gs://' ~ gcs_bucket ~ '/') | list) }}
+             + (['--recursive', 'gs://' ~ gcs_bucket ~ '/' ~ gcs_prefix ~ '/']
+                if (discard_failed_artifacts | bool) and not (migration_succeeded | default(false) | bool)
+                else (gcp_gcs_object_names | default([]) | map('regex_replace', '^', 'gs://' ~ gcs_bucket ~ '/') | list)) }}
       environment: "{{ gcp_gcloud_env | default({}) }}"
       when:
-        - gcp_gcs_object_names is defined and gcp_gcs_object_names | length > 0
-        - (migration_succeeded | default(false) | bool) or (discard_failed_artifacts | bool)
+        - gcs_bucket is defined and gcs_prefix is defined
+        - >-
+          (gcp_gcs_object_names | default([]) | length > 0 and (migration_succeeded | default(false) | bool))
+          or ((discard_failed_artifacts | bool) and not (migration_succeeded | default(false) | bool))
       register: gcp_gcs_remove
       changed_when: true
       failed_when: false
@@ -31,7 +144,7 @@
       ansible.builtin.debug:
         msg: >-
           gcloud storage rm exited {{ gcp_gcs_remove.rc }}. Objects that existed were
-          still removed; a already-absent object is expected on a re-run.
+          still removed; an already-absent object is expected on a re-run.
           Detail: {{ gcp_gcs_remove.stderr | default('(none)') }}
       when:
         - gcp_gcs_remove is defined
@@ -70,11 +183,10 @@
           - --format=json(recentImageImportJobs)
       environment: "{{ gcp_gcloud_env | default({}) }}"
       register: gcp_cleanup_import_state
-      loop: "{{ gcp_created_image_names | default([]) }}"
+      loop: "{{ (gcp_created_image_names | default([])) | union(gcp_discard_import_names | default([])) }}"
       loop_control:
         label: "{{ item }}"
       when:
-        - gcp_created_image_names is defined and gcp_created_image_names | length > 0
         - not (migration_succeeded | default(false) | bool)
       changed_when: false
       failed_when: false
@@ -135,6 +247,7 @@
       loop: "{{ gcp_cleanup_running_imports | default([]) }}"
       loop_control:
         label: "{{ item.image }}"
+      register: gcp_cleanup_cancel
       failed_when: false
       no_log: true
       when:
@@ -142,7 +255,19 @@
         - gcp_cleanup_token.rc | default(1) == 0
         - item.job | length > 0
 
-    - name: Wait for this run's running image imports to stop
+    # Only a cancelled import is worth waiting for: one left running (no
+    # token, no job name, or a refused cancel) can take as long as a whole
+    # import to finish on its own. Those get one more look instead, which
+    # catches a job that ended between the first read and now.
+    - name: Split running imports by whether a cancel was accepted
+      ansible.builtin.set_fact:
+        gcp_cleanup_cancelled_imports: >-
+          {{ gcp_cleanup_cancel.results | default([])
+             | selectattr('status', 'defined') | selectattr('status', 'equalto', 200)
+             | map(attribute='item') | list }}
+      when: discard_failed_artifacts | bool
+
+    - name: Wait for this run's cancelled image imports to stop
       ansible.builtin.command:
         argv:
           - gcloud
@@ -163,7 +288,7 @@
             (gcp_cleanup_import_wait.stderr | lower) is search(gcp_absent_resource_pattern))
       retries: "{{ gcp_cancel_poll_retries | default(120) | int }}"
       delay: "{{ gcp_import_poll_delay | default(15) | int }}"
-      loop: "{{ gcp_cleanup_running_imports | default([]) }}"
+      loop: "{{ gcp_cleanup_cancelled_imports | default([]) }}"
       loop_control:
         label: "{{ item.image }}"
       changed_when: false
@@ -172,12 +297,51 @@
       ignore_errors: true
       when: discard_failed_artifacts | bool
 
+    - name: Check once more on running imports that were not cancelled
+      ansible.builtin.command:
+        argv:
+          - gcloud
+          - compute
+          - migration
+          - image-imports
+          - describe
+          - "{{ item.image }}"
+          - "--location={{ gcp_import_location }}"
+          - "--project={{ gcp_project }}"
+          - "--format=value(recentImageImportJobs[0].state)"
+      environment: "{{ gcp_gcloud_env | default({}) }}"
+      register: gcp_cleanup_import_recheck
+      loop: >-
+        {{ gcp_cleanup_running_imports | default([])
+           | difference(gcp_cleanup_cancelled_imports | default([])) }}
+      loop_control:
+        label: "{{ item.image }}"
+      changed_when: false
+      failed_when: false
+      when: discard_failed_artifacts | bool
+
     - name: Note image imports that did not stop
+      vars:
+        gcp_recheck_stopped: >-
+          {{ gcp_cleanup_import_recheck.results | default([])
+             | selectattr('rc', 'defined')
+             | selectattr('rc', 'equalto', 0)
+             | selectattr('stdout', 'in', ['SUCCEEDED', 'FAILED', 'CANCELLED'])
+             | map(attribute='item.image') | list
+             + (gcp_cleanup_import_recheck.results | default([])
+                | selectattr('rc', 'defined')
+                | rejectattr('rc', 'equalto', 0)
+                | selectattr('stderr', 'search', '(?i)' ~ gcp_absent_resource_pattern)
+                | map(attribute='item.image') | list) }}
       ansible.builtin.set_fact:
         gcp_cleanup_unstopped_imports: >-
-          {{ gcp_cleanup_import_wait.results | default([])
-             | selectattr('failed', 'defined') | selectattr('failed')
-             | map(attribute='item.image') | list }}
+          {{ (gcp_cleanup_import_wait.results | default([])
+              | selectattr('failed', 'defined') | selectattr('failed')
+              | map(attribute='item.image') | list)
+             + (gcp_cleanup_import_recheck.results | default([])
+                | selectattr('rc', 'defined')
+                | map(attribute='item.image') | list
+                | difference(gcp_recheck_stopped)) }}
       when: discard_failed_artifacts | bool
 
     # An import that SUCCEEDED but was never collected (a sibling disk failed
@@ -217,6 +381,7 @@
       environment: "{{ gcp_gcloud_env | default({}) }}"
       loop: >-
         {{ (gcp_created_image_names | default([]))
+           | union(gcp_discard_import_names | default([]))
            | difference(gcp_cleanup_unstopped_imports | default([])
                         if (discard_failed_artifacts | bool)
                         else (gcp_cleanup_running_imports | default([]) | map(attribute='image') | list)) }}
@@ -284,8 +449,9 @@
     - name: Warn about images a still-running import may create
       ansible.builtin.debug:
         msg: >-
-          These image imports could not be stopped, so their images were not
-          deleted and may still be created after this cleanup:
+          These image imports were still running (not cancelled, or the cancel
+          did not take effect in time), so their images were not deleted and
+          may still be created after this cleanup:
           {{ gcp_cleanup_unstopped_imports | join(', ') }}. Once the imports
           finish, delete each with gcloud compute images delete NAME
           --project={{ gcp_project }}, then remove the import resources with

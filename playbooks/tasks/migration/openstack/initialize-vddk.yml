@@ -55,9 +55,6 @@
     artifact_manifest_path: "{{ migration_run_dir }}/artifact-manifest.json"
     openstack_staging_dir: "{{ migration_run_dir }}/disks"
     openstack_image_prefix: "{{ vm_name }}-migration-{{ migration_run_id }}"
-    # Unix socket paths are limited to 107 bytes, which a long VM name in the
-    # run directory could exceed, so the sockets get a short directory of their own.
-    vddk_socket_dir: "/tmp/.vddk-{{ migration_run_id }}"
     # Inside the private run directory rather than a predictable /tmp name
     # built from the raw VM name.
     catalog_entry_path: "{{ migration_run_dir }}/catalog-entry.json"
@@ -80,9 +77,6 @@
     state: directory
     mode: "0700"
 
-- name: Create the private NBD socket directory
-  ansible.builtin.file:
-    path: "{{ vddk_socket_dir }}"
-    state: directory
-    mode: "0700"
+- name: Prepare this attempt's private NBD socket directory
+  ansible.builtin.import_tasks: ../common/socket-dir-vddk.yml
 

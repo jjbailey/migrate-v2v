@@ -42,12 +42,16 @@ disable_udev_rule()
     ln -sf /dev/null /etc/udev/rules.d/70-persistent-net.rules
 }
 
-configure_network_interface()
+default_nic()
 {
     local nic
     nic=$(ip route show default | awk '/default/ {print $5; exit}')
-    [[ -z $nic ]] && nic="eth0"
+    echo "${nic:-eth0}"
+}
 
+configure_network_interface()
+{
+    local nic=$1
     local ifconfig_path="/etc/sysconfig/network-scripts/ifcfg-$nic"
     if [[ ! -f $ifconfig_path ]] ; then
         echo "stage-v2v.sh: $ifconfig_path not found; leaving networking unchanged" >&2
@@ -68,24 +72,58 @@ USERCTL=no
 EOF
 }
 
+# The legacy network service exists only with network-scripts installed:
+# EL7, or EL8 with the deprecated package added; EL9 has none. Otherwise
+# NetworkManager owns the interface and reads the ifcfg file through its
+# ifcfg-rh plugin, so it rereads the profile and activates it on the NIC.
+restart_network()
+{
+    local nic=$1
+    if systemctl cat network.service > /dev/null 2>&1 ; then
+        systemctl restart network
+    elif command -v nmcli > /dev/null 2>&1 ; then
+        nmcli connection reload
+        nmcli device connect "$nic" || nmcli device reapply "$nic"
+    else
+        echo "stage-v2v.sh: neither network.service nor nmcli found; reboot to apply DHCP on $nic" >&2
+        return 1
+    fi
+}
+
 main()
 {
     if is_openstack && is_rhel_like ; then
-        local status=0
+        local status=0 nic
+        nic=$(default_nic)
         disable_udev_rule
-        configure_network_interface || status=$?
+        configure_network_interface "$nic" || status=$?
         # Disable first so neither a missing ifcfg file nor a failed restart
-        # can leave this running on every boot.
-        # EL9 and later have no chkconfig, and set -e must not stop here.
+        # can leave this running on every boot. EL9 and later may have no
+        # chkconfig, and a failure to disable must not stop the staging (set
+        # -e would), so it only warns.
         if command -v chkconfig > /dev/null 2>&1 ; then
-            chkconfig stage-v2v.sh off
+            chkconfig stage-v2v.sh off ||
+                echo "stage-v2v.sh: chkconfig stage-v2v.sh off failed; disable it by hand" >&2
         fi
         if (( status != 0 )) ; then
             echo "stage-v2v.sh: networking was not staged; disabled without restarting the network" >&2
             return "$status"
         fi
-        systemctl restart network
+        restart_network "$nic"
     fi
 }
 
-main
+# Init passes start at boot and stop at shutdown (systemd's SysV generator
+# does the same); only start stages anything. No argument is a manual run.
+case "${1:-start}" in
+    start)
+        main
+        ;;
+    stop | status | restart | reload | force-reload)
+        exit 0
+        ;;
+    *)
+        echo "Usage: $0 {start|stop}" >&2
+        exit 2
+        ;;
+esac

@@ -10,8 +10,8 @@ User=operator
 Group=100
 WorkingDirectory=/home/operator/migrate-v2v
 Environment="HOME=/home/operator"
-Environment="CADDY_HOSTS=localhost:8443, 127.0.0.1:8443, [::1]:8443, 192.168.1.119:8443"
-Environment="CADDY_DEFAULT_SNI=192.168.1.119"
+Environment="CADDY_HOSTS=localhost:8443, 127.0.0.1:8443, [::1]:8443, 192.0.2.10:8443"
+Environment="CADDY_DEFAULT_SNI=192.0.2.10"
 ExecStart="/usr/bin/caddy" run --config "/home/operator/migrate-v2v/web/Caddyfile"
 Restart=on-failure
 RestartSec=5s

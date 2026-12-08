@@ -16,8 +16,17 @@ Environment="VAULT_PASSWORD_FILE=/home/operator/.dib-vault-pass"
 Environment="OVFTOOL_ACCEPT_LICENSE=1"
 Environment="PYTHONUNBUFFERED=1"
 ExecStart=/usr/bin/env python3 web/app.py serve --host 127.0.0.1 --port 8080
+# mixed: SIGTERM goes to app.py alone. Its handler stops the running job's
+# process group itself (SIGTERM, then SIGKILL after WEB_STOP_TIMEOUT) and
+# exits; systemd then SIGKILLs whatever is left in the unit's cgroup. That
+# final sweep is what removes processes that left the job's process group,
+# such as Ansible async tasks (async_wrapper calls setsid). Between jobs,
+# while the service keeps running, such strays are not cleaned up; they end
+# at the next service stop or restart. KillMode=control-group would instead
+# SIGTERM every process at once, racing the app's own ordered shutdown.
 KillMode=mixed
-TimeoutStopSec=30s
+# Longer than WEB_STOP_TIMEOUT (default 90 s), so a running job can clean up.
+TimeoutStopSec=120s
 Restart=on-failure
 RestartSec=5s
 NoNewPrivileges=true

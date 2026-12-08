@@ -1,0 +1,21 @@
+---
+# playbooks/tasks/migration/azure/refuse-windows.yml
+# vim: set tabstop=2 shiftwidth=2 expandtab:
+
+# Refuses a Windows guest for Azure. import-disk.yml registers every image and
+# launch-azure-vm.yml creates every VM with os_type Linux and a Linux SSH OS
+# profile, so a Windows guest would migrate, be cataloged as a Linux image,
+# and then fail to provision on launch. Run before the snapshot, with
+# source_guest_id set, from common/export-ova.yml (standard path) and
+# common/prepare-source-manifest.yml (datastore-direct), and again from
+# azure/import.yml with the manifest's guest ID, which a resume reaches.
+# See doc/windows.md.
+
+- name: Refuse a Windows guest for Azure
+  ansible.builtin.fail:
+    msg: >-
+      '{{ vm_name }}' is a Windows guest ({{ source_guest_id }}). The Azure
+      migration registers images and launches VMs as Linux only, so a Windows
+      image would not provision. See doc/windows.md.
+  when: (source_guest_id | default('')) is match('(?i)^win')
+

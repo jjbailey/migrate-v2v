@@ -27,6 +27,10 @@
     import_poll_retries: 480
     import_poll_delay: 30
 
+    # AWS runs do not resume, so a failed run's staged OVA is deleted from S3.
+    # Set true to keep it for a manual import.
+    aws_keep_failed_ova: false
+
   tasks:
     - name: Run shared VMware preflight checks
       ansible.builtin.import_tasks: tasks/migration/common/preflight.yml

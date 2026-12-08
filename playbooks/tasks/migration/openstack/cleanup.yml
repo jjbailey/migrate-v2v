@@ -14,12 +14,43 @@
     jid: "{{ item.value }}"
   register: openstack_convert_drain
   until: openstack_convert_drain.finished | bool
-  retries: "{{ openstack_convert_poll_retries | int }}"
+  # Poll every 5 s so cleanup continues soon after the conversion ends, over
+  # the same total window as the import loop's retries x poll delay.
+  retries: "{{ ((openstack_convert_poll_retries | int) * (openstack_convert_poll_delay | default(30) | int) / 5) | round(0, 'ceil') | int }}"
   delay: 5
   loop: "{{ openstack_convert_jobs | default({}) | dict2items }}"
   loop_control:
     label: "disk {{ item.key }}"
   when: not (migration_succeeded | default(false) | bool)
+  failed_when: false
+
+# A failed datastore-direct run keeps its run directory for a resume, but not
+# its staged QCOW2 files: a resume streams every pending disk from the
+# snapshot again and overwrites them (convert-disk-vddk.yml), and the
+# guest-conversion marker that decides how it converts is guest-converted.json
+# in the run directory, not these files. Left in place they would only hold up
+# to a whole VM's worth of space until the run is resumed or discarded. The
+# streams are stopped and the conversions drained above, so nothing is still
+# writing them. (The OVF path stages in a per-attempt workspace that
+# common/cleanup.yml removes.)
+- name: Find staged disk files of the failed datastore-direct run
+  ansible.builtin.find:
+    paths: "{{ openstack_staging_dir }}"
+    patterns: ["disk-*.qcow2", "disk-*.qcow2.tmp"]
+  register: openstack_staged_leftovers
+  when:
+    - not (migration_succeeded | default(false) | bool)
+    - export_format | default('') == 'datastore'
+    - openstack_staging_dir is defined
+
+- name: Remove staged disk files of the failed datastore-direct run
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ openstack_staged_leftovers.files | default([]) | map(attribute='path') | list }}"
+  loop_control:
+    label: "{{ item | basename }}"
+  when: openstack_staged_leftovers is not skipped
   failed_when: false
 
 # openstack_uploaded_image_names lists only this attempt's uploads. A resumed

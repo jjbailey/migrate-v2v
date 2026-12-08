@@ -66,9 +66,9 @@ load_os_section_choices()
     facts=$(project_facts_json openstack-project-facts.py "$project" "$section") || return 1
     python3 -c '
 import json, sys
-facts = json.loads(sys.argv[1])
-cur = sys.argv[2] if len(sys.argv) > 2 else ""
-kind = sys.argv[3] if len(sys.argv) > 3 else ""
+facts = json.load(sys.stdin)
+cur = sys.argv[1] if len(sys.argv) > 1 else ""
+kind = sys.argv[2] if len(sys.argv) > 2 else ""
 rows = facts.get({"flavors": "flavors", "networks": "networks",
                   "keypairs": "keypairs"}.get(kind, "")) or []
 out = []
@@ -102,7 +102,7 @@ if not out:
 if cur and not any(row.split("\t")[0] == cur for row in out):
     out.append("%s\t%s\t%s" % (
         cur, cur + " (current value, not in list)", "ON"))
-print("\n".join(out))' "$facts" "$current" "$kind" 2> /dev/null
+print("\n".join(out))' "$current" "$kind" <<< "$facts" 2> /dev/null
 }
 
 # Single-select OpenStack picker with manual fallback; see pick_from_facts.
@@ -123,7 +123,7 @@ load_security_group_choices()
     python3 -c '
 import json, sys
 try:
-    facts = json.loads(sys.argv[1])
+    facts = json.load(sys.stdin)
 except Exception:
     raise SystemExit(1)
 seen = set()
@@ -141,15 +141,19 @@ for group in facts.get("security_groups") or []:
     out.append("%s\t%s\t%s" % (name, label, status))
 if not out:
     raise SystemExit(1)
-print("\n".join(out))' "$facts" 2> /dev/null
+print("\n".join(out))' <<< "$facts" 2> /dev/null
 }
 
 # Project first: it decides where the instance and its volumes land.
 PROJECT=$(choose_target "Which OpenStack project should this VM launch into?" "$MIGRATE_V2V_VAULT_DIR/openstack.yml" openstack_projects "${OS_PROJECT_NAME:-}") || abort
 choose_vm_required openstack OpenStack "$PROJECT" || abort
-GUEST_PROBE=${GUEST_PROBE:-false}
-if yesno "Wait for SSH TCP port 22 after launch?\n\nThis checks network reachability from this controller, not SSH authentication." "$GUEST_PROBE" ; then
+# yesno takes yes/no for its default; GUEST_PROBE holds true/false.
+probe_default=no
+[ "${GUEST_PROBE:-false}" != true ] || probe_default=yes
+if yesno "Wait for SSH TCP port 22 after launch?\n\nThis checks network reachability from this controller, not SSH authentication." "$probe_default" ; then
     GUEST_PROBE=true
+else
+    GUEST_PROBE=false
 fi
 INSTANCE_NAME=$(input "OpenStack server name (blank to use $VM_NAME):" "${INSTANCE_NAME:-}") || abort
 
@@ -338,18 +342,17 @@ else
 fi
 
 USER_DATA_FILE=""
-DHCP_USER_DATA=false
 OS_USER_DATA=""
+# No "bundled DHCP user-data" choice: cloud-init ignores network: in ordinary
+# user-data, so it never configured anything. Neutron DHCP does that.
 ud_options=(
     none "None - the guest image defaults apply" ON
-    dhcp "Use the bundled DHCP-only example user-data" OFF
     file "Use a cloud-config file from this machine" OFF
 )
 # Multi-line user-data needs dialog's editor ; whiptail has none.
 [ "${DIALOG[0]}" != dialog ] || ud_options+=(text "Type cloud-init user-data in an editor" OFF)
 ud_mode=$(radio "Should cloud-init user-data be applied on first boot?" "${ud_options[@]}") || abort
 case "$ud_mode" in
-    dhcp) DHCP_USER_DATA=true ;;
     file)
         while : ; do
             USER_DATA_FILE=$(input "Path to the cloud-config file:" "") || abort
@@ -424,14 +427,15 @@ if [ "$NIC_COUNT" -gt 1 ] ; then
     NETWORK_ID=""
     OS_NICS_JSON=$(printf '%s\n' "${nic_networks[@]}" | python3 -c 'import json,sys ; print(json.dumps([{"net-name": line} for line in sys.stdin.read().splitlines()],separators=(",",":")))')
 else
-    NETWORK_ID=$(input "Network UUID (optional ; leave blank to use the name):" "") || abort
+    NETWORK_ID=$(input "Network UUID (optional ; leave blank to use the name):" "${OS_NETWORK_ID:-}") || abort
     while : ; do
         OS_NICS_JSON=$(input "Custom NIC definitions as JSON array (optional ; overrides network selection):" "${OS_NICS_JSON:-}") || abort
         [ -z "$OS_NICS_JSON" ] && break
-        if python3 -c 'import json,sys ; sys.exit(0 if isinstance(json.loads(sys.argv[1]), list) else 1)' "$OS_NICS_JSON" 2> /dev/null; then
+        # Same rule as wrapper_require_json_array: a list of NIC objects.
+        if python3 -c 'import json,sys ; v=json.loads(sys.argv[1]) ; sys.exit(0 if isinstance(v, list) and all(isinstance(i, dict) for i in v) else 1)' "$OS_NICS_JSON" 2> /dev/null; then
             break
         fi
-        bad "That is not a valid JSON array." || true
+        bad "Enter a JSON array of NIC objects, e.g. [{\"net-name\":\"Ext-Net\"}]." || true
     done
 fi
 
@@ -460,7 +464,7 @@ write_command "$file" launch-openstack-instance.sh "ARTIFACT_ROOT=$ARTIFACT_ROOT
         "OS_SECURITY_GROUPS_JSON=$SGS_JSON" "OS_SECURITY_GROUP_IDS_JSON=$SG_IDS_JSON" \
         "OS_PRESERVE_MAC=$PRESERVE_MAC" "OS_MAC_ADDRESSES_JSON=$MAC_JSON" \
         "OS_FIXED_IPS_JSON=$FIXED_IPS_JSON" "OS_AUTO_IP=$AUTO_IP" \
-        "OS_CONFIG_DRIVE=$CONFIG_DRIVE" "OS_DHCP_USER_DATA=$DHCP_USER_DATA" \
+        "OS_CONFIG_DRIVE=$CONFIG_DRIVE" \
         "OS_USER_DATA=$OS_USER_DATA" "OS_USER_DATA_FILE=$USER_DATA_FILE" "OS_PROJECT_NAME=$PROJECT" \
         "INSTANCE_NAME=$INSTANCE_NAME"
 finish "$file" "$VM_NAME"
