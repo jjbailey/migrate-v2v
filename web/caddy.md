@@ -100,7 +100,8 @@ starts, and `CADDY_DEFAULT_SNI` to the first IPv4 address. Open
 [examples/README.md](../examples/README.md#caddy-on-the-ansible-control-host)
 describes the manual units (`caddy.service`, `caddy-api.service`, and
 `migrate-v2v-web.service`) and the host installer's generated units, including
-how to set `PROJECT_HOME`, `CADDY_HOSTS` and `CADDY_DEFAULT_SNI` in the unit.
+how to set the checkout path (`WorkingDirectory=` and the `--config` path),
+`CADDY_HOSTS` and `CADDY_DEFAULT_SNI` in the unit.
 Use only one Caddy unit for the site; stop the current Caddy unit before
 switching between the Caddyfile, API-managed, and host-installer setups.
 

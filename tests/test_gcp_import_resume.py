@@ -106,11 +106,16 @@ class GcpImportResumeTests(unittest.TestCase):
         self.log_file = self.tmp / "gcloud.log"
         home = self.tmp / "home"
         home.mkdir()
+        # import.yml writes its service-account key with tempfile; cleanup.yml,
+        # which these tests do not run, removes it. Keep it in self.tmp.
+        scratch = self.tmp / "tmp"
+        scratch.mkdir()
         # A minimal environment: the operator's HOME, ANSIBLE_* settings and
         # cloud credentials must not reach the playbook under test.
         self.env = {
             "PATH": f"{stub_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
             "HOME": str(home),
+            "TMPDIR": str(scratch),
             "LANG": "C.UTF-8",
             "GCLOUD_STUB_STATE": str(self.state_file),
             "GCLOUD_STUB_LOG": str(self.log_file),

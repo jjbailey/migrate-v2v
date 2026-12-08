@@ -239,6 +239,12 @@ class LaunchWrapperTests(WrapperTestCase):
         self.assertEqual(extra["openstack_nics"],
                          [{"net-id": "n1", "v4-fixed-ip": "10.0.0.5"}])
 
+    def test_openstack_dhcp_user_data_is_deprecated_but_accepted(self):
+        result = self.run_wrapper("launch-openstack-instance.sh",
+                                  {"VM_NAME": "vm", "OS_DHCP_USER_DATA": "true"})
+        self.assertIn("OS_DHCP_USER_DATA is deprecated", result.stderr)
+        self.assertEqual(self.extra_vars()["openstack_dhcp_user_data"], "true")
+
     def test_openstack_rejects_non_array_json(self):
         result = self.run_wrapper(
             "launch-openstack-instance.sh",
@@ -433,6 +439,44 @@ class VaultPasswordFileTests(WrapperTestCase):
         path = self.write_password("elsewhere/pass")
         args = self.vault_args({"VAULT_PASSWORD_FILE": path})[0]
         self.assertEqual(args, ["--vault-password-file", path])
+
+    def test_missing_environment_file_fails_instead_of_falling_back(self):
+        self.write_password(".dib-vault-pass")
+        result = self.run_wrapper("ansible-run.sh", {"VAULT_PASSWORD_FILE": str(self.tmp / "typo")},
+                                  args=["playbooks/x.yml"], expect_success=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("VAULT_PASSWORD_FILE", result.stderr)
+        self.assertFalse(self.argv_file.exists())
+
+    def test_ansible_vault_environment_is_left_to_ansible(self):
+        self.write_password(".dib-vault-pass")
+        for name in ("ANSIBLE_VAULT_PASSWORD_FILE", "ANSIBLE_VAULT_IDENTITY_LIST"):
+            with self.subTest(name=name):
+                self.assertEqual(self.vault_args({name: "dev@/somewhere"})[0], [])
+
+class EditVaultPasswordTests(WrapperTestCase):
+    """edit-vault.sh resolves the vault password the way ansible-run.sh does."""
+
+    def setUp(self):
+        super().setUp()
+        stub = self.tmp / "stub-bin" / "ansible-vault"
+        stub.write_text(STUB)
+        stub.chmod(0o755)
+        self.base_env["DIB7_VENV_BIN"] = str(self.tmp / "no-venv")
+        self.base_env["VAULT"] = str(self.tmp / "vaults" / "aws.yml")
+
+    def test_missing_environment_file_fails_instead_of_falling_back(self):
+        home = Path(self.base_env["HOME"])
+        (home / ".dib-vault-pass").write_text("secret\n")
+        result = self.run_wrapper("aws-vault.sh", {"VAULT_PASSWORD_FILE": str(self.tmp / "typo")},
+                                  expect_success=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse(self.argv_file.exists())
+
+    def test_ansible_vault_environment_adds_no_password_option(self):
+        self.run_wrapper("aws-vault.sh", {"ANSIBLE_VAULT_PASSWORD_FILE": str(self.tmp / "pass")})
+        self.assertEqual(self.recorded_argv(),
+                         ["create", "--encrypt-vault-id=default", self.base_env["VAULT"]])
 
 if __name__ == "__main__":
     unittest.main()

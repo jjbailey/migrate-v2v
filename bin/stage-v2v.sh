@@ -11,13 +11,13 @@
 
 set -euo pipefail
 
-script_dir=$(CDPATH= builtin cd -- "$(dirname -- "${BASH_SOURCE[0]}")" > /dev/null && builtin pwd -P)
+script_dir=$(CDPATH='' builtin cd -- "$(dirname -- "${BASH_SOURCE[0]}")" > /dev/null && builtin pwd -P)
 wrapper_name=stage-v2v
 export wrapper_name
 # shellcheck source=wrapper-common.sh
 # shellcheck disable=SC1091
 source "$script_dir/wrapper-common.sh"
-repo_dir=$(CDPATH= builtin cd -- "$script_dir/.." > /dev/null && builtin pwd -P)
+repo_dir=$(CDPATH='' builtin cd -- "$script_dir/.." > /dev/null && builtin pwd -P)
 
 usage()
 {

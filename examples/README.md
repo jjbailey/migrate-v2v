@@ -29,7 +29,12 @@ For a first-time web controller install on a LAN host, run
 and starts the stack. See [web/docker.md](../web/docker.md#setup) for the steps
 it automates. By default, it detects the LAN address from the default route;
 set `WEB_ADDRESS` to an address assigned to the host to override that choice.
-A relative `ARTIFACT_ROOT` is resolved from the repository root.
+A relative `ARTIFACT_ROOT` is resolved from the repository root. It prompts for
+the vault password (or reads `VAULT_PASSWORD` from the environment, for
+automation; typed as `VAULT_PASSWORD=...` on a command line, the password ends
+up in shell history, so prefer the prompt) and writes it to
+`~/.dib-vault-pass` with mode `600`, and generates `web/.env`. If either file
+already exists it stops; rerun with `FORCE=1` to overwrite both.
 
 ## Host Controller Install
 
@@ -38,6 +43,11 @@ with a LAN web site:
 `examples/controller-v2v.sh`. It installs the pinned Python requirements and
 Ansible collections into `~/.dib7`, prepares the artifact root, creates the
 `operator` web account, and enables systemd services for the web app and Caddy.
+Like `compose-v2v.sh`, it prompts for the vault password; prefer that to
+`VAULT_PASSWORD=...` on the command line. The Azure SDK requirements are read
+from where `ansible-galaxy` installed the collection: the first
+`ANSIBLE_COLLECTIONS_PATH` entry when that is set, else
+`~/.ansible/collections`.
 If Caddy is missing, it installs Caddy from the official
 [Debian/Ubuntu package repository](https://caddyserver.com/docs/install).
 When it installs Caddy, it disables the package's generic `caddy.service` and
@@ -455,7 +465,7 @@ VM_NAME=my-vm \
   -e datacenter=Datacenter \
   -e openstack_target_project=my-project-a
 
-# BIOS guest (default is uefi-aware import)
+# Force BIOS (the default follows the source VM's firmware)
 ./bin/run-playbook.sh playbooks/migrate-openstack-vm.yml \
   -e vm_name=my-vm \
   -e datacenter=Datacenter \
@@ -521,10 +531,11 @@ DISCARD_RUN_ID=<migration-run-id> VM_NAME=my-vm \
 Dry-run first. OpenStack reconciliation is one project per invocation and will
 list orphan network-identity ports when a server is gone but its ports remain.
 
-The OpenStack script needs credentials selected first (AWS and GCP find theirs
-automatically): pass `--cloud <clouds.yaml-entry>`, export `OS_CLOUD`, or
-`source` an OpenStack RC file. See the README's "OpenStack Catalog
-Reconciliation" section.
+The OpenStack script takes its credentials from `--cloud
+<clouds.yaml-entry>`, then from an exported `OS_CLOUD` or sourced RC file
+(`OS_*`), and otherwise from the matching entry in the OpenStack vault
+(`--vault`, default `$ARTIFACT_ROOT/vaults/openstack.yml`). See the README's
+"OpenStack Catalog Reconciliation" section.
 
 ```bash
 # Option A: source an RC file for the project being reconciled
@@ -536,6 +547,12 @@ source ~/my-project-a-openrc.sh
 
 # Option B: name a clouds.yaml entry instead
 ./bin/reconcile-catalog-openstack.py --cloud my-cloud \
+  --region-name US-WEST-OR-1 \
+  --project-id my-project-a \
+  --dry-run
+
+# Option C: nothing exported; the vault entry for the project is used
+./bin/reconcile-catalog-openstack.py \
   --region-name US-WEST-OR-1 \
   --project-id my-project-a \
   --dry-run

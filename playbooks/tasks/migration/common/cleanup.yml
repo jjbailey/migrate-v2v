@@ -19,6 +19,9 @@
     - migration_target in ['azure', 'gcp', 'openstack']
     - (migration_succeeded | default(false) | bool) or (discard_failed_artifacts | bool)
     - migration_run_dir_derived | default(false) | bool
+    # Set by a platform cleanup whose discard could not list everything the
+    # run left in the cloud: keep the run directory so the discard can rerun.
+    - not (migration_discard_incomplete | default(false) | bool)
   failed_when: false
 
 - name: Check whether the failed OVF run has both resume artifacts

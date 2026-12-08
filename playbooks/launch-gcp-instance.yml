@@ -16,7 +16,8 @@
     - vars/gcp-common.yml
 
   vars:
-    vm_name: "my-vm"
+    # The source VM whose migration to launch; required (no placeholder).
+    vm_name: ""
     instance_name: ""
     gcp_project: ""
     gcp_zone: "us-central1-a"
@@ -52,6 +53,14 @@
     deployment_catalog_path: "{{ catalog_dir }}/deployment-catalog.json"
 
   tasks:
+    - name: Require the source VM name
+      ansible.builtin.assert:
+        that:
+          - vm_name | string | trim | length > 0
+        fail_msg: >-
+          vm_name is required: set VM_NAME (bin/launch-gcp-instance.sh) or
+          pass -e vm_name=<source VM> naming the migrated VM to launch.
+
     - name: Coordinate launches and image deletion
       ansible.builtin.import_tasks: tasks/lock-catalog-images.yml
 
@@ -101,6 +110,7 @@
             gcp_data_disk_names: []
             gcp_data_disk_specs: []
             gcp_data_disk_args: []
+            gcp_created_data_disk_names: []
 
         - name: Give an all-symbolic VM name a valid GCP prefix
           ansible.builtin.set_fact:
@@ -243,55 +253,168 @@
               remove the stale instance.
           when: gcp_instance_check.rc == 0
 
-        # Create the data disks first and hand them to "instances create --disk",
-        # so the guest sees them at first boot (an fstab entry without nofail
-        # would otherwise stall or drop to emergency mode waiting for them).
-        - name: Create the migrated GCP data disks
-          ansible.builtin.include_tasks: tasks/launch-gcp-data-disk-create.yml
-          loop: "{{ gcp_data_image_names }}"
-          loop_control:
-            loop_var: gcp_data_image
-            index_var: gcp_data_disk_index
-            label: "data image {{ gcp_data_disk_index + 1 }}"
+        # The data disks are created with auto-delete=no, so a failed create
+        # or attach would otherwise leave them behind. The rescue removes only
+        # the disks this run created (gcp_created_data_disk_names), never one an
+        # earlier attempt left and this run reused, then fails the launch.
+        - name: Create the data disks and the GCP instance
+          block:
+            # Create the data disks first and hand them to "instances create --disk",
+            # so the guest sees them at first boot (an fstab entry without nofail
+            # would otherwise stall or drop to emergency mode waiting for them).
+            - name: Create the migrated GCP data disks
+              ansible.builtin.include_tasks: tasks/launch-gcp-data-disk-create.yml
+              loop: "{{ gcp_data_image_names }}"
+              loop_control:
+                loop_var: gcp_data_image
+                index_var: gcp_data_disk_index
+                label: "data image {{ gcp_data_disk_index + 1 }}"
 
-        - name: Build the GCP instance creation arguments
-          ansible.builtin.set_fact:
-            gcp_instance_create_args: >-
-              {{ ['gcloud', 'compute', 'instances', 'create', gcp_instance_name,
-                  '--project=' ~ gcp_project, '--zone=' ~ gcp_zone,
-                  '--machine-type=' ~ gcp_machine_type,
-                  '--image=' ~ gcp_boot_image_name,
-                  '--image-project=' ~ gcp_project,
-                  '--boot-disk-type=' ~ gcp_disk_type,
-                  '--network=' ~ gcp_network,
-                  '--metadata=MigratedFrom=' ~ vm_name ~ ',SourceMigrationId=' ~ (gcp_migration_id if (gcp_migration_id | length > 0) else 'manual'),
-                  '--quiet']
-                 + (['--subnet=' ~ gcp_subnetwork] if (gcp_subnetwork | length > 0) else [])
-                 + (['--tags=' ~ (gcp.tags | join(','))] if (gcp.tags | length > 0) else [])
-                 + (['--no-address'] if (gcp_no_address | bool) else [])
-                 + (['--metadata-from-file=ssh-keys=' ~ gcp_ssh_keys_file.path]
-                    if (gcp_ssh_public_key_file | length > 0) else []) + gcp_data_disk_args }}
+            - name: Build the GCP instance creation arguments
+              ansible.builtin.set_fact:
+                gcp_instance_create_args: >-
+                  {{ ['gcloud', 'compute', 'instances', 'create', gcp_instance_name,
+                      '--project=' ~ gcp_project, '--zone=' ~ gcp_zone,
+                      '--machine-type=' ~ gcp_machine_type,
+                      '--image=' ~ gcp_boot_image_name,
+                      '--image-project=' ~ gcp_project,
+                      '--boot-disk-type=' ~ gcp_disk_type,
+                      '--network=' ~ gcp_network,
+                      '--metadata=MigratedFrom=' ~ vm_name ~ ',SourceMigrationId=' ~ (gcp_migration_id if (gcp_migration_id | length > 0) else 'manual'),
+                      '--quiet']
+                     + (['--subnet=' ~ gcp_subnetwork] if (gcp_subnetwork | length > 0) else [])
+                     + (['--tags=' ~ (gcp.tags | join(','))] if (gcp.tags | length > 0) else [])
+                     + (['--no-address'] if (gcp_no_address | bool) else [])
+                     + (['--metadata-from-file=ssh-keys=' ~ gcp_ssh_keys_file.path]
+                        if (gcp_ssh_public_key_file | length > 0) else []) + gcp_data_disk_args }}
 
-        - name: Create the GCP instance
-          ansible.builtin.command:
-            argv: "{{ gcp_instance_create_args }}"
-          environment: "{{ gcp_gcloud_env }}"
-          when: gcp_instance_check.rc != 0
-          changed_when: true
+            # An external IP on a network whose firewall admits SSH from anywhere
+            # (the default network's default-allow-ssh does) leaves the migrated
+            # guest, with its source credentials, reachable from the internet.
+            # Azure refuses that unless asked; here the launch says so plainly.
+            - name: List the network's ingress firewall rules
+              ansible.builtin.command:
+                argv:
+                  - gcloud
+                  - compute
+                  - firewall-rules
+                  - list
+                  - "--project={{ gcp_project }}"
+                  - "--filter=network~/{{ gcp_network | regex_escape }}$ AND direction=INGRESS AND disabled=false"
+                  - --format=json
+              environment: "{{ gcp_gcloud_env }}"
+              register: gcp_firewall_rules
+              changed_when: false
+              failed_when: false
+              when:
+                - not (gcp_no_address | bool)
+                - gcp_instance_check.rc != 0
 
-        - name: Report reuse of an existing GCP instance
-          ansible.builtin.debug:
-            msg: "Reusing existing GCP instance {{ gcp_instance_name }}."
-          when: gcp_instance_check.rc == 0
+            - name: Warn when SSH to the new external IP is open to the internet
+              vars:
+                gcp_open_ssh_rules: >-
+                  {%- set open = [] -%}
+                  {%- for rule in (gcp_firewall_rules.stdout | default('[]', true) | from_json) -%}
+                  {%-   set targets = rule.targetTags | default([]) -%}
+                  {%-   set applies = (targets | length == 0) or (targets | intersect(gcp.tags) | length > 0) -%}
+                  {%-   set ssh = [] -%}
+                  {%-   for allow in rule.allowed | default([]) if allow.IPProtocol in ['all', 'tcp'] -%}
+                  {%-     set ports = allow.ports | default([]) -%}
+                  {%-     if ports | length == 0 -%}
+                  {%-       set _ = ssh.append(1) -%}
+                  {%-     endif -%}
+                  {%-     for port in ports -%}
+                  {%-       set bounds = (port | string).split('-') -%}
+                  {%-       if (bounds[0] | int) <= 22 <= (bounds[-1] | int) -%}
+                  {%-         set _ = ssh.append(1) -%}
+                  {%-       endif -%}
+                  {%-     endfor -%}
+                  {%-   endfor -%}
+                  {%-   if applies and ssh and '0.0.0.0/0' in (rule.sourceRanges | default([])) -%}
+                  {%-     set _ = open.append(rule.name) -%}
+                  {%-   endif -%}
+                  {%- endfor -%}
+                  {{ open }}
+              ansible.builtin.debug:
+                msg: >-
+                  WARNING: {{ gcp_instance_name }} gets an external IP, and firewall
+                  rule(s) {{ gcp_open_ssh_rules | join(', ') }} on network
+                  {{ gcp_network }} allow SSH from 0.0.0.0/0. The migrated guest keeps
+                  its source credentials. Set GCP_NO_ADDRESS=true (-e gcp_no_address=true),
+                  or narrow those rules or the instance's network tags, if it should
+                  not be reachable from the internet.
+              when:
+                - gcp_firewall_rules is not skipped
+                - gcp_firewall_rules.rc | default(1) == 0
+                - gcp_open_ssh_rules | length > 0
 
-        # A new instance already has its disks (--disk above). A reused one, left
-        # by an earlier failed run, may lack some; attach only what is missing.
-        - name: Attach any migrated GCP data disk the instance lacks
-          ansible.builtin.include_tasks: tasks/launch-gcp-data-disk-attach.yml
-          loop: "{{ gcp_data_disk_specs }}"
-          loop_control:
-            loop_var: gcp_data_disk_spec
-            label: "{{ gcp_data_disk_spec.name }}"
+            - name: Create the GCP instance
+              ansible.builtin.command:
+                argv: "{{ gcp_instance_create_args }}"
+              environment: "{{ gcp_gcloud_env }}"
+              when: gcp_instance_check.rc != 0
+              register: gcp_instance_create
+              changed_when: true
+
+            - name: Report reuse of an existing GCP instance
+              ansible.builtin.debug:
+                msg: "Reusing existing GCP instance {{ gcp_instance_name }}."
+              when: gcp_instance_check.rc == 0
+
+            # A new instance already has its disks (--disk above). A reused one, left
+            # by an earlier failed run, may lack some; attach only what is missing.
+            - name: Attach any migrated GCP data disk the instance lacks
+              ansible.builtin.include_tasks: tasks/launch-gcp-data-disk-attach.yml
+              loop: "{{ gcp_data_disk_specs }}"
+              loop_control:
+                loop_var: gcp_data_disk_spec
+                label: "{{ gcp_data_disk_spec.name }}"
+
+          rescue:
+            # Once this run's instance exists the disks are attached to it
+            # (auto-delete=no), and a rerun reuses both, so leave them.
+            - name: Remove the GCP data disks this run created
+              ansible.builtin.command:
+                argv:
+                  - gcloud
+                  - compute
+                  - disks
+                  - delete
+                  - "{{ item }}"
+                  - "--zone={{ gcp_zone }}"
+                  - "--project={{ gcp_project }}"
+                  - --quiet
+              environment: "{{ gcp_gcloud_env }}"
+              loop: "{{ gcp_created_data_disk_names | default([]) }}"
+              register: gcp_failed_launch_disk_cleanup
+              changed_when: gcp_failed_launch_disk_cleanup.rc == 0
+              failed_when: false
+              when: >-
+                not (gcp_instance_create is defined
+                     and gcp_instance_create is not skipped
+                     and gcp_instance_create is succeeded)
+
+            - name: Report GCP data disks the failed launch could not remove
+              ansible.builtin.debug:
+                msg: >-
+                  Could not remove GCP data disk {{ item.item }} in zone
+                  {{ gcp_zone }} after the failed launch; remove it with gcloud
+                  compute disks delete {{ item.item }} --zone={{ gcp_zone }}
+                  --project={{ gcp_project }}. Detail:
+                  {{ item.stderr | default('(none reported)') | trim }}
+              loop: "{{ gcp_failed_launch_disk_cleanup.results | default([]) }}"
+              loop_control:
+                label: "{{ item.item }}"
+              when: (item.rc | default(0)) != 0
+
+            - name: Fail the launch after cleaning up
+              ansible.builtin.fail:
+                msg: >-
+                  Launching GCP instance {{ gcp_instance_name }} failed.
+                  {{ 'Data disks this run created were removed (see above for any that remain). '
+                     if (gcp_failed_launch_disk_cleanup.results | default([]) | length > 0) else '' }}Cause:
+                  {{ ansible_failed_result.msg | default('see the error above') }}
+                  {{ ansible_failed_result.stderr | default('') | trim }}
 
         - name: Describe the GCP instance
           ansible.builtin.command:

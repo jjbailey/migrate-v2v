@@ -45,9 +45,7 @@ def catalog_scope(migration_catalog, deployment_catalog, account_id=None):
                 raise ValueError(
                     f"AWS {list_key[:-1]} {entry.get('vm_name', '<unknown>')} has no aws_region")
             regions.add(region)
-            account = entry.get("aws_account_id")
-            if account:
-                accounts.add(str(account))
+            accounts.add(str(entry["aws_account_id"]))
     return regions, accounts
 
 def account_matches(entry, account_id):
@@ -75,9 +73,12 @@ def resource_missing(client, operation, identifier, cache):
         return cache[key]
     try:
         if operation == "image":
+            # Without IncludeDisabled, AWS leaves a disabled AMI out of the
+            # answer and it would look deleted. Match image_providers.py.
             result = client.describe_images(
-                ImageIds=[identifier]).get("Images", [])
-            missing = not result
+                ImageIds=[identifier], IncludeDisabled=True,
+                IncludeDeprecated=True).get("Images", [])
+            missing = all(image.get("State") == "deregistered" for image in result)
         else:
             result = client.describe_instances(InstanceIds=[identifier])
             instances = [instance for reservation in result.get(

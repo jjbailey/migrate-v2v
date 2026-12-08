@@ -16,7 +16,10 @@
     - vars/paths.yml
 
   vars:
-    vm_name: "my-vm"
+    # Required: the source VM whose migration is launched. No default, as in
+    # the migrate playbooks, so a forgotten VM_NAME cannot launch (and catalog)
+    # some other VM's migration.
+    vm_name: ""
     instance_name: "{{ vm_name }}"
     openstack_image_ids: []
     openstack_flavor: ""
@@ -51,6 +54,13 @@
     deployment_catalog_path: "{{ catalog_dir }}/deployment-catalog.json"
 
   tasks:
+    - name: Require the source VM name
+      ansible.builtin.assert:
+        that: vm_name | string | length > 0
+        fail_msg: >-
+          vm_name is required: pass -e vm_name=<source VM name> (the wrapper
+          takes VM_NAME). There is deliberately no default.
+
     - name: Coordinate launches and image deletion
       ansible.builtin.import_tasks: tasks/lock-catalog-images.yml
 
@@ -477,8 +487,11 @@
           openstack_user_data and openstack_user_data_file are mutually
           exclusive - set at most one.
 
+    # User-data can carry passwords or tokens, and the wrapper runs with -v,
+    # which prints every set_fact result.
     - name: Read cloud-init user-data from a file
       when: openstack_user_data_file | length > 0
+      no_log: true
       ansible.builtin.set_fact:
         openstack_user_data: "{{ lookup('ansible.builtin.file', openstack_user_data_file) }}"
 
@@ -494,6 +507,7 @@
       when:
         - openstack_dhcp_user_data | bool
         - openstack_user_data | length == 0
+      no_log: true
       ansible.builtin.set_fact:
         openstack_user_data: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../examples/openstack-dhcp-user-data.yaml') }}"
 
@@ -883,6 +897,42 @@
               - --entry
               - "{{ catalog_entry_file.path }}"
           changed_when: true
+
+      # The server is already running, so a failed catalog write must not
+      # pass silently: no catalog record means no launch/reconcile tooling
+      # knows the server, and only -v output showed its ID. Keep the entry
+      # where the operator can append it once the cause is fixed.
+      rescue:
+        - name: Keep the unrecorded deployment entry for a manual append
+          ansible.builtin.copy:
+            content: "{{ openstack_deployment_entry | to_json }}\n"
+            dest: "{{ artifact_root }}/openstack-deployment-entry-{{ launch_result.server.id }}.json"
+            mode: "0600"
+          register: openstack_unrecorded_entry
+          # ignore_errors, not failed_when: false, so the message below knows
+          # whether the file exists.
+          ignore_errors: true
+
+        - name: Fail with the running server that has no catalog record
+          ansible.builtin.fail:
+            msg: >-
+              Server '{{ instance_name }}' (ID {{ launch_result.server.id }}) is
+              running in project '{{ openstack_target_project_name }}', but it
+              could not be recorded in {{ deployment_catalog_path }}:
+              {{ ((ansible_failed_result.stderr | default('', true))
+                  or (ansible_failed_result.msg | default('')))
+                 | trim | truncate(500) }}.
+              Fix the cause, then record it with:
+              python3 {{ (playbook_dir ~ '/../bin/append-deployment-catalog.py') | realpath }} --catalog
+              '{{ deployment_catalog_path }}' --entry
+              {{ ("'" ~ artifact_root ~ '/openstack-deployment-entry-' ~ launch_result.server.id ~ ".json'")
+                 if (openstack_unrecorded_entry is succeeded)
+                 else ('<file holding this entry: ' ~ (openstack_deployment_entry | to_json) ~ '>') }}
+              - or delete the server if it is not wanted: openstack server
+              delete {{ launch_result.server.id }} (and its data volumes
+              {{ data_volume_ids | default([]) | join(', ') or 'none' }}).
+              Do not rerun the launch first: it would refuse the existing
+              server name.
 
       always:
         - name: Remove temporary deployment catalog entry

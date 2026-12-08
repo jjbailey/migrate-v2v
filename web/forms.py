@@ -25,13 +25,13 @@ F = {
     "VM_NAME": Field("Source VM", required=True),
     "MIGRATION_ID": Field("Completed migration run"),
     "GUEST_PROBE": Field("Wait for SSH TCP port after launch", "boolean", "false",
-                          help="Checks TCP port 22 from this controller and records the result; it does not verify SSH authentication."),
+                         help="Checks TCP port 22 from this controller and records the result; it does not verify SSH authentication."),
     "VSPHERE_TARGET_VCENTER": Field("Source vCenter"),
     "VCENTER_DATACENTER": Field("Legacy datacenter override", help="Only used without a selected vCenter."),
     "VALIDATE_CERTS": Field("Validate vCenter certificates", "choice", choices=("", "true", "false")),
     "QUIESCE_SNAPSHOT": Field("Quiesce snapshot", "boolean", "true"),
     "PREFLIGHT_ONLY": Field("Preflight only", "boolean", "false",
-                             help="Checks source access, target permissions, and local space, then stops before migration setup."),
+                            help="Checks source access, target permissions, and local space, then stops before migration setup."),
     "REQUIRE_CBT": Field("Require source CBT", "boolean", "false",
                          help="Stop before transfer if Changed Block Tracking is unavailable."),
     "AWS_TARGET_PROJECT": Field("AWS account"),
@@ -45,7 +45,7 @@ F = {
     "COMPRESS": Field("Compress QCOW2 images", "boolean", "false"),
     "GUEST_CONVERT": Field("Convert guest for KVM", "boolean", "false"),
     "VIRTIO_WIN": Field("virtio-win ISO or directory", "path",
-                         help="Optional override. If blank, the stable ISO is downloaded to WEB_INPUT_DIR for Windows guest conversion."),
+                        help="Optional override. If blank, the stable ISO is downloaded to WEB_INPUT_DIR for Windows guest conversion."),
     "INSTANCE_NAME": Field("Instance name", help="Blank derives the name from the source VM."),
     "AWS_SUBNET_ID": Field("Subnet ID", required=True),
     "AWS_SECURITY_GROUPS_JSON": Field("Security groups", "json", "[]", help="JSON array of names or IDs; [] uses the VPC default."),
@@ -61,7 +61,7 @@ F = {
     "AZURE_ADMIN_USERNAME": Field("Admin username", default="azureuser", required=True),
     "AZURE_SSH_KEY_NAME": Field("Azure SSH key resource", default="cloud", required=True),
     "AZURE_SSH_KEY_FILE": Field("SSH public key file", "path",
-                                 help="Select an absolute file under WEB_INPUT_DIR."),
+                                help="Select an absolute file under WEB_INPUT_DIR."),
     "GCP_ZONE": Field("Zone", default="us-central1-a", required=True),
     "GCP_MACHINE_TYPE": Field("Machine type", default="e2-standard-2", required=True),
     "GCP_NETWORK": Field("Network", default="default", required=True),
@@ -70,10 +70,10 @@ F = {
     "GCP_NO_ADDRESS": Field("External IP", "boolean", "false"),
     "GCP_SSH_USER": Field("SSH metadata user", default="cloudinit"),
     "GCP_SSH_KEY_FILE": Field("SSH public key file", "path",
-                               help="Select an absolute file under WEB_INPUT_DIR."),
+                              help="Select an absolute file under WEB_INPUT_DIR."),
     "OS_FLAVOR": Field("Flavor", default="s1-8", required=True),
     "OS_KEY_NAME": Field("SSH key pair", default="cloud",
-                          help="Leave blank to omit keypair injection; the image or user-data must provide guest access."),
+                         help="Leave blank to omit keypair injection; the image or user-data must provide guest access."),
     "OS_NETWORK": Field("Network", default="Ext-Net", required=True),
     "OS_NETWORK_ID": Field("Network UUID"),
     "OS_NICS_JSON": Field("Custom NICs", "json", help="Optional JSON array; overrides network selection."),
@@ -84,10 +84,9 @@ F = {
     "OS_FIXED_IPS_JSON": Field("Fixed IP addresses", "json", help="Optional JSON array, one per NIC."),
     "OS_AUTO_IP": Field("Request floating IP", "boolean", "true"),
     "OS_CONFIG_DRIVE": Field("Attach config drive", "boolean", "false"),
-    "OS_DHCP_USER_DATA": Field("Use bundled DHCP user data", "boolean", "false"),
     "OS_USER_DATA": Field("Inline cloud-init user data", "textarea"),
     "OS_USER_DATA_FILE": Field("Cloud-init file path", "path",
-                                help="Select an absolute file under WEB_INPUT_DIR."),
+                               help="Select an absolute file under WEB_INPUT_DIR."),
 }
 
 def dialog_path(mode: str, cloud: str, method: str = "standard") -> Path:
@@ -116,16 +115,18 @@ def exported_fields(mode: str, cloud: str, method: str = "standard") -> tuple[st
         names = [n for n in names if n != "MIGRATE_TARGET_VAR"]
         if method != "vddk":
             names = [n for n in names if n not in ("BACKEND", "DISCARD_RUN_ID", "VCENTER_CA_BUNDLE",
-                                                  "COMPRESS", "GUEST_CONVERT", "VIRTIO_WIN", "REQUIRE_CBT")]
+                                                   "COMPRESS", "GUEST_CONVERT", "VIRTIO_WIN", "REQUIRE_CBT")]
         elif cloud != "openstack":
-            names = [n for n in names if n not in ("COMPRESS", "GUEST_CONVERT", "VIRTIO_WIN")]
+            names = [n for n in names if n not in (
+                "COMPRESS", "GUEST_CONVERT", "VIRTIO_WIN")]
     else:
         names = re.findall(r'"([A-Z_]+)=\$[A-Z_]+"', source)
         names += re.findall(r"printf 'export ([A-Z_]+)=", source)
     names = list(dict.fromkeys(n for n in names if n not in INFRA))
     missing = set(names) - F.keys()
     if missing:
-        raise ValueError(f"Add web field metadata for {path.name}: {sorted(missing)}")
+        raise ValueError(
+            f"Add web field metadata for {path.name}: {sorted(missing)}")
     if not names or "VM_NAME" not in names:
         raise ValueError(f"Could not parse dialog exports: {path}")
     return tuple(names)

@@ -53,6 +53,7 @@ MIGRATION = ROOT / "playbooks" / "tasks" / "migration"
 COMMON = MIGRATION / "common"
 OPENSTACK = MIGRATION / "openstack"
 PREFIX = "vm-openstack-vddk-123"
+THUMBPRINT = ":".join(["AB"] * 20)
 
 FAKE_IMAGE_MODULE = r'''#!/usr/bin/python
 # Fake openstack.cloud.image: Glance as a JSON file (FAKE_GLANCE_STATE).
@@ -463,6 +464,34 @@ class ResumeChecks:
         self.assertFalse(facts["snapshot_cleanup_required"])
         self.assert_discard_images(facts["images"])
 
+    def test_discard_of_a_deleted_vm_still_collects_the_images(self):
+        # A deleted VM took its snapshots with it; the discard must still find
+        # the run's images instead of failing on the missing VM.
+        self.set_vm(snapshots=[], vms=[])
+        self.set_glance(images={f"{PREFIX}-disk-0": {"id": "p", "status": "queued"},
+                                "someone-elses-image": {"id": "x", "status": "active"}})
+        played = self.resume(discard=True)
+        self.assertEqual(played.returncode, 0, played.stdout + played.stderr)
+        facts = json.loads(self.facts.read_text())
+        self.assertFalse(facts["snapshot_cleanup_required"])
+        self.assert_discard_images(facts["images"])
+        self.assertIn("snapshot 'migration-123' cannot be checked", self.output(played))
+        self.assertIn("govc snapshot.remove", self.output(played))
+
+    def test_a_resume_of_a_deleted_vm_is_still_refused(self):
+        self.set_vm(snapshots=[], vms=[])
+        played = self.resume()
+        self.assertNotEqual(played.returncode, 0)
+        self.assertIn("0 match(es)", self.output(played))
+
+    def test_a_discard_of_an_ambiguous_vm_is_still_refused(self):
+        # Several matches: a snapshot may exist on one of them, so the discard
+        # must not carry on as if the VM were gone.
+        self.set_vm(snapshots=["migration-123"], vms=["/DC/vm/a/my-vm", "/DC/vm/b/my-vm"])
+        played = self.resume(discard=True)
+        self.assertNotEqual(played.returncode, 0)
+        self.assertIn("2 match(es)", self.output(played))
+
     def test_discard_queues_the_retained_snapshot_for_removal(self):
         played = self.resume(discard=True)
         self.assertEqual(played.returncode, 0, played.stdout + played.stderr)
@@ -497,7 +526,7 @@ class BackendPinning:
         self.manifest = self.run_dir / "artifact-manifest.json"
         self.facts = self.tmp / "facts.json"
 
-    def select(self, recorded, requested="auto", plugin="loads"):
+    def select(self, recorded, requested="auto", plugin="loads", thumbprint=THUMBPRINT):
         manifest = {"disks": []}
         if recorded is not None:
             manifest["transfer_backend"] = recorded
@@ -508,7 +537,7 @@ class BackendPinning:
             "artifact_root": str(self.tmp), "vm_name": "my-vm",
             "vddk_backend": requested, "vddk_nbdkit_bin": str(self.nbdkit),
             "vddk_libdir": str(self.tmp / "no-such-libdir"),
-            "vddk_ca_bundle": "", "vddk_thumbprint": "AA", "validate_certs": False,
+            "vddk_ca_bundle": "", "vddk_thumbprint": thumbprint, "validate_certs": False,
             "vcenter_hostname": "vc.test",
         }
         tasks = [
@@ -561,11 +590,89 @@ class BackendPinning:
         self.assertNotEqual(played.returncode, 0)
         self.assertIn("records an unknown transfer_backend 'hotadd'", self.output(played))
 
+    def test_a_supplied_thumbprint_gets_the_same_format_check(self):
+        # A thumbprint passed with -e skips the read from vCenter, not the check.
+        for bad in ("AA", THUMBPRINT.lower(), THUMBPRINT.replace(":", ""), THUMBPRINT + ":00"):
+            with self.subTest(thumbprint=bad):
+                played = self.select("vddk", plugin="loads", thumbprint=bad)
+                self.assertNotEqual(played.returncode, 0)
+                self.assertIn("is not a SHA-1 certificate fingerprint", self.output(played))
+                self.assertFalse(self.facts.exists())
+
 class BackendPinningOpenStack(BackendPinning, ResumeTestCase):
     target = "openstack"
 
 class BackendPinningAzure(BackendPinning, ResumeTestCase):
     target = "azure"
+
+class CleanupOpenStack(ResumeTestCase):
+    """openstack/cleanup.yml and common/cleanup-vddk.yml after a failed run
+    and after a discard."""
+
+    def cleanup(self, discard, before=(), **overrides):
+        variables = {
+            "migration_target": "openstack", "export_format": "datastore",
+            "migration_succeeded": False, "migration_resume_mode": discard,
+            "migration_discard_only": discard, "discard_failed_artifacts": discard,
+            "migration_run_id": "123", "migration_run_dir": str(self.run_dir),
+            "migration_run_dir_derived": True,
+            "artifact_manifest_path": str(self.run_dir / "artifact-manifest.json"),
+            "catalog_entry_path": str(self.run_dir / "catalog-entry.json"),
+            "openstack_staging_dir": str(self.staging),
+            "openstack_image_prefix": PREFIX, "openstack_auth": {},
+            "openstack_region_name": "test", "openstack_convert_jobs": {},
+            "openstack_convert_poll_retries": 1, "openstack_convert_poll_delay": 1,
+            "openstack_uploaded_image_names": [],
+            "vm_name": "my-vm", "datacenter": "DC", "snapshot_name": "migration-123",
+            "snapshot_cleanup_required": False, "vddk_socket_dir": str(self.sockets),
+            **overrides,
+        }
+        tasks = [*before,
+                 {"ansible.builtin.import_tasks": str(OPENSTACK / "cleanup.yml")},
+                 {"ansible.builtin.import_tasks": str(COMMON / "cleanup-vddk.yml")}]
+        # cleanup-vddk.yml names the repository's migration_run action.
+        return self.play(tasks, variables,
+                         ANSIBLE_ACTION_PLUGINS=str(ROOT / "playbooks/action_plugins"))
+
+    def test_a_failed_run_keeps_its_manifest_but_not_its_staged_disks(self):
+        (self.run_dir / "artifact-manifest.json").write_text("{}")
+        for name in ("disk-0.qcow2", "disk-1.qcow2.tmp"):
+            (self.staging / name).write_bytes(b"x")
+        # An earlier, killed attempt's socket directory, known from the record.
+        earlier = Path(tempfile.mkdtemp(prefix=".vddk-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, earlier, True)
+        record = self.run_dir / "vddk-socket-dirs.json"
+        record.write_text(json.dumps([str(earlier)]))
+        played = self.cleanup(discard=False, vddk_previous_socket_dirs=[str(earlier)],
+                              vddk_socket_record_path=str(record))
+        self.assertEqual(played.returncode, 0, played.stdout + played.stderr)
+        self.assertEqual(list(self.staging.iterdir()), [])
+        self.assertTrue((self.run_dir / "artifact-manifest.json").exists())
+        self.assertIn("-e resume_run_id=123", self.output(played))
+        self.assertFalse(earlier.exists())
+        self.assertFalse(self.sockets.exists())
+        self.assertFalse(record.exists())
+
+    def test_discard_of_a_deleted_vm_removes_the_images_and_run_directory(self):
+        (self.run_dir / "artifact-manifest.json").write_text("{}")
+        self.set_vm(snapshots=[], vms=[])
+        self.set_glance(images={f"{PREFIX}-disk-0": {"id": "a", "status": "active"},
+                                "someone-elses-image": {"id": "x", "status": "active"}})
+        lookups = [
+            {"ansible.builtin.import_tasks": str(COMMON / "resume-vddk.yml")},
+            {"ansible.builtin.set_fact": {"discard_lookup_complete": True}},
+        ]
+        # No backend, thumbprint or nbdkit: a discard reads no disks.
+        played = self.cleanup(
+            discard=True, before=lookups,
+            govc_bin=str(self.govc), govc_url="https://vc.test/sdk", govc_username="u",
+            govc_password="p", govc_insecure="1",
+            stdin_env_bin=str(ROOT / "bin/exec-with-stdin-env.sh"))
+        self.assertEqual(played.returncode, 0, played.stdout + played.stderr)
+        self.assertEqual(list(self.glance()["images"]), ["someone-elses-image"])
+        self.assertFalse(self.run_dir.exists())
+        self.assertIn(f"Discarded run 123: removed {self.run_dir}", self.output(played))
+        self.assertIn("source VM 'my-vm' was not found", self.output(played))
 
 if __name__ == "__main__":
     unittest.main()

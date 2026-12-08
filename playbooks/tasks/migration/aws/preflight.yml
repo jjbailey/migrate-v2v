@@ -44,6 +44,26 @@
   amazon.aws.s3_bucket_info:
     name: "{{ s3_bucket }}"
     region: "{{ aws_region }}"
+    bucket_facts:
+      bucket_location: true
+    transform_location: true
   register: aws_staging_bucket_info
   failed_when: aws_staging_bucket_info.buckets | length == 0
+
+# VM Import reads the image from a bucket in the import region. A bucket
+# elsewhere fails ImportImage only after the export and the full upload. A
+# location the caller may not read comes back empty and is not judged here.
+- name: Confirm the S3 staging bucket is in the import region
+  vars:
+    aws_staging_bucket_location: >-
+      {{ ((aws_staging_bucket_info.buckets | first).bucket_location | default({}, true)).LocationConstraint
+         | default('', true) | regex_replace('^EU$', 'eu-west-1') }}
+  ansible.builtin.assert:
+    that:
+      - aws_staging_bucket_location | length == 0 or aws_staging_bucket_location == aws_region
+    fail_msg: >-
+      S3 bucket {{ s3_bucket }} is in {{ aws_staging_bucket_location }}, but the
+      import runs in {{ aws_region }}. VM Import needs the bucket in the import
+      region: use a bucket there or change aws_region for this project.
+    quiet: true
 

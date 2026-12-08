@@ -46,6 +46,11 @@ azure-mgmt-storage==25.0.0
 azure-mgmt-trafficmanager==1.1.0
 azure-mgmt-web==7.3.1
 azure-nspkg==3.0.2
-azure-storage-blob==12.23.0b1
+# azure.azcollection 4.1.0's requirements.txt pins the 12.23.0b1 pre-release;
+# 12.23.0 is the stable release of the same line, with the same dependency
+# ranges (azure-core>=1.30.0, cryptography, isodate, typing-extensions), so the
+# image uses it. Host installs from the collection's own file still get the
+# beta, since a constraint cannot override that == pin.
+azure-storage-blob==12.23.0
 azure-storage-file-share==12.24.0
 msgraph-sdk==1.6.0

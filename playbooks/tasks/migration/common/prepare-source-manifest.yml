@@ -153,6 +153,10 @@
     - migration_target == 'openstack'
     - not (openstack_guest_convert | default(false) | bool)
 
+- name: Refuse a Windows guest for Azure
+  ansible.builtin.include_tasks: ../azure/refuse-windows.yml
+  when: migration_target == 'azure'
+
 - name: Check the guest conversion prerequisites
   ansible.builtin.include_tasks: ../openstack/guest-convert-check-vddk.yml
   when:

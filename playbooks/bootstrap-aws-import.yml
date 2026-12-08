@@ -50,6 +50,64 @@
         region: "{{ aws_region }}"
         state: present
 
+    # An interrupted multi-GB `aws s3 cp` leaves its uploaded parts in the
+    # bucket, billed but not listed as objects. A lifecycle rule aborts them
+    # after a week. An existing lifecycle configuration is never replaced:
+    # without an abort rule, the bootstrap only says so. amazon.aws has no
+    # lifecycle module, so this goes through the aws CLI, with the keys on
+    # stdin as in aws/import.yml.
+    - name: Read the staging bucket's lifecycle configuration
+      ansible.builtin.command:
+        stdin: "{{ aws_cli_stdin }}"
+        argv: >-
+          {{ (['env', '-u', 'AWS_SESSION_TOKEN'] if aws_has_keys | bool else [])
+             + [playbook_dir ~ '/../bin/exec-with-stdin-env.sh',
+                'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', '--',
+                'aws', 's3api', 'get-bucket-lifecycle-configuration',
+                '--bucket', s3_bucket, '--region=' ~ aws_region, '--output=json'] }}
+      register: aws_bucket_lifecycle
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Abort incomplete multipart uploads in the staging bucket after 7 days
+      ansible.builtin.command:
+        stdin: "{{ aws_cli_stdin }}"
+        argv: >-
+          {{ (['env', '-u', 'AWS_SESSION_TOKEN'] if aws_has_keys | bool else [])
+             + [playbook_dir ~ '/../bin/exec-with-stdin-env.sh',
+                'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', '--',
+                'aws', 's3api', 'put-bucket-lifecycle-configuration',
+                '--bucket', s3_bucket, '--region=' ~ aws_region,
+                '--lifecycle-configuration',
+                {'Rules': [{'ID': 'migrate-v2v-abort-incomplete-multipart-uploads',
+                            'Status': 'Enabled', 'Filter': {},
+                            'AbortIncompleteMultipartUpload': {'DaysAfterInitiation': 7}}]} | to_json] }}
+      register: aws_bucket_lifecycle_put
+      changed_when: aws_bucket_lifecycle_put.rc == 0
+      failed_when: false
+      no_log: true
+      when:
+        - aws_bucket_lifecycle.rc != 0
+        - "'NoSuchLifecycleConfiguration' in (aws_bucket_lifecycle.stderr | default(''))"
+
+    - name: Report a lifecycle rule the bootstrap did not set
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'Could not set' if (aws_bucket_lifecycle_put.rc | default(0)) != 0
+             else 'Did not change' }} the lifecycle configuration of {{ s3_bucket }}.
+          Add an AbortIncompleteMultipartUpload rule by hand so an interrupted
+          OVA upload does not leave billed parts behind.
+          {{ ('Detail: ' ~ ((aws_bucket_lifecycle_put.stderr | default(''))
+                            or (aws_bucket_lifecycle.stderr | default(''))) | trim)
+             if ((aws_bucket_lifecycle_put.stderr | default('')) or (aws_bucket_lifecycle.stderr | default(''))) else '' }}
+      when: >-
+        (aws_bucket_lifecycle_put is not skipped and aws_bucket_lifecycle_put.rc != 0)
+        or (aws_bucket_lifecycle.rc == 0
+            and 'AbortIncompleteMultipartUpload' not in (aws_bucket_lifecycle.stdout | default('')))
+        or (aws_bucket_lifecycle.rc != 0
+            and 'NoSuchLifecycleConfiguration' not in (aws_bucket_lifecycle.stderr | default('')))
+
     - name: Ensure the vmimport role exists (trust policy for vmie.amazonaws.com)
       amazon.aws.iam_role:
         name: "{{ vmimport_role_name }}"

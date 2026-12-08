@@ -3,10 +3,11 @@
 # vim: set tabstop=2 shiftwidth=2 expandtab:
 
 # Best-effort cleanup for Azure-owned artifacts. A managed image or snapshot
-# holds its own copy of the disk, so the staged VHD blobs are removed once the
-# run succeeded (or was explicitly discarded); a failed run keeps them so a
-# resume can reuse them, like the GCS staging objects. Images and snapshots
-# are only removed on an explicit discard of a failed run.
+# holds its own copy of the disk, and a resume uploads every disk it still
+# needs again (import-disk.yml, force: true), so the staged VHD blobs are
+# never reused and are removed however the run ended. Images and snapshots
+# are only removed on an explicit discard of a failed run; a resume reuses
+# them.
 
 # A failed upload can leave the next disk's conversion running in the
 # background (import-disk.yml starts it before uploading). Wait for every
@@ -26,6 +27,35 @@
   when: not (migration_succeeded | default(false) | bool)
   failed_when: false
 
+# This attempt's lists miss what an earlier attempt of a resumed run created,
+# and a resume that fails early never builds them. A discard therefore finds
+# the run's images, snapshots and staged blobs by the names its run ID fixes,
+# as the datastore-direct discard does (which has already run that lookup).
+- name: Find everything this run left in Azure for the discard
+  when:
+    - not (migration_succeeded | default(false) | bool)
+    - discard_failed_artifacts | bool
+    - not (discard_lookup_complete | default(false) | bool)
+    - azure_image_prefix is defined
+    - azure_module_defaults is defined
+  block:
+    - name: List the run's images, snapshots and staged blobs by name
+      ansible.builtin.include_tasks: discard-vddk.yml
+  rescue:
+    # common/cleanup.yml keeps the run directory, so the discard can rerun.
+    - name: Mark the discard incomplete
+      ansible.builtin.set_fact:
+        migration_discard_incomplete: true
+
+    - name: Report a discard that could not list the run's Azure resources
+      ansible.builtin.debug:
+        msg: >-
+          The discard could not list this run's images, snapshots or staged
+          blobs in resource group {{ azure_resource_group }}, so some may
+          remain; the run directory was kept. Run the discard again, or remove
+          resources named {{ azure_image_prefix }}-disk-N and blobs under
+          {{ azure_blob_prefix }}/ by hand.
+
 - name: Clean up Azure resources
   module_defaults:
     group/azure.azcollection.all: "{{ azure_module_defaults | default({}) }}"
@@ -40,11 +70,10 @@
       loop: "{{ azure_blob_names | default([]) }}"
       loop_control:
         label: "{{ item }}"
-      when: (migration_succeeded | default(false) | bool) or (discard_failed_artifacts | bool)
       register: azure_blob_remove
       # ignore_errors rather than failed_when: false, so a discard can count
-      # each blob it could not remove (below). After a successful migration
-      # a leftover blob is only reported.
+      # each blob it could not remove (below). Otherwise a leftover blob is
+      # only reported.
       ignore_errors: true
 
     - name: Report staged VHD blobs that could not be removed
@@ -57,19 +86,7 @@
       loop_control:
         label: "{{ item.item }}"
       when:
-        - (migration_succeeded | default(false) | bool) or (discard_failed_artifacts | bool)
         - item.failed | default(false) | bool or (item.msg | default('') | length > 0)
-
-    - name: Report retained VHD blobs for a failed run
-      ansible.builtin.debug:
-        msg: >-
-          Migration did not complete. Staged blobs were retained in container
-          {{ azure_storage_container }} under {{ azure_blob_prefix | default('') }}
-          for debugging; a resume re-uploads or reuses them.
-      when:
-        - azure_blob_names | default([]) | length > 0
-        - not (migration_succeeded | default(false) | bool)
-        - not (discard_failed_artifacts | bool)
 
     # A resumed run reuses images and snapshots an earlier attempt created
     # (azure_reused_*_names); a discard removes those along with this

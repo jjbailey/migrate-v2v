@@ -145,9 +145,12 @@ class VaultHelperPathTests(unittest.TestCase):
             stub = stub_bin / "ansible-vault"
             stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {record}\n')
             stub.chmod(0o755)
+            # edit-vault.sh refuses a VAULT_PASSWORD_FILE that is missing or empty.
+            password = Path(tmp, "vault-pass")
+            password.write_text("test\n")
             run_env = {"PATH": f"{stub_bin}:/usr/bin:/bin", "HOME": tmp,
                        "DIB7_VENV_BIN": str(stub_bin),
-                       "VAULT_PASSWORD_FILE": "/dev/null", **env}
+                       "VAULT_PASSWORD_FILE": str(password), **env}
             subprocess.run([str(ROOT / "bin/aws-vault.sh")], env=run_env,
                            stdin=subprocess.DEVNULL, capture_output=True,
                            check=False, timeout=60)
@@ -162,6 +165,26 @@ class VaultHelperPathTests(unittest.TestCase):
             self.assertEqual(
                 self.vault_used({"ARTIFACT_ROOT": root, "MIGRATE_V2V_VAULT_DIR": str(other)}),
                 other / "aws.yml")
+
+class OpenVddkArchiveTests(unittest.TestCase):
+
+    def test_kit_lib64_link_may_be_spelled_dot_slash_lib(self):
+        import tarfile
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            kit = tmp / "src" / "kit"
+            (kit / "lib").mkdir(parents=True)
+            (kit / "lib" / "libvixDiskLib.so.8").write_bytes(b"library")
+            (kit / "lib64").symlink_to("./lib")
+            archive = tmp / "kit.tar.gz"
+            with tarfile.open(archive, "w:gz") as package:
+                package.add(kit, arcname="kit")
+            work = tmp / "work"
+            work.mkdir()
+            target = tmp / "openvddk"
+            install_openvddk.install_archive(archive, target, work)
+            self.assertEqual(os.readlink(target / "lib64"), "./lib")
+            self.assertTrue((target / "lib64" / "libvixDiskLib.so.8").is_file())
 
 if __name__ == "__main__":
     unittest.main()

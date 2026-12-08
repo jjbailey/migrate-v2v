@@ -5,6 +5,7 @@
 """Focused tests for catalog validation, OVA inspection, and reconcile guards."""
 
 import importlib.util
+import contextlib
 import io
 import os
 import json
@@ -466,6 +467,18 @@ class RegressionTests(unittest.TestCase):
             connection, *catalogs, {"p"}, "RegionTwo")
         self.assertEqual(len(stale), 1)
 
+    def test_openstack_reconcile_keeps_a_partly_missing_migration(self):
+        entry = {"target_platform": "openstack", "status": "completed",
+                 "clone_name": "c1", "openstack_project": "p",
+                 "openstack_image_ids": ["boot", "data"]}
+        connection = SimpleNamespace(
+            get_image=lambda image_id: {"id": image_id} if image_id == "boot" else None)
+        catalogs = ({"migrations": [entry]}, {"deployments": []})
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            stale, _ = reconcile.find_missing_resources(connection, *catalogs, {"p"}, None)
+        self.assertEqual(stale, [])
+        self.assertIn("keeping migration c1: 1 of 2 images are gone", stderr.getvalue())
+
     def test_openstack_project_groups_skip_rows_without_identity(self):
         migrations = {"migrations": [
             {"target_platform": "openstack", "vm_name": "legacy"},
@@ -519,6 +532,44 @@ class RegressionTests(unittest.TestCase):
             self.assertIsNone(lookup.latest_migration(path, "v", "gcp"))
             self.assertIsNone(lookup.latest_migration(path, "w", "gcp"))
             self.assertEqual(lookup.latest_migration(path, "x", "gcp")["id"], "good")
+
+    def test_latest_migration_rejects_non_object_rows(self):
+        import lookup_migration_common as lookup
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "c.json"
+            path.write_text(json.dumps({"schema_version": 1, "migrations": ["row"]}))
+            with self.assertRaisesRegex(ValueError, "JSON object"):
+                lookup.latest_migration(path, "v", "gcp")
+            result = subprocess.run(
+                [sys.executable, "-I", str(ROOT / "bin" / "lookup-migration-gcp.py"),
+                 "--catalog", str(path), "--vm-name", "v"],
+                capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("JSON object", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+
+    def test_empty_project_is_no_filter_in_every_lookup(self):
+        for filename, name, attribute in (
+                ("lookup-migration-ami.py", "lookup_ami", "region_filter"),
+                ("lookup-migration-azure.py", "lookup_azure", "project_filter"),
+                ("lookup-migration-gcp.py", "lookup_gcp", "project_filter"),
+                ("lookup-migration-openstack.py", "lookup_openstack", "project_filter")):
+            with self.subTest(script=filename):
+                make_filter = getattr(load_script(filename, name), attribute)
+                for project in (None, "", "  "):
+                    self.assertIsNone(make_filter(SimpleNamespace(project=project, region=None)))
+
+    def test_azure_lookup_region_ignores_case_and_spaces(self):
+        lookup = load_script("lookup-migration-azure.py", "lookup_azure")
+        accept = lookup.project_filter(SimpleNamespace(project=None, region="West US 2"))
+        self.assertTrue(accept({"azure_location": "westus2"}))
+        self.assertFalse(accept({"azure_location": "eastus"}))
+
+    def test_validate_timestamp_accepts_what_parse_timestamp_accepts(self):
+        for value in ("2026-01-01T10:00:00Z", " 2026-01-01T10:00:00Z\n"):
+            with self.subTest(value=value):
+                self.assertIsNotNone(catalog_common.parse_timestamp(value))
+                catalog_common.validate_timestamp(value, "migrated_at")
 
     def test_aws_reconcile_scope_ignores_other_accounts_malformed_rows(self):
         migrations = {"migrations": [
@@ -638,6 +689,24 @@ class ReviewFixTests(unittest.TestCase):
             {"migrations": [{"target_platform": "aws", "vm_name": "old"}, scoped]},
             {"deployments": []})
         self.assertEqual((regions, accounts), ({"us-west-2"}, {"111"}))
+
+    def test_aws_disabled_ami_is_not_missing(self):
+        calls = []
+
+        class Client:
+            def __init__(self, images):
+                self.images = images
+
+            def describe_images(self, **kwargs):
+                calls.append(kwargs)
+                return {"Images": self.images}
+
+        self.assertFalse(reconcile_aws.resource_missing(
+            Client([{"ImageId": "ami-1", "State": "disabled"}]), "image", "ami-1", {}))
+        self.assertTrue(calls[0]["IncludeDisabled"])
+        self.assertTrue(reconcile_aws.resource_missing(
+            Client([{"ImageId": "ami-1", "State": "deregistered"}]), "image", "ami-1", {}))
+        self.assertTrue(reconcile_aws.resource_missing(Client([]), "image", "ami-1", {}))
 
     def test_aws_find_missing_skips_accountless_rows(self):
         class Session:

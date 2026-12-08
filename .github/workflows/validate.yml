@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+  # Weekly, for the container-image job below (validate runs too).
+  schedule:
+    - cron: "23 5 * * 1"
 
 permissions:
   contents: read
@@ -13,10 +16,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
 
@@ -25,8 +28,33 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes shellcheck
 
-      - name: Install pinned Python requirements
-        run: python -m pip install -r requirements.txt
+      # The hash-locked set the container installs: requirements.txt plus the
+      # container's Azure SDK set, every transitive dependency pinned.
+      - name: Install hash-locked Python requirements
+        run: python -m pip install --require-hashes -r requirements-container-lock.txt
+
+      # Catch a requirements bump that was not carried into the lock file.
+      - name: Check the lock file matches the requirements pins
+        run: |
+          python - << 'EOF'
+          import re
+          import sys
+
+          def pins(path):
+              found = {}
+              for line in open(path, encoding="utf-8"):
+                  match = re.match(r"([A-Za-z0-9_.-]+)==([^\s;\\]+)", line)
+                  if match:
+                      found[re.sub(r"[-_.]+", "-", match[1]).lower()] = match[2]
+              return found
+
+          lock = pins("requirements-container-lock.txt")
+          stale = [f"{name}=={version} (lock has {lock.get(name)})"
+                   for path in ("requirements.txt", "requirements-container-azure.txt")
+                   for name, version in pins(path).items() if lock.get(name) != version]
+          if stale:
+              sys.exit("requirements-container-lock.txt is stale; regenerate it (see its header):\n  " + "\n  ".join(stale))
+          EOF
 
       # A lint tool for tests/validate.sh, kept out of requirements.txt so it
       # stays out of the container image.
@@ -38,3 +66,32 @@ jobs:
 
       - name: Run repository validation gate
         run: ./tests/validate.sh
+
+  # Build the Dockerfile (no push) so a broken package pin, checksum, or build
+  # step shows up before an operator's build. It downloads the Ubuntu snapshot
+  # packages, gcloud, and the AWS CLI, compiles govc and the nbdkit VDDK
+  # plugin, and builds the libguestfs appliance: no secrets or KVM, but too
+  # heavy for every push, so it runs weekly and on demand.
+  container-image:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      # The build stages and the appliance need several GB of scratch space.
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Build the container image
+        run: docker build --tag migrate-v2v:ci .
+
+      # The image's default USER must be unprivileged and still able to
+      # extract the libguestfs appliance into /tmp.
+      - name: Smoke-test the image as its default user
+        run: >-
+          docker run --rm migrate-v2v:ci bash -c
+          'test "$(id -u)" = 10001 && test -e /tmp/libguestfs-appliance/.extracted && ansible-playbook --version > /dev/null'

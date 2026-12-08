@@ -12,8 +12,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from catalog_common import (add_reconcile_args, read_reconciliation_catalogs,
-                            remove_deployment_entries, remove_migration_entries)
+from catalog_common import (add_reconcile_args, keep_partly_missing_migration,
+                            read_reconciliation_catalogs, remove_deployment_entries,
+                            remove_migration_entries)
 from vault_common import (default_vault_path, environment_source, match_project,
                           vault_projects)
 
@@ -172,7 +173,7 @@ def find_missing_resources(session, project_id, migration_catalog, deployment_ca
             url = f"{COMPUTE_API}/{project_id}/global/images/{image_name}"
             if get_resource(session, url, image_cache) is None:
                 missing.append(image_name)
-        if missing:
+        if missing and not keep_partly_missing_migration(entry, missing, image_names):
             stale_migrations.append((entry, missing))
 
     for entry in deployment_catalog["deployments"]:

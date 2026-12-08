@@ -301,8 +301,7 @@ class HttpTests(unittest.TestCase):
                 handler.do_GET()
                 self.assertIn("Sign in", handler.wfile.getvalue().decode())
                 csrf = "test-csrf"
-                session = app.sign({"user": "operator", "auth": hashlib.sha256(stored.encode()).hexdigest(),
-                                    "csrf": csrf, "exp": int(time.time()) + 600})
+                session = app.session_token("operator", stored, csrf, time.time() + 600)
                 handler.headers["Cookie"] = "session=" + session
                 handler.wfile = io.BytesIO()
                 handler.path = "/"

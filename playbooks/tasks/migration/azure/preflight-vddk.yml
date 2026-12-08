@@ -9,6 +9,10 @@
 - name: Run the Azure preflight checks
   ansible.builtin.import_tasks: preflight.yml
 
+# A discard (migration_discard_only) reads no disks, so it skips the backend
+# checks, the OpenVDDK auto-install and the thumbprint read, as
+# openstack/preflight-vddk.yml does.
 - name: Check nbdkit and choose the disk backend
   ansible.builtin.import_tasks: ../common/select-backend-vddk.yml
+  when: not (migration_discard_only | default(false) | bool)
 

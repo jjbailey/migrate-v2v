@@ -29,7 +29,8 @@
     - vars/paths.yml
 
   vars:
-    vm_name: "my-vm"
+    # The source VM whose migration to launch; required (no placeholder).
+    vm_name: ""
     instance_name: ""
     azure_vm_size: "Standard_B2s_v2"
     azure_os_disk_type: "StandardSSD_LRS"
@@ -65,6 +66,14 @@
     deployment_catalog_path: "{{ catalog_dir }}/deployment-catalog.json"
 
   tasks:
+    - name: Require the source VM name
+      ansible.builtin.assert:
+        that:
+          - vm_name | string | trim | length > 0
+        fail_msg: >-
+          vm_name is required: set VM_NAME (bin/launch-azure-instance.sh) or
+          pass -e vm_name=<source VM> naming the migrated VM to launch.
+
     - name: Coordinate launches and image deletion
       ansible.builtin.import_tasks: tasks/lock-catalog-images.yml
 

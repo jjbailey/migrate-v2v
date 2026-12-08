@@ -56,7 +56,7 @@
       - "{{ vddk_install_dir_effective }}"
   register: vddk_install_result
   failed_when: false
-  changed_when: "'Installed OpenVDDK ' in (vddk_install_result.stdout | default(''))"
+  changed_when: "'Installed the latest OpenVDDK ' in (vddk_install_result.stdout | default(''))"
   when:
     - vddk_backend in ['auto', 'vddk']
     - "'cannot open plugin' not in (nbdkit_vddk_check.stderr | default(''))"
@@ -299,6 +299,21 @@
       {{ 'Install its CA on this host or pass it as -e vddk_ca_bundle=<PEM>, set validate_certs=false for this vCenter, or pass -e vddk_thumbprint=<SHA-1>.'
          if (validate_certs | bool) else 'Check that the host answers on port 443.' }}
   when: vcenter_thumbprint is not skipped
+
+# A thumbprint passed with -e is used as given, so it gets the same format
+# check as one read above: a typo would otherwise surface only when
+# VixDiskLib refuses the connection, as a less obvious nbdkit error.
+- name: Fail if the supplied vCenter thumbprint is not a SHA-1 fingerprint
+  ansible.builtin.assert:
+    that: vddk_thumbprint | string is match('^([0-9A-F]{2}:){19}[0-9A-F]{2}$')
+    fail_msg: >-
+      vddk_thumbprint '{{ vddk_thumbprint }}' is not a SHA-1 certificate
+      fingerprint: 20 upper-case hex byte pairs separated by colons, as
+      openssl x509 -noout -fingerprint -sha1 prints it
+      (AA:BB:...:FF). Leave it empty to read it from {{ vcenter_hostname }}.
+  when:
+    - vddk_backend_effective == 'vddk'
+    - vddk_thumbprint | length > 0
 
 - name: Record the vCenter thumbprint
   ansible.builtin.set_fact:

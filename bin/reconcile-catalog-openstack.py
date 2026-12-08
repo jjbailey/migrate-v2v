@@ -7,19 +7,23 @@
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 
-from catalog_common import (add_reconcile_args, read_reconciliation_catalogs,
-                            remove_deployment_entries, remove_migration_entries)
-from vault_common import (default_vault_path, environment_source, match_project,
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from catalog_common import (add_reconcile_args, keep_partly_missing_migration,  # noqa: E402
+                            read_reconciliation_catalogs, remove_deployment_entries,
+                            remove_migration_entries)
+from vault_common import (default_vault_path, environment_source, match_project,  # noqa: E402
                           vault_projects)
 
-import keystoneauth1.exceptions
-import openstack
+import keystoneauth1.exceptions  # noqa: E402
+import openstack  # noqa: E402
 
-def validate_openstack_environment(cloud):
+def validate_openstack_environment():
     """Fail with actionable credentials guidance before connecting to OpenStack."""
-    if cloud or os.environ.get("OS_CLOUD"):
+    if os.environ.get("OS_CLOUD"):
         return
 
     required = {
@@ -279,7 +283,7 @@ def find_missing_resources(connection, migration_catalog, deployment_catalog, pr
                 connection.get_image, image_id, image_cache
             )
         ]
-        if missing:
+        if missing and not keep_partly_missing_migration(entry, missing, image_ids):
             stale_migrations.append((entry, missing))
 
     for entry in deployment_catalog["deployments"]:
@@ -385,7 +389,7 @@ def connect_for(load_projects, vault, wanted, region_name, cloud=None):
     if cloud:
         return openstack.connect(cloud=cloud, region_name=region_name), f"cloud {cloud}"
     if os.environ.get("OS_CLOUD") or os.environ.get("OS_AUTH_URL"):
-        validate_openstack_environment(None)
+        validate_openstack_environment()
         return (openstack.connect(region_name=region_name),
                 environment_source("OS_* environment", vault))
     key, auth = match_project(load_projects(), wanted, ("project_name", "project_id"))
@@ -418,11 +422,14 @@ def main():
         "$ARTIFACT_ROOT/vaults/openstack.yml)",
     )
     parser.add_argument(
-        "--region-name",
+        "--region-name", "--region", dest="region_name",
         help="OpenStack region; inferred when the catalogs contain one region, "
              "and the credentials' default when they record none",
     )
-    parser.add_argument("--project-id")
+    parser.add_argument(
+        "--project-id",
+        help="OpenStack project ID or name; verify and reconcile only this project",
+    )
     args = parser.parse_args()
 
     migration_catalog, deployment_catalog = read_reconciliation_catalogs(

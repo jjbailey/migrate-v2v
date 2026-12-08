@@ -30,9 +30,10 @@ def project_filter(args):
     recorded for a different region. Rows written before openstack_region
     existed stay eligible, matching how reconcile treats those legacy rows.
     """
-    wanted_project = None if args.project is None else str(args.project).strip()
-    wanted_region = None if not getattr(args, "region", None) else str(args.region).strip()
-    if wanted_project is None and not wanted_region:
+    # An empty --project or --region means no filter, as in every lookup.
+    wanted_project = str(args.project or "").strip() or None
+    wanted_region = str(getattr(args, "region", None) or "").strip() or None
+    if wanted_project is None and wanted_region is None:
         return None
 
     def accept(entry):

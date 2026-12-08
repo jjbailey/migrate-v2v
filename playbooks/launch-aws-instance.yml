@@ -23,7 +23,8 @@
     - vars/aws-common.yml
 
   vars:
-    vm_name: "my-vm"
+    # The source VM whose migration to launch; required (no placeholder).
+    vm_name: ""
     ami_id: ""
 
     instance_type: "t3.medium"
@@ -45,6 +46,14 @@
     deployment_catalog_path: "{{ catalog_dir }}/deployment-catalog.json"
 
   tasks:
+    - name: Require the source VM name
+      ansible.builtin.assert:
+        that:
+          - vm_name | string | trim | length > 0
+        fail_msg: >-
+          vm_name is required: set VM_NAME (bin/launch-aws-instance.sh) or
+          pass -e vm_name=<source VM> naming the migrated VM to launch.
+
     - name: Coordinate launches and image deletion
       ansible.builtin.import_tasks: tasks/lock-catalog-images.yml
 

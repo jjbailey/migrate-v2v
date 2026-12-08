@@ -75,18 +75,37 @@ Then put HTTPS in front of it with Caddy ([caddy.md](caddy.md)); for testing,
 
 The site's local accounts use 3 to 32 character usernames and 12 to 16384
 character passwords stored as salted scrypt hashes, signed HttpOnly sessions,
-and CSRF tokens. Sign-in limits each account from one client IP to 10 attempts
-and each client IP to 30 attempts in five minutes, with at most four password
-hashes running at once. Manage accounts with `python3 web/app.py user add NAME`
+and CSRF tokens. Sign-in allows 10 failed attempts per account in five
+minutes from any address, and 30 per client address, with at most four
+password hashes running at once. Because the account limit does not depend on
+the address, anyone who can reach the sign-in page can lock a known account
+out for five minutes. The client address comes from Caddy's
+`X-Forwarded-For` only when the connection comes from an address in
+`WEB_TRUSTED_PROXIES` (comma-separated IPs or CIDRs, default
+`127.0.0.0/8,::1`); an invalid value stops the controller at startup. On a
+host install, local users of the controller host connect from loopback too and
+can set that header, which moves them between per-address counts but not past
+the per-account limit.
+
+Signing out ends every session of that user, in every browser: each user has a
+session generation, kept in `WEB_STATE_DIR/session-generations.json`, that
+sign-out advances. After upgrading to this version everyone signs in once
+again. `GET /healthz` needs no sign-in and returns only `ok`; the Compose
+healthcheck uses it. Manage accounts with `python3 web/app.py user add NAME`
 (also resets a password), `user delete NAME`, and `user list`. In Docker, run
 the same commands in the controller service (see [docker.md](docker.md#setup)).
 
 Jobs are stored in `WEB_STATE_DIR/jobs.sqlite3` and processed one at a time.
 `WEB_STATE_DIR` defaults to `ARTIFACT_ROOT/web-state`
 (`/work/migrate-v2v/web-state`).
-Job output is stored in mode `0600` log files there. A running job stopped
-by a controller shutdown or restart is marked **interrupted** and is never
-rerun automatically. Review its log and cloud state before submitting another
+Job output is stored in mode `0600` log files there. On shutdown a running
+job gets `WEB_STOP_TIMEOUT` seconds (default 90, 5 to 3600) to clean up after
+SIGTERM before it is killed; keep that below the container's
+`stop_grace_period` (2 minutes in `compose.yaml`) or the unit's
+`TimeoutStopSec`. A running job stopped by a controller shutdown or restart is
+marked **interrupted** and is never rerun automatically.
+`WEB_MAX_REQUEST_THREADS` (default 64, 8 to 256) caps how many HTTP requests
+the controller serves at once; jobs still run one at a time. Review its log and cloud state before submitting another
 operation. A queued job can be cancelled from its job page before the worker
 claims it. Running jobs cannot be cancelled in the UI because terminating a
 migration may leave cloud resources before cleanup runs. The site does not
@@ -94,7 +113,16 @@ offer arbitrary shell arguments or a terminal.
 
 The **Maintenance** page shows concise migration and launch catalog entries
 grouped by cloud provider in a print-friendly view, with a separate option
-to inspect both catalog files as raw JSON. It can also clear finished job
+to inspect both catalog files as raw JSON. In **Catalog**, choose **Remove
+record** on a migration or launch panel, review the record, and confirm.
+This removes the catalog record without deleting cloud resources. A
+migration record cannot be removed while its image set is marked retained,
+is being deleted, or has an image deletion queued. For a completed migration
+the confirmation page warns that its images may still exist: removing the
+record drops them from the **Image inventory** and every lookup, so delete
+them there first if they should go too.
+
+**Maintenance** can also clear finished job
 records and their output logs. Jobs awaiting recovery or interruption review
 are retained, as are failed or interrupted image deletions whose set is still
 incomplete. **Manage failed jobs** uses the saved run ID and local
@@ -110,7 +138,7 @@ artifacts, then use **Mark reviewed** to allow its history to be cleared.
 
 ### Manage migration images
 
-The fourth Maintenance panel lists migration image sets and the launches
+The **Image inventory** panel on the Maintenance page lists migration image sets and the launches
 recorded for each. **Retain** protects a set from deletion in the controller.
 **Allow deletion** removes that protection. Image sets stay available until an
 operator reviews their destination and resource IDs and confirms deletion.

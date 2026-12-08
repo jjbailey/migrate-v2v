@@ -9,14 +9,13 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+from catalog_common import normalize_azure_location as normalize_location  # noqa: E402
 from lookup_migration_common import main  # noqa: E402
 
-def normalize_location(value):
-    return str(value or "").lower().replace(" ", "")
-
 def project_filter(args):
-    wanted_project = None if args.project is None else str(args.project).strip().lower()
-    wanted_region = normalize_location(args.region) if args.region else None
+    # An empty --project or --region means no filter, as in every lookup.
+    wanted_project = str(args.project or "").strip().lower() or None
+    wanted_region = normalize_location(args.region) or None
     if wanted_project is None and wanted_region is None:
         return None
 

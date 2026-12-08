@@ -1,0 +1,88 @@
+---
+# playbooks/tasks/migration/common/socket-dir-vddk.yml
+# vim: set tabstop=2 shiftwidth=2 expandtab:
+
+# The datastore-direct NBD socket directory, shared by the OpenStack and Azure
+# initialize steps. Needs migration_run_dir (created 0700 before this runs)
+# and migration_resume_mode.
+#
+# Unix socket paths are limited to 107 bytes, which a long VM name in the run
+# directory could exceed, so the nbdkit sockets (and their pidfiles and
+# password files) get a short directory in /tmp. Its name is random and it is
+# created 0700 by mkdtemp: a name derived from the run ID could be created
+# first by another user of a shared host. Each attempt gets a new one, so the
+# run directory records them: a resume or discard after an attempt that was
+# killed outright reads the list to stop that attempt's streams
+# (common/stop-streams-vddk.yml) and remove its directory
+# (common/cleanup-vddk.yml). An extra var vddk_socket_dir (tests) is used as is.
+- name: Note where this run records its socket directories
+  ansible.builtin.set_fact:
+    vddk_socket_record_path: "{{ migration_run_dir }}/vddk-socket-dirs.json"
+    vddk_previous_socket_dirs: []
+
+- name: Check for socket directories of earlier attempts of this run
+  ansible.builtin.stat:
+    path: "{{ vddk_socket_record_path }}"
+  register: vddk_socket_record_stat
+  when: migration_resume_mode | bool
+
+- name: Read the socket directories of earlier attempts of this run
+  ansible.builtin.slurp:
+    src: "{{ vddk_socket_record_path }}"
+  register: vddk_socket_record
+  when:
+    - vddk_socket_record_stat is not skipped
+    - vddk_socket_record_stat.stat.exists
+
+# The record sits in the private run directory, but a directory it names may
+# have been removed since and the name taken by someone else, so only a real
+# directory of ours, of the shape created below, is trusted.
+- name: Check the recorded socket directories
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: >-
+    {{ (vddk_socket_record.content | b64decode | from_json)
+       | select('string') | select('match', '^/tmp/[.]vddk-[A-Za-z0-9_]+$') | list }}
+  register: vddk_previous_socket_stats
+  when: vddk_socket_record is not skipped
+
+- name: Keep the earlier attempts' socket directories for stop and cleanup
+  ansible.builtin.set_fact:
+    vddk_previous_socket_dirs: >-
+      {{ vddk_previous_socket_stats.results
+         | selectattr('stat.exists') | selectattr('stat.isdir')
+         | rejectattr('stat.islnk')
+         | selectattr('stat.uid', 'equalto', lookup('ansible.builtin.pipe', 'id -u') | int)
+         | map(attribute='item') | list }}
+  when:
+    - vddk_previous_socket_stats is not skipped
+    - vddk_previous_socket_stats.results is defined
+
+- name: Create this attempt's private NBD socket directory
+  ansible.builtin.tempfile:
+    state: directory
+    path: /tmp
+    prefix: .vddk-
+  register: vddk_socket_tempdir
+  when: vddk_socket_dir is not defined
+
+- name: Use this attempt's NBD socket directory
+  ansible.builtin.set_fact:
+    vddk_socket_dir: "{{ vddk_socket_tempdir.path }}"
+  when: vddk_socket_tempdir is not skipped
+
+- name: Record the socket directory in the run directory
+  ansible.builtin.copy:
+    content: "{{ (vddk_previous_socket_dirs + [vddk_socket_dir]) | to_json }}\n"
+    dest: "{{ vddk_socket_record_path }}"
+    mode: "0600"
+  when: vddk_socket_tempdir is not skipped
+
+# An extra var names a directory the caller owns; make sure it exists.
+- name: Create a supplied NBD socket directory
+  ansible.builtin.file:
+    path: "{{ vddk_socket_dir }}"
+    state: directory
+    mode: "0700"
+  when: vddk_socket_tempdir is skipped
+

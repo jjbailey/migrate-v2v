@@ -9,6 +9,8 @@ fake ComputeManagementClient, and main() runs with the credential loader and
 client constructor patched out.
 """
 
+import contextlib
+import io
 import importlib.util
 import json
 import subprocess
@@ -231,27 +233,46 @@ class AzureReconcileLogicTests(unittest.TestCase):
             dict(azure_migration("b"), azure_subscription_id="  "),
             dict(azure_migration("c"), azure_subscription_id=None),
         ]}
-        self.assertEqual(reconcile_azure.catalog_scope(migrations), {"sub-a"})
+        deployments = {"deployments": [
+            {"target_platform": "azure", "azure_subscription_id": "sub-d"},
+            {"target_platform": "aws", "azure_subscription_id": "not-azure"},
+        ]}
+        self.assertEqual(reconcile_azure.catalog_scope(migrations, {"deployments": []}),
+                         {"sub-a"})
+        self.assertEqual(reconcile_azure.catalog_scope(migrations, deployments),
+                         {"sub-a", "sub-d"})
 
-    def test_find_missing_resources_flags_only_missing_images(self):
+    def test_find_missing_resources_flags_only_rows_with_every_image_gone(self):
         migrations = {"migrations": [
             azure_migration("a", data=["a-migration-1-disk-1"]),
             azure_migration("b"),
         ]}
-        client = FakeClient(missing={"a-migration-1-disk-0"})
+        client = FakeClient(missing={"a-migration-1-disk-0", "a-migration-1-disk-1"})
         stale = reconcile_azure.find_missing_resources(client, "sub-a", migrations)
         self.assertEqual([entry["vm_name"] for entry, _ in stale], ["a"])
-        self.assertEqual(stale[0][1], ["a-migration-1-disk-0"])
+        self.assertEqual(stale[0][1], ["a-migration-1-disk-0", "a-migration-1-disk-1"])
+
+    def test_find_missing_resources_keeps_a_partly_missing_row(self):
+        # Dropping the row would leave the snapshot that remains billed and
+        # untracked; reconcile says so and keeps it.
+        migrations = {"migrations": [azure_migration("a", data=["a-migration-1-disk-1"])]}
+        client = FakeClient(missing={"a-migration-1-disk-0"})
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            stale = reconcile_azure.find_missing_resources(client, "sub-a", migrations)
+        self.assertEqual(stale, [])
+        self.assertIn("1 of 2 images are gone", stderr.getvalue())
 
     def test_find_missing_resources_checks_snapshots_and_legacy_images(self):
         migrations = {"migrations": [
             azure_migration("a", data=["a-migration-1-disk-1"]),
             azure_migration("b", data=["b-migration-1-disk-1"], legacy_data_images=True),
         ]}
-        client = FakeClient(missing={"a-migration-1-disk-1", "b-migration-1-disk-1"})
+        client = FakeClient(missing={"a-migration-1-disk-0", "a-migration-1-disk-1",
+                                     "b-migration-1-disk-0", "b-migration-1-disk-1"})
         stale = reconcile_azure.find_missing_resources(client, "sub-a", migrations)
         self.assertEqual([(entry["vm_name"], missing) for entry, missing in stale],
-                         [("a", ["a-migration-1-disk-1"]), ("b", ["b-migration-1-disk-1"])])
+                         [("a", ["a-migration-1-disk-0", "a-migration-1-disk-1"]),
+                          ("b", ["b-migration-1-disk-0", "b-migration-1-disk-1"])])
         self.assertIn(("rg-a", "a-migration-1-disk-1"), client.snapshots.calls)
         self.assertIn(("rg-a", "b-migration-1-disk-1"), client.images.calls)
 

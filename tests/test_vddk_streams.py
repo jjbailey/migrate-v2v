@@ -416,5 +416,20 @@ print("converted", sys.argv[1:])
         self.assertTrue(alive(unrelated.pid))
         self.assertIn("changed=1", played.stdout)
 
+    def test_stops_a_killed_earlier_attempts_streams(self):
+        # Each attempt has its own random socket directory; a resume learns
+        # the earlier ones from the run directory (vddk_previous_socket_dirs).
+        earlier = Path(tempfile.mkdtemp(prefix=".vddk-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, earlier, True)
+        stream = self.start_nbdkit(earlier / "disk-0.sock", earlier / "disk-0.pid")
+        (earlier / "password-0").write_text("secret")
+
+        played = self.playbook(STOP_PLAY.format(tasks=MIGRATION / "common"),
+                               vddk_previous_socket_dirs=[str(earlier)])
+        self.assertEqual(played.returncode, 0, played.stdout + played.stderr)
+        stream.wait(timeout=5)
+        self.assertFalse(alive(stream.pid))
+        self.assertFalse((earlier / "password-0").exists())
+
 if __name__ == "__main__":
     unittest.main()

@@ -21,7 +21,7 @@
       aws_project: "{{ aws_target_project_name }}"
       ami_id: "{{ import_status.import_image[0].image_id }}"
       ami_name: "{{ vm_name }}"
-      import_task_id: "{{ import_start.import_image.import_task_id }}"
+      import_task_id: "{{ aws_import_task_id }}"
       status: "{{ import_status.import_image[0].status }}"
 
 - name: Add AWS account scope to the migration catalog entry

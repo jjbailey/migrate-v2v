@@ -64,9 +64,9 @@
         force: true
       register: azure_vhd_upload
 
-    - name: Delete an existing image of this name when replacement is enabled
-      # Reruns publish the current artifact: the resource ID is derived from
-      # the name, so it stays the same while its content changes - like GCP.
+    - name: Delete an existing image of this name on a resume or when replacement is enabled
+      # The name carries the run ID, so on a resume this is the run's own
+      # failed or unfinished resource, replaced like GCP's.
       azure.azcollection.azure_rm_image:
         resource_group: "{{ azure_resource_group }}"
         name: "{{ azure_disk.resource }}"
@@ -75,9 +75,10 @@
         - azure_disk.is_boot
         - azure_disk.resource in azure_existing_image_names
         - azure_disk.resource not in azure_reused_image_names
-        - azure_replace_existing_image | bool
+        # A resume's names are its own run's (see import.yml).
+        - (azure_replace_existing_image | bool) or (migration_resume_mode | bool)
 
-    - name: Delete an existing snapshot of this name when replacement is enabled
+    - name: Delete an existing snapshot of this name on a resume or when replacement is enabled
       azure.azcollection.azure_rm_snapshot:
         resource_group: "{{ azure_resource_group }}"
         name: "{{ azure_disk.resource }}"
@@ -86,7 +87,8 @@
         - not azure_disk.is_boot
         - azure_disk.resource in azure_existing_snapshot_names
         - azure_disk.resource not in azure_reused_snapshot_names
-        - azure_replace_existing_image | bool
+        # A resume's names are its own run's (see import.yml).
+        - (azure_replace_existing_image | bool) or (migration_resume_mode | bool)
 
     # Recorded before the resource is created, not after: a failed or
     # interrupted import can still leave one behind, and cleanup can only

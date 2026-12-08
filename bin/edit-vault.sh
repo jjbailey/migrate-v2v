@@ -12,8 +12,11 @@
 # file.
 #
 # ansible-vault comes from $DIB7_VENV_BIN (default ~/.dib7/bin) if present,
-# else PATH. The vault password is looked up in this order:
-# $VAULT_PASSWORD_FILE, then ~/.dib-vault-pass, then a prompt.
+# else PATH. The vault password is looked up in this order, as in
+# ansible-run.sh: $VAULT_PASSWORD_FILE (an error if set but missing or empty,
+# so a typo cannot encrypt with a different password), then
+# ANSIBLE_VAULT_PASSWORD_FILE / ANSIBLE_VAULT_IDENTITY_LIST (read by
+# ansible-vault itself), then ~/.dib-vault-pass, then a prompt.
 
 set -eu
 
@@ -48,13 +51,17 @@ esac
 umask 077
 mkdir -p -- "$(dirname -- "$VAULT")"
 
-# Vault password lookup: explicit file, default file, then prompt.
+# Vault password lookup: explicit file, ansible's own environment, default
+# file, then prompt.
 pass_args=()
-if [ -n "${VAULT_PASSWORD_FILE:-}" ] && [ ! -s "$VAULT_PASSWORD_FILE" ] ; then
-    echo "$invoked_as: warning: VAULT_PASSWORD_FILE=$VAULT_PASSWORD_FILE is missing or empty; trying the default password file" >&2
-fi
-if [ -n "${VAULT_PASSWORD_FILE:-}" ] && [ -s "$VAULT_PASSWORD_FILE" ] ; then
+if [ -n "${VAULT_PASSWORD_FILE:-}" ] ; then
+    if [ ! -r "$VAULT_PASSWORD_FILE" ] || [ ! -s "$VAULT_PASSWORD_FILE" ] ; then
+        echo "$invoked_as: VAULT_PASSWORD_FILE is missing, unreadable, or empty: $VAULT_PASSWORD_FILE" >&2
+        exit 2
+    fi
     pass_args=(--vault-password-file "$VAULT_PASSWORD_FILE")
+elif [ -n "${ANSIBLE_VAULT_PASSWORD_FILE:-}" ] || [ -n "${ANSIBLE_VAULT_IDENTITY_LIST:-}" ] ; then
+    : # ansible-vault takes the vault secret from its own environment
 elif [ -s "$HOME/.dib-vault-pass" ] ; then
     pass_args=(--vault-password-file "$HOME/.dib-vault-pass")
 fi
@@ -65,10 +72,10 @@ elif [ -e "$VAULT" ] ; then
     # An existing empty file (touched, or a pre-created bind-mount target):
     # create refuses it because it exists, and edit because it is not vault
     # data, so encrypt it in place first and then edit it.
-    "$ANSIBLE_VAULT" encrypt --encrypt-vault-id=default "${pass_args[@]}" "$VAULT"
+    "$ANSIBLE_VAULT" encrypt --encrypt-vault-id=default ${pass_args[@]+"${pass_args[@]}"} "$VAULT"
     action=edit
 else
     action=create
 fi
 
-exec "$ANSIBLE_VAULT" "$action" --encrypt-vault-id=default "${pass_args[@]}" "$VAULT"
+exec "$ANSIBLE_VAULT" "$action" --encrypt-vault-id=default ${pass_args[@]+"${pass_args[@]}"} "$VAULT"

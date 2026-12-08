@@ -36,6 +36,11 @@ OS_PROJECT_NAME=${OS_PROJECT_NAME:-}
 wrapper_require_bool OS_PRESERVE_MAC "$OS_PRESERVE_MAC"
 wrapper_require_bool OS_AUTO_IP "$OS_AUTO_IP"
 wrapper_require_bool OS_DHCP_USER_DATA "$OS_DHCP_USER_DATA"
+# Deprecated: still accepted so saved commands keep working, but cloud-init
+# ignores network: in ordinary user-data, so it never configured DHCP.
+if [ "$OS_DHCP_USER_DATA" = true ] ; then
+    printf '%s: warning: OS_DHCP_USER_DATA is deprecated and has no effect on guest networking ; configure DHCP through Neutron instead\n' "$wrapper_name" >&2
+fi
 wrapper_require_bool OS_CONFIG_DRIVE "$OS_CONFIG_DRIVE"
 wrapper_require_bool GUEST_PROBE "$GUEST_PROBE"
 wrapper_require_json_array OS_SECURITY_GROUPS_JSON "$OS_SECURITY_GROUPS_JSON"

@@ -13,8 +13,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from catalog_common import (PROJECT_FIELDS, REGION_FIELD, default_catalog_path, read_snapshot,
-                            timestamp_sort_key)
+from catalog_common import (PROJECT_FIELDS, REGION_FIELD, default_catalog_path,
+                            normalize_azure_location, read_snapshot, timestamp_sort_key)
 
 DEFAULT_CATALOG = default_catalog_path("migration-catalog.json")
 
@@ -26,13 +26,20 @@ def region_value(entry):
     field = REGION_FIELD.get(entry.get("target_platform"))
     return entry.get(field, "") if field else ""
 
+def region_matches(entry, wanted):
+    recorded = region_value(entry)
+    if entry.get("target_platform") == "azure":
+        # "West US 2" and "westus2" name the same Azure location.
+        return normalize_azure_location(recorded) == normalize_azure_location(wanted)
+    return recorded == wanted
+
 def matches(entry, args):
     return (
         (args.status == "all" or entry.get("status") == args.status)
         and (not args.provider or entry.get("target_platform") == args.provider)
         and (not args.vm_name or entry.get("vm_name") == args.vm_name)
         and (not args.project or args.project in project_values(entry))
-        and (not args.region or region_value(entry) == args.region)
+        and (not args.region or region_matches(entry, args.region))
     )
 
 def print_field(label, value, width):
@@ -80,7 +87,8 @@ def main(argv=None):
                         choices=("aws", "gcp", "openstack", "azure"), help="filter by target platform")
     parser.add_argument("--vm-name", help="filter by exact source VM name")
     parser.add_argument("--project", help="filter by project name/key/ID or AWS account ID")
-    parser.add_argument("--region", help="filter by exact region (GCP: import location); excludes unrecorded regions")
+    parser.add_argument("--region", help="filter by exact region (GCP: import location; Azure ignores case and spaces); "
+                             "excludes unrecorded regions")
     parser.add_argument("--status", default="completed", help="status to show, or all (default: completed)")
     parser.add_argument("--json", action="store_true", help="print matching migration rows as a JSON list")
     args = parser.parse_args(argv)

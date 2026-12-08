@@ -126,6 +126,10 @@
   ansible.builtin.include_tasks: ../openstack/guest-convert-required-vddk.yml
   when: migration_target == 'openstack'
 
+- name: Refuse a Windows guest for Azure
+  ansible.builtin.include_tasks: ../azure/refuse-windows.yml
+  when: migration_target == 'azure'
+
 - name: Mark the snapshot for best-effort cleanup
   ansible.builtin.set_fact:
     snapshot_cleanup_required: true
@@ -219,7 +223,33 @@
          + (['--noSSLVerify'] if not (validate_certs | bool) else [])
          + [vcenter_export_url,
             ovf_local_path if (export_format | default('ova')) == 'ovf' else ova_local_path] }}
+  # no_log hides the vi:// URL, which holds the password, but also ovftool's
+  # own error, so failure is reported by the next task with both scrubbed.
   no_log: true
+  register: ovftool_export
+  failed_when: false
+
+- name: Fail if OVF Tool could not export the clone
+  vars:
+    ovftool_raw_output: >-
+      {{ (ovftool_export.stderr | default('') | trim) ~ ' | ' ~ (ovftool_export.stdout | default('') | trim) }}
+    # Longest first: the URL itself, then the password URL-encoded and raw
+    # (ovftool may echo either), then any other credentials in a vi:// URL.
+    ovftool_scrubbed: >-
+      {%- set text = namespace(value=ovftool_raw_output) -%}
+      {%- for secret in [vcenter_export_url | trim,
+                         vcenter_password | string | urlencode | replace('/', '%2F'),
+                         vcenter_password | string | urlencode,
+                         vcenter_password | string] | select | unique -%}
+      {%- set text.value = text.value | replace(secret, '<redacted>') -%}
+      {%- endfor -%}
+      {{ text.value | regex_replace('vi://[^\s@/]*@', 'vi://<redacted>@') }}
+  ansible.builtin.fail:
+    msg: >-
+      ovftool failed to export clone '{{ clone_name }}' (exit
+      {{ ovftool_export.rc | default('unknown') }}):
+      {{ ovftool_scrubbed | trim | truncate(2000) }}
+  when: (ovftool_export.rc | default(1)) != 0
 
 - name: Inspect the exported artifact
   ansible.builtin.command:

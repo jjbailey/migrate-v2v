@@ -172,5 +172,59 @@ class GcpLaunchGuardTests(unittest.TestCase):
         ])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_empty_gcp_projects_falls_back_to_the_legacy_mapping(self):
+        with tempfile.TemporaryDirectory() as vault:
+            (Path(vault) / "gcp.yml").write_text(yaml.safe_dump({
+                "gcp_projects": {},
+                "gcp_project": "legacy-project", "gcs_bucket": "bucket",
+                "service_account_key": json.dumps({"client_email": "sa@example.com"}),
+            }))
+            result = self.run_tasks([
+                {"ansible.builtin.set_fact": {"vault_dir": vault}},
+                {"ansible.builtin.include_tasks":
+                    str(ROOT / "playbooks/tasks/migration/gcp/select-project.yml")},
+                {"ansible.builtin.assert": {"that": [
+                    "gcp_target_project_name == 'legacy-project'",
+                    "gcs_bucket == 'bucket'",
+                ]}},
+            ])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_rescue_removes_only_the_disks_this_run_created(self):
+        create = task_named(DISK_TASKS, "Create the GCP data disk from its migrated image")
+        record = task_named(DISK_TASKS, "Record a GCP data disk this run created")
+        launch = task_named(LAUNCH_TASKS, "Create the data disks and the GCP instance")
+        cleanup = dict(launch["rescue"][0])
+        self.assertEqual(cleanup["name"], "Remove the GCP data disks this run created")
+        # Run the rescue's delete through echo instead of gcloud.
+        cleanup["ansible.builtin.command"] = {
+            "argv": ["echo", "{{ item }}"]}
+        cleanup.pop("environment")
+        fake = {**create, "ansible.builtin.command": {"argv": ["true"]}}
+        fake.pop("environment")
+        result = self.run_tasks([
+            {"ansible.builtin.set_fact": {"gcp_created_data_disk_names": []}},
+            # An existing disk (an earlier attempt's) is reused: skipped.
+            {"ansible.builtin.set_fact": {
+                "gcp_data_disk_name": "vm-data-1", "gcp_data_disk_check": {"rc": 0}}},
+            fake, record,
+            # A missing disk is created by this run.
+            {"ansible.builtin.set_fact": {
+                "gcp_data_disk_name": "vm-data-2", "gcp_data_disk_check": {"rc": 1}}},
+            fake, record,
+            {"ansible.builtin.set_fact": {
+                "gcp_instance_create": {"failed": True, "rc": 1}}},
+            cleanup,
+            {"ansible.builtin.assert": {"that": [
+                "gcp_created_data_disk_names == ['vm-data-2']",
+                "gcp_failed_launch_disk_cleanup.results | map(attribute='item') | list == ['vm-data-2']",
+            ]}},
+            # Once this run's instance exists the disks stay with it.
+            {"ansible.builtin.set_fact": {"gcp_instance_create": {"changed": True, "rc": 0}}},
+            {**cleanup, "register": "second_cleanup"},
+            {"ansible.builtin.assert": {"that": ["second_cleanup is skipped"]}},
+        ])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 if __name__ == "__main__":
     unittest.main()

@@ -92,6 +92,15 @@ dependencies.
   and the Azure modules used by the shipped plays. Revisit it when either set
   changes. The host `.dib7` environment and its full collection requirements are
   unchanged.
+- The image installs both lists in one step from
+  [`requirements-container-lock.txt`](../requirements-container-lock.txt), a
+  pip-tools lock with a sha256 hash for every package (`pip install
+--require-hashes`). Regenerate it with the command in its header whenever
+  `requirements.txt`, `requirements-container-azure.txt` or the constraints
+  change; CI fails when a pin and the lock disagree. The container uses
+  `azure-storage-blob==12.23.0`, the stable release of the beta that
+  azure.azcollection 4.1.0 pins (12.23.0b1, same dependency ranges); host
+  installs from the collection's own requirements still get the beta.
 - Install collections in a fixed image path or the final runtime user's home,
   so the build user's Ansible collection directory is not accidentally used.
 
@@ -106,9 +115,8 @@ pins together; the repository documents the `community.vmware` and
 ## Versioned External Tools
 
 The image pins `govc 0.33.0`, AWS CLI v2 `2.35.21`, and Google Cloud CLI
-`594.0.0`. These versions match the repository's tested CLI contract except
-Google Cloud CLI, which is updated to the version available in the archive
-when this recipe was added.
+`594.0.0`. These versions match the repository's tested CLI contract; the
+GCP plays pin the same Google Cloud CLI version.
 
 - **OVF Tool:** Keep it out of the image. The existing installer downloads the
   validated 5.1.0 package under `/work/migrate-v2v/tools/ovftool-5.1.0` on the
@@ -157,6 +165,9 @@ interfaces may require a plugin or installer update.
   `/run/secrets/migrate-v2v-vault-password` and set `VAULT_PASSWORD_FILE` to
   that path. Do not place the password in the image or environment value.
 - Run with a UID/GID that can write the workspace and read the secret file.
+  The image's default user is the unprivileged `10001:10001`, so a plain
+  `docker run` without `--user` is not root; the Compose file replaces it with
+  the host UID/GID.
 - For libguestfs hardware acceleration, optionally expose `/dev/kvm` with
   `web/compose.kvm.yaml` and pass its group ID through `KVM_GID`. Without it,
   libguestfs falls back to software emulation.
@@ -171,6 +182,5 @@ for redistribution. Standard web migrations download it on demand and default
 `OVFTOOL_ACCEPT_LICENSE` to `1`, consistent with Broadcom's statement that
 downloading, installing, or using the tool means agreeing to its terms.
 
-[govc-install]: https://github.com/vmware/govmomi/blob/main/govc/README.md
 [aws-install]: https://docs.aws.amazon.com/cli/latest/userguide/
 [gcloud-install]: https://docs.cloud.google.com/sdk/docs/install-sdk

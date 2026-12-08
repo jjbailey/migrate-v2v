@@ -176,6 +176,7 @@ dialog_tmp_files+=("$file")
             printf 'unset VCENTER_CA_BUNDLE\n'
         fi
     }
+    [[ $MIGRATE_WRAPPER == *-vddk.sh ]] || printf 'unset DISCARD_RUN_ID VCENTER_CA_BUNDLE\n'
     printf '%s\n' "$(quote "$script_dir/$MIGRATE_WRAPPER")"
 } > "$file"
 chmod +x "$file"

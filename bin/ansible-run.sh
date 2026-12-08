@@ -10,10 +10,13 @@
 # appends one of, in order:
 #   1. nothing, if you already passed --ask-vault-pass, --vault-password-file,
 #      or --vault-id
-#   2. --vault-password-file $VAULT_PASSWORD_FILE, if that env var points at
-#      a non-empty file (the value is a path, not the secret itself)
-#   3. --vault-password-file ~/.dib-vault-pass, if that file exists
-#   4. --ask-vault-pass (interactive prompt)
+#   2. --vault-password-file $VAULT_PASSWORD_FILE, if that env var is set (the
+#      value is a path, not the secret itself) ; a set but missing, unreadable,
+#      or empty file is an error, not a fallback
+#   3. nothing, if ANSIBLE_VAULT_PASSWORD_FILE or ANSIBLE_VAULT_IDENTITY_LIST
+#      is set: ansible-playbook reads those itself
+#   4. --vault-password-file ~/.dib-vault-pass, if that file is non-empty
+#   5. --ask-vault-pass (interactive prompt)
 set -euo pipefail
 
 script_dir=$(CDPATH='' builtin cd -- "$(dirname -- "${BASH_SOURCE[0]}")" > /dev/null && builtin pwd -P)
@@ -82,6 +85,8 @@ elif [ -n "${VAULT_PASSWORD_FILE:-}" ] ; then
         exit 2
     fi
     ARGS+=("--vault-password-file" "${VAULT_PASSWORD_FILE}")
+elif [ -n "${ANSIBLE_VAULT_PASSWORD_FILE:-}" ] || [ -n "${ANSIBLE_VAULT_IDENTITY_LIST:-}" ] ; then
+    : # ansible-playbook takes the vault secret from its own environment
 elif [ -s "${DEFAULT_VAULT_PASSWORD_FILE}" ] ; then
     ARGS+=("--vault-password-file" "${DEFAULT_VAULT_PASSWORD_FILE}")
 else

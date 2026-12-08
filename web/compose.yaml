@@ -6,6 +6,9 @@ services:
       context: ..
       dockerfile: Dockerfile
     init: true
+    # Longer than WEB_STOP_TIMEOUT (default 90 s), so a running job's cleanup
+    # finishes before Docker sends SIGKILL.
+    stop_grace_period: 2m
     working_dir: /opt/migrate-v2v
     command: ["python3", "web/app.py", "serve", "--host", "0.0.0.0", "--port", "8080"]
     user: "${HOST_UID:?Set HOST_UID}:${HOST_GID:?Set HOST_GID}"
@@ -21,6 +24,11 @@ services:
       WEB_STATE_DIR: /work/migrate-v2v/web-state
       WEB_INPUT_DIR: ${WEB_INPUT_DIR:-/work/migrate-v2v/web-inputs}
       WEB_SECURE_COOKIE: "true"
+      # X-Forwarded-For counts only from these peers. The app port is not
+      # published, so only Caddy (on the private compose network, whose
+      # subnet Docker picks from the private ranges) and the healthcheck
+      # (loopback) can connect.
+      WEB_TRUSTED_PROXIES: "${WEB_TRUSTED_PROXIES:-127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7}"
       OVFTOOL_ACCEPT_LICENSE: ${OVFTOOL_ACCEPT_LICENSE:-1}
     volumes:
       - ${ARTIFACT_ROOT_HOST:?Set ARTIFACT_ROOT_HOST}:/work/migrate-v2v
@@ -28,7 +36,7 @@ services:
       - ${VAULT_PASSWORD_FILE_HOST:?Set VAULT_PASSWORD_FILE_HOST}:/run/secrets/migrate-v2v-vault-password:ro
     networks: [private]
     healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "http://127.0.0.1:8080/login"]
+      test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 10s
       timeout: 5s
       retries: 6

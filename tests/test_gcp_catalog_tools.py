@@ -129,14 +129,26 @@ class GcpReconcileLogicTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no GCP entries for project proj-z"):
             reconcile_gcp.validate_scope(migrations, deployments, "proj-z")
 
-    def test_missing_image_marks_only_that_migration_stale(self):
+    def test_missing_images_mark_only_that_migration_stale(self):
         gone = migration("gone", data=["gone-disk-1"])
         kept = migration("kept")
-        session = FakeSession(missing={image_url("proj-a", "gone-disk-1")})
+        session = FakeSession(missing={image_url("proj-a", "gone-disk-0"),
+                                       image_url("proj-a", "gone-disk-1")})
         stale, stale_deployments = reconcile_gcp.find_missing_resources(
             session, "proj-a", {"migrations": [gone, kept]}, {"deployments": []})
-        self.assertEqual(stale, [(gone, ["gone-disk-1"])])
+        self.assertEqual(stale, [(gone, ["gone-disk-0", "gone-disk-1"])])
         self.assertEqual(stale_deployments, [])
+
+    def test_partly_missing_migration_is_kept(self):
+        # The boot image still exists and is billed; dropping the row would
+        # leave nothing in the catalog that names it.
+        partial = migration("partial", data=["partial-disk-1"])
+        session = FakeSession(missing={image_url("proj-a", "partial-disk-1")})
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            stale, _ = reconcile_gcp.find_missing_resources(
+                session, "proj-a", {"migrations": [partial]}, {"deployments": []})
+        self.assertEqual(stale, [])
+        self.assertIn("keeping migration partial-clone: 1 of 2 images are gone", stderr.getvalue())
 
     def test_out_of_scope_and_incomplete_rows_are_not_queried(self):
         rows = [

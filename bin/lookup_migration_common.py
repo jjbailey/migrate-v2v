@@ -4,7 +4,7 @@
 
 """Shared lookup of the newest usable migration row for one VM.
 
-The three lookup-migration-* entry points differ only in which platform they
+The four lookup-migration-* entry points differ only in which platform they
 filter on and which fields the launch playbooks need back, so that is all each
 one supplies.
 """
@@ -18,6 +18,13 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from catalog_common import parse_timestamp, read_snapshot, timestamp_sort_key  # noqa: E402
 
+def migration_rows(catalog):
+    """The catalog's migration rows, refusing any that is not a JSON object."""
+    rows = catalog.get("migrations", [])
+    if any(not isinstance(entry, dict) for entry in rows):
+        raise ValueError("every catalog migration must be a JSON object")
+    return rows
+
 def latest_migration(catalog_path, vm_name, platform, status="completed",
                      entry_filter=None, tool="lookup-migration"):
     if not catalog_path.exists():
@@ -26,7 +33,7 @@ def latest_migration(catalog_path, vm_name, platform, status="completed",
     # catalog mid-replace.
     catalog = read_snapshot(catalog_path, "migrations")
     matches = [
-        entry for entry in catalog.get("migrations", [])
+        entry for entry in migration_rows(catalog)
         if entry.get("vm_name") == vm_name
         and entry.get("target_platform") == platform
         and entry.get("status") == status
@@ -119,7 +126,7 @@ def run(tool, platform, project, parser_options=None, entry_filter=None,
     if not args.migration_id and not args.source_vcenter_key:
         catalog = read_snapshot(args.catalog, "migrations")
         matching_sources = {str(entry.get("source_vcenter_key") or "").strip()
-                            for entry in catalog.get("migrations", [])
+                            for entry in migration_rows(catalog)
                             if entry.get("vm_name") == args.vm_name
                             and entry.get("target_platform") == platform
                             and entry.get("status") == getattr(args, "status", "completed")

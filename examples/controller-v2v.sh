@@ -6,8 +6,11 @@
 # Installs Caddy from its official Ubuntu/Debian package repository if missing.
 # Encrypted vaults must already be under ARTIFACT_ROOT/vaults.
 #
-# Usage: VAULT_PASSWORD=... examples/controller-v2v.sh   (from any directory)
-#   (if VAULT_PASSWORD is unset and stdin is a terminal, you are prompted)
+# Usage: examples/controller-v2v.sh   (from any directory, on a terminal)
+#   You are prompted for the vault password. Prefer the prompt: a password
+#   typed as VAULT_PASSWORD=... on the command line lands in shell history.
+#   VAULT_PASSWORD from the environment is still honored for automation that
+#   sets it without a command line (a secret store, an exported variable).
 # refuses to overwrite ~/.dib-vault-pass or the generated systemd units;
 # set FORCE=1 to overwrite them and reset the operator web account.
 #
@@ -115,7 +118,9 @@ if [[ $TRACE_WAS_ON == 1 ]] ; then
 fi
 
 sudo install -d -o "$SYSTEM_UID" -g "$SYSTEM_GID" -m 0750 "$ARTIFACT_ROOT"
-mkdir -p "$ARTIFACT_ROOT/vaults"
+# The vaults hold encrypted credentials; keep the directory private to the
+# controller account, as bin/edit-vault.sh does when it creates it.
+install -d -m 0700 "$ARTIFACT_ROOT/vaults"
 if [[ -z $(find "$ARTIFACT_ROOT/vaults" -mindepth 1 -maxdepth 1 -print -quit) ]] ; then
     echo "WARNING: $ARTIFACT_ROOT/vaults is empty; copy the encrypted vaults there" >&2
 fi
@@ -128,7 +133,16 @@ ansible-galaxy collection install -r requirements.yml
 
 # Install the Azure collection's Python SDK dependencies into the same
 # environment as ansible-core, matching the host setup in README.md.
-AZURE_REQUIREMENTS=$USER_HOME/.ansible/collections/ansible_collections/azure/azcollection/requirements.txt
+# ansible-galaxy installs into the first ANSIBLE_COLLECTIONS_PATH entry when
+# that is set, adding ansible_collections/ unless the entry already ends in it.
+COLLECTIONS_ROOT=$USER_HOME/.ansible/collections
+if [[ -n ${ANSIBLE_COLLECTIONS_PATH:-} ]] ; then
+    COLLECTIONS_ROOT=${ANSIBLE_COLLECTIONS_PATH%%:*}
+    COLLECTIONS_ROOT=${COLLECTIONS_ROOT/#\~/$USER_HOME}
+fi
+COLLECTIONS_ROOT=${COLLECTIONS_ROOT%/}
+[[ ${COLLECTIONS_ROOT##*/} == ansible_collections ]] || COLLECTIONS_ROOT=$COLLECTIONS_ROOT/ansible_collections
+AZURE_REQUIREMENTS=$COLLECTIONS_ROOT/azure/azcollection/requirements.txt
 [[ -f $AZURE_REQUIREMENTS ]] || die "Azure collection requirements not found after collection install: $AZURE_REQUIREMENTS"
 python -m pip install -r "$AZURE_REQUIREMENTS" -c requirements-azure-constraints.txt
 

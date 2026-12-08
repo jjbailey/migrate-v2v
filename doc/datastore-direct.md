@@ -173,7 +173,8 @@ DISCARD_RUN_ID=<id> VM_NAME=my-vm ./bin/migrate-azure-vm-vddk.sh     # give up o
 ```
 
 The wrapper takes the same environment variables as `bin/migrate-azure-vm.sh`
-plus `BACKEND`, `REQUIRE_CBT`, `DISCARD_RUN_ID`, and `VCENTER_CA_BUNDLE`;
+(including `PREFLIGHT_ONLY`) plus `BACKEND`, `REQUIRE_CBT`, `DISCARD_RUN_ID`,
+and `VCENTER_CA_BUNDLE`, which the standard wrapper refuses;
 there is no `COMPRESS` (Azure needs an uncompressed fixed VHD). The manifest
 records the source firmware, so the image's Hyper-V generation (V1 for BIOS,
 V2 for UEFI) follows the VM as with the OVF method. A discard removes the run's
@@ -215,18 +216,20 @@ compression, and guest conversion.
 
 The wrapper takes the same environment variables as `bin/migrate-openstack-vm.sh`
 (`VM_NAME`, `VSPHERE_TARGET_VCENTER`, `VCENTER_DATACENTER`, `OS_PROJECT_NAME`,
-`QUIESCE_SNAPSHOT`, `VALIDATE_CERTS`, `ARTIFACT_ROOT`), plus `BACKEND`,
+`QUIESCE_SNAPSHOT`, `VALIDATE_CERTS`, `ARTIFACT_ROOT`, `PREFLIGHT_ONLY`), plus `BACKEND`,
 `COMPRESS`, `GUEST_CONVERT` and `VIRTIO_WIN` (see above), `REQUIRE_CBT` (see
 below), `DISCARD_RUN_ID`, and `VCENTER_CA_BUNDLE`.
 Any Ansible arguments after the wrapper's own are passed through. The
 datastore-direct settings are named `vddk_<name>` and shared by both targets;
 the OpenStack playbook still accepts the older `openstack_vddk_<name>`
 spelling. Other playbook settings: `vddk_libdir` (defaults to
-`/work/migrate-v2v/tools/openvddk`; set empty to use the plugin's built-in default),
+`$OPENVDDK_INSTALL_DIR`, else `$ARTIFACT_ROOT/tools/openvddk`; set empty to use
+the plugin's built-in default),
 `vddk_transports` (default `nbdssl`), and
 `vddk_thumbprint` (empty reads the vCenter certificate in preflight;
 with `validate_certs` true the certificate must verify against this host's CAs
-first, because VixDiskLib trusts whatever thumbprint it is given).
+first, because VixDiskLib trusts whatever thumbprint it is given; a supplied
+value must be an upper-case colon-separated SHA-1, `AA:BB:...`).
 `vddk_ca_bundle` (wrapper: `VCENTER_CA_BUNDLE`) names a PEM file
 holding the CA that issued the vCenter certificate, for a vCenter this host does
 not already trust; the thumbprint check verifies against it and the curl backend
@@ -244,6 +247,14 @@ rather than claiming success, when something could not be removed (it names
 what is left; rerun it once the cause is fixed), when a lookup failed, or when
 it found nothing at all for that run ID and VM name. The last usually means a
 mistyped `DISCARD_RUN_ID` or `VM_NAME`, or a run already discarded.
+A discard also works after the source VM was deleted: it removes the run's
+images, run directory and state, and reports that the snapshot could not be
+checked (if the VM was only renamed, remove the snapshot by hand with the
+`govc snapshot.remove` command it prints). A VM name that matches several VMs,
+or a vCenter lookup that fails, still stops the discard. A discard skips the
+backend checks, the OpenVDDK auto-install and the guest-conversion setup, which
+only a transfer needs. When removing the snapshot fails after a successful run,
+the warning names the snapshot and VM and gives the `govc` command to remove it.
 (Passing `-e discard_failed_artifacts=true` to a new run does not touch an
 earlier one.)
 
@@ -275,7 +286,12 @@ source or writing the staging directory while a resume or discard runs. If
 `ansible-playbook` itself was killed and never reached that cleanup, the
 resume or discard stops the streams the killed attempt left running before it
 does anything else. Only an nbdkit still serving that run's own socket is
-signalled, so a stale pidfile cannot stop an unrelated process.
+signalled, so a stale pidfile cannot stop an unrelated process. Each attempt's
+sockets live in a new private directory, `/tmp/.vddk-<random>` (mode 0700),
+recorded in `<run dir>/vddk-socket-dirs.json` so a later resume or discard can
+find a killed attempt's streams. A failed OpenStack run's staged QCOW2 files are
+deleted, because a resume streams every pending disk again; the retained run
+directory keeps the manifest, logs and markers.
 
 Each disk's nbdkit log is kept in the run directory as `nbdkit-disk-<N>.log`,
 and a failed conversion quotes it, so the failure says why the disk could not
@@ -340,8 +356,9 @@ constant in the installer. The installer retains the kit's license and notice
 files and installs it under `/work/migrate-v2v/tools/openvddk` by default. A
 host and a container can share that install through the existing
 `/work/migrate-v2v` bind mount. The kit is not stored in this repository or
-included in a container image. Set `OPENVDDK_INSTALL_DIR` to choose a different
-writable location, or `OPENVDDK_ARCHIVE` to install a previously downloaded
+included in a container image. Set `OPENVDDK_INSTALL_DIR` (or pass
+`bin/install-openvddk.py --install-dir DIR` when running it by hand) to choose a
+different writable location, or `OPENVDDK_ARCHIVE` to install a previously downloaded
 copy of the current latest runtime asset; the installer still fetches the
 release checksum manifest for verification.
 The installer never replaces a non-empty install directory. To upgrade from an
@@ -358,7 +375,7 @@ To install it before the first migration, run:
 nbdkit vddk libdir=/work/migrate-v2v/tools/openvddk --dump-plugin | grep vddk_library_version
 ```
 
-nbdkit looks for the OpenVDDK library under `lib64/`. Kits from 0.7.5 on
+nbdkit looks for the OpenVDDK library under `lib64/`. Kits from 0.7.6 on
 ship `lib64 -> lib` themselves, and the installer only verifies that the
 link reaches `libvixDiskLib.so.8`; for older kits it creates the relative
 link. Existing installations in other locations are still usable by setting
@@ -413,7 +430,8 @@ implemented: they would also need the snapshot's change ID saved in the catalog.
 | `bin/enable-cbt.py`                                                                                       | optional CBT helper                                                                     |
 | `playbooks/tasks/migration/common/prepare-source-manifest.yml`                                            | snapshot and manifest                                                                   |
 | `playbooks/tasks/migration/common/snapshot-ref-vddk.yml`                                                  | the snapshot's reference for VixDiskLib                                                 |
-| `playbooks/tasks/migration/common/{preflight,resume,cleanup}-vddk.yml`                                    | copies of the OVF method's tasks without the OVF/clone assumptions                      |
+| `playbooks/tasks/migration/common/preflight.yml`                                                          | shared vSphere preflight with the OVF Tool check disabled for datastore-direct          |
+| `playbooks/tasks/migration/common/{resume,cleanup}-vddk.yml`                                              | copies of the OVF method's tasks without the OVF/clone assumptions                      |
 | `playbooks/tasks/migration/common/convert-disk-vddk.yml`                                                  | the nbdkit stream and qemu-img conversion both clouds use                               |
 | `playbooks/tasks/migration/common/check-curl-disks-vddk.yml`                                              | the `curl` backend's disk checks, run before the snapshot and again on a `curl` resume  |
 | `playbooks/tasks/migration/common/{select-backend,stop-streams}-vddk.yml`                                 | nbdkit and backend choice; stopping streams after a failure                             |

@@ -14,18 +14,25 @@
 - name: Select the OpenStack project for this run
   ansible.builtin.import_tasks: select-project.yml
 
+# A discard (migration_discard_only) reads no disks and converts nothing: it
+# needs only the OpenStack project, to find the run's images. Skipping the
+# rest keeps a discard from failing on, or installing, tools it never uses.
 - name: Check qemu-img
   ansible.builtin.command: "{{ qemu_img_bin }} --version"
   register: qemu_img_check
   failed_when: qemu_img_check.rc != 0
   changed_when: false
+  when: not (migration_discard_only | default(false) | bool)
 
 - name: Check nbdkit and choose the disk backend
   ansible.builtin.import_tasks: ../common/select-backend-vddk.yml
+  when: not (migration_discard_only | default(false) | bool)
 
 - name: Set up guest conversion prerequisites
   ansible.builtin.import_tasks: guest-convert-setup-vddk.yml
-  when: openstack_guest_convert | bool
+  when:
+    - openstack_guest_convert | bool
+    - not (migration_discard_only | default(false) | bool)
 
 - name: Check virt-v2v-in-place for guest conversion
   # Windows drivers (virtio-win) are checked once the source VM's guest OS is
@@ -34,5 +41,7 @@
   register: virt_v2v_in_place_check
   failed_when: virt_v2v_in_place_check.rc != 0
   changed_when: false
-  when: openstack_guest_convert | bool
+  when:
+    - openstack_guest_convert | bool
+    - not (migration_discard_only | default(false) | bool)
 

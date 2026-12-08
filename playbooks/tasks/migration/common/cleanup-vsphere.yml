@@ -51,17 +51,33 @@
   no_log: true
   changed_when: true
   register: cleanup_snapshot
+  # One retry: snapshot removal is refused while another task holds the VM
+  # (a backup job, a vMotion), which often clears within seconds.
+  until: cleanup_snapshot is succeeded
+  retries: 1
+  delay: 15
   # ignore_errors, not failed_when: false, so the warning below sees a failure.
   ignore_errors: true
 
-- name: Warn about best-effort vSphere cleanup failures
+# no_log above hides the modules' own messages, so name what is left and how
+# to remove it.
+- name: Warn that the temporary clone VM was not removed
   ansible.builtin.debug:
     msg: >-
-      Best-effort cleanup did not remove every vSphere artifact. Check the run
-      output and remove any remaining clone or snapshot.
-  when: >-
-    (cleanup_clone.failed | default(false) | bool) or
-    (cleanup_snapshot.failed | default(false) | bool)
+      WARNING: could not delete the temporary clone VM
+      '{{ source_vm_folder }}/{{ clone_name }}'. Delete it by hand with:
+      govc vm.destroy '{{ source_vm_folder }}/{{ clone_name }}'
+  when: cleanup_clone.failed | default(false) | bool
+
+- name: Warn that the migration snapshot was not removed
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: could not remove snapshot '{{ snapshot_name }}' from
+      '{{ source_vm_path }}' (govc exit {{ cleanup_snapshot.rc | default('unknown') }}).
+      Its delta keeps growing until it is removed. Remove it by hand
+      {{- ' after deleting the clone above' if (cleanup_clone.failed | default(false) | bool) else '' }} with:
+      govc snapshot.remove -vm '{{ source_vm_path }}' '{{ snapshot_name }}'
+  when: cleanup_snapshot.failed | default(false) | bool
 
 - name: Record that the vSphere cleanup ran
   ansible.builtin.set_fact:

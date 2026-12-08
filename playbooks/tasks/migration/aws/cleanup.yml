@@ -40,6 +40,8 @@
     - aws_ami_cleanup is not skipped
     - aws_ami_cleanup.failed | default(false) | bool
 
+# AWS runs do not resume, so a failed run's OVA is removed too unless
+# aws_keep_failed_ova asks to keep it for a manual import.
 - name: Remove the staged OVA from S3
   amazon.aws.s3_object:
     bucket: "{{ s3_bucket }}"
@@ -48,19 +50,23 @@
     region: "{{ aws_region }}"
   when:
     - ova_upload is defined and (ova_upload.rc | default(1)) == 0
-    - (migration_succeeded | default(false) | bool) or (discard_failed_artifacts | bool)
+    - >-
+      (migration_succeeded | default(false) | bool)
+      or (discard_failed_artifacts | bool)
+      or not (aws_keep_failed_ova | bool)
   failed_when: false
 
 - name: Report a retained AWS import artifact
   ansible.builtin.debug:
     msg: >-
       Migration did not complete. The staged OVA was retained at
-      s3://{{ s3_bucket }}/{{ s3_key }} for a manual or follow-up import.
-      Set -e discard_failed_artifacts=true to delete it on failure.
+      s3://{{ s3_bucket }}/{{ s3_key }} for a manual import, as
+      aws_keep_failed_ova asked. Delete it when you are done with it.
   when:
     - ova_upload is defined and (ova_upload.rc | default(1)) == 0
     - not (migration_succeeded | default(false) | bool)
     - not (discard_failed_artifacts | bool)
+    - aws_keep_failed_ova | bool
 
 - name: Remove the local OVA
   ansible.builtin.file:

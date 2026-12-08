@@ -23,9 +23,51 @@ venv/
 /output/
 /tools/
 /secrets/
+**/vaults/
+**/web-state/
+**/web-inputs/
 **/.env
 **/.env.*
 !web/.env.example
+
+# Agent, editor, and IDE metadata, editor backups, and OS cruft.
+.claude/
+**/.claude/
+.vscode/
+**/.vscode/
+.idea/
+**/.idea/
+.github/
+**/*~
+**/*.swp
+**/*.swo
+**/.*.sw[op]
+**/*.orig
+**/*.rej
+**/*.bak
+**/.DS_Store
+
+# Private keys, certificates, and key stores. The AWS CLI signing key the
+# build verifies against is web/aws-cli-signing-key.asc, which none of these
+# match.
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.jks
+**/id_rsa*
+**/id_dsa*
+**/id_ecdsa*
+**/id_ed25519*
+**/.ssh/
+**/.gnupg/
+**/.netrc
+**/.dib-vault-pass
+**/*vault-pass*
+**/.azure/
+**/.config/gcloud/
+**/credentials.json
+**/application_default_credentials.json
 
 # The presentation video is large and not needed at runtime; the other docs
 # stay in the image.
@@ -33,6 +75,14 @@ doc/*.mp4
 
 # Local migration outputs and tool archives must not become image layers.
 VMware-ovftool-*.zip
+**/VMware-ovftool-*.zip
+**/VMware-vix-disklib*
+**/*.iso
+**/*.tar
+**/*.tar.gz
+**/*.tgz
+**/*.tar.xz
+**/*.zip
 **/*.ova
 **/*.vmdk
 **/*.qcow2

@@ -53,7 +53,8 @@ def query(cloud, project, *flags):
         "PATH", "HOME", "LANG", "LC_ALL", "DIB7_VENV_BIN", "MIGRATE_V2V_VAULT_DIR",
         "VAULT_PASSWORD_FILE", "ANSIBLE_LOCAL_TEMP", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
         "https_proxy", "http_proxy", "no_proxy") if name in os.environ}
-    command = [sys.executable, str(BIN / f"{cloud}-project-facts.py"), project, *flags, "--json"]
+    command = [sys.executable, str(
+        BIN / f"{cloud}-project-facts.py"), project, *flags, "--json"]
     try:
         result = subprocess.run(command, cwd=BIN.parent, env=environment, stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=60, check=True)
@@ -79,7 +80,8 @@ def _rows(data, section, value="name", detail=(), units=None):
         name = str(item.get(value) or "").strip()
         if not name:
             continue
-        extra = ", ".join(f"{item[field]}{units.get(field, '')}" for field in detail if item.get(field))
+        extra = ", ".join(
+            f"{item[field]}{units.get(field, '')}" for field in detail if item.get(field))
         rows.append((name, f"{name} · {extra}" if extra else name))
     return rows
 
@@ -95,18 +97,22 @@ def choices(cloud, project, current):
         available = {str(row.get("id")) for row in (subnets or {}).get("subnets") or []
                      if row.get("state", "available") in ("", "available")}
         options["AWS_SUBNET_ID"] = [(sid, label) for sid, label in
-                                    _rows(subnets, "subnets", "id", ("name", "cidr", "az", "vpc_id"))
+                                    _rows(subnets, "subnets", "id",
+                                          ("name", "cidr", "az", "vpc_id"))
                                     if sid in available]
-        options["AWS_KEY_NAME"] = _rows(keys, "keypairs", detail=("type", "fingerprint"))
+        options["AWS_KEY_NAME"] = _rows(
+            keys, "keypairs", detail=("type", "fingerprint"))
         options["AWS_INSTANCE_TYPE"] = [(name, name) for name in (
             "t3.micro", "t3.small", "t3.medium", "t3.large", "t3.xlarge", "t3a.medium",
             "t3a.large", "m5.large", "m5.xlarge", "m5.2xlarge", "m6i.large", "m6i.xlarge",
             "c5.large", "c5.xlarge", "c6i.large", "r5.large", "r5.xlarge")]
-        subnet = current.get("AWS_SUBNET_ID") or (options["AWS_SUBNET_ID"][0][0] if options["AWS_SUBNET_ID"] else "")
+        subnet = current.get("AWS_SUBNET_ID") or (
+            options["AWS_SUBNET_ID"][0][0] if options["AWS_SUBNET_ID"] else "")
         if subnet:
             defaults["AWS_SUBNET_ID"] = subnet
             groups = query(cloud, project, "--subnet", subnet)
-            options["AWS_SECURITY_GROUPS_JSON"] = _rows(groups, "security_groups", "id", ("name", "rules", "vpc_id"))
+            options["AWS_SECURITY_GROUPS_JSON"] = _rows(
+                groups, "security_groups", "id", ("name", "rules", "vpc_id"))
             if groups is None:
                 unavailable.append("security groups")
         if subnets is None:
@@ -119,9 +125,10 @@ def choices(cloud, project, current):
             sizes_future = pool.submit(query, cloud, project, "--vm-sizes")
             keys = keys_future.result()
             sizes = sizes_future.result()
-        options["AZURE_SSH_KEY_NAME"] = _rows(keys, "keypairs", detail=("type", "fingerprint"))
+        options["AZURE_SSH_KEY_NAME"] = _rows(
+            keys, "keypairs", detail=("type", "fingerprint"))
         options["AZURE_VM_SIZE"] = _rows(sizes, "vm_sizes", detail=("vcpus", "memory_gib"),
-                                        units={"vcpus": " vCPU", "memory_gib": " GiB"})
+                                         units={"vcpus": " vCPU", "memory_gib": " GiB"})
         if options["AZURE_VM_SIZE"]:
             defaults["AZURE_VM_SIZE"] = ""
         else:
@@ -135,33 +142,45 @@ def choices(cloud, project, current):
             zones = zones_future.result()
             networks = networks_future.result()
         options["GCP_ZONE"] = _rows(zones, "zones", detail=("region",))
-        options["GCP_NETWORK"] = _rows(networks, "networks", detail=("mode", "routing"))
+        options["GCP_NETWORK"] = _rows(
+            networks, "networks", detail=("mode", "routing"))
         known_zones = {name for name, _ in options["GCP_ZONE"]}
         known_networks = {name for name, _ in options["GCP_NETWORK"]}
         zone = current.get("GCP_ZONE") or ("us-central1-a" if "us-central1-a" in known_zones
-                                          else options["GCP_ZONE"][0][0] if known_zones else "us-central1-a")
+                                           else options["GCP_ZONE"][0][0] if known_zones else "us-central1-a")
         network = current.get("GCP_NETWORK") or ("default" if "default" in known_networks
-                                                else options["GCP_NETWORK"][0][0] if known_networks else "default")
+                                                 else options["GCP_NETWORK"][0][0] if known_networks else "default")
         defaults.update(GCP_ZONE=zone, GCP_NETWORK=network)
         with ThreadPoolExecutor(max_workers=2) as pool:
-            types_future = pool.submit(query, cloud, project, "--machine-types", "--zone", zone)
-            subnets_future = pool.submit(query, cloud, project, "--subnetworks", "--zone", zone, "--network", network)
+            types_future = pool.submit(
+                query, cloud, project, "--machine-types", "--zone", zone)
+            subnets_future = pool.submit(
+                query, cloud, project, "--subnetworks", "--zone", zone, "--network", network)
             types = types_future.result()
             subnets = subnets_future.result()
-        options["GCP_MACHINE_TYPE"] = _rows(types, "machine_types", detail=("vcpus", "memory_mb"))
-        options["GCP_SUBNETWORK"] = _rows(subnets, "subnetworks", detail=("cidr", "network"))
+        options["GCP_MACHINE_TYPE"] = _rows(
+            types, "machine_types", detail=("vcpus", "memory_mb"))
+        options["GCP_SUBNETWORK"] = _rows(
+            subnets, "subnetworks", detail=("cidr", "network"))
         if options["GCP_SUBNETWORK"] and "GCP_SUBNETWORK" not in current:
             defaults["GCP_SUBNETWORK"] = options["GCP_SUBNETWORK"][0][0]
         for title, data in (("zones", zones), ("networks", networks), ("machine types", types), ("subnetworks", subnets)):
             if data is None:
                 unavailable.append(title)
     else:
-        data = query(cloud, project, "--flavors", "--security-groups", "--networks", "--keypairs")
-        options["OS_FLAVOR"] = _rows(data, "flavors", detail=("vcpus", "ram_mb", "disk_gb", "fits"))
-        options["OS_NETWORK"] = _rows(data, "networks", detail=("access", "status", "subnets"))
-        options["OS_KEY_NAME"] = _rows(data, "keypairs", detail=("type", "fingerprint"))
-        options["OS_SECURITY_GROUPS_JSON"] = _rows(data, "security_groups", detail=("access", "rules"))
-        options["OS_SECURITY_GROUP_IDS_JSON"] = _rows(data, "security_groups", "id", ("name", "access"))
+        data = query(cloud, project, "--flavors",
+                     "--security-groups", "--networks", "--keypairs")
+        options["OS_FLAVOR"] = _rows(data, "flavors", detail=(
+            "vcpus", "ram_mb", "disk_gb", "fits"))
+        options["OS_NETWORK"] = _rows(
+            data, "networks", detail=("access", "status", "subnets"))
+        options["OS_KEY_NAME"] = _rows(
+            data, "keypairs", detail=("type", "fingerprint"))
+        options["OS_SECURITY_GROUPS_JSON"] = _rows(
+            data, "security_groups", detail=("access", "rules"))
+        options["OS_SECURITY_GROUP_IDS_JSON"] = _rows(
+            data, "security_groups", "id", ("name", "access"))
         if data is None:
-            unavailable.append("flavors, networks, key pairs and security groups")
+            unavailable.append(
+                "flavors, networks, key pairs and security groups")
     return options, defaults, unavailable

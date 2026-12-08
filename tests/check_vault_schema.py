@@ -15,7 +15,8 @@ import yaml
 def load_vault(passfile, vault):
     """Decrypt one vault using the supplied password file."""
     result = subprocess.run(
-        ["ansible-vault", "decrypt", "--vault-password-file", str(passfile), "-"],
+        ["ansible-vault", "decrypt",
+            "--vault-password-file", str(passfile), "-"],
         input=vault.read_text(encoding="utf-8"),
         capture_output=True,
         text=True,
@@ -103,7 +104,8 @@ def validate_vaults(passfile, vault_dir):
                     f"gcp.yml: gcp_projects[{name!r}] "
                     "gcp_project disagrees with its key")
             try:
-                client_email = json.loads(entry["service_account_key"]).get("client_email")
+                client_email = json.loads(
+                    entry["service_account_key"]).get("client_email")
             except (TypeError, json.JSONDecodeError) as error:
                 raise ValueError(
                     f"gcp.yml: gcp_projects[{name!r}] service_account_key "

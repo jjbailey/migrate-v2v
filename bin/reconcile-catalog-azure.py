@@ -21,8 +21,9 @@ from azure.mgmt.core.tools import parse_resource_id
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from catalog_common import (add_reconcile_args, read_reconciliation_catalogs,
-                            remove_deployment_entries, remove_migration_entries)
+from catalog_common import (add_reconcile_args, keep_partly_missing_migration,
+                            read_reconciliation_catalogs, remove_deployment_entries,
+                            remove_migration_entries)
 from vault_common import (default_vault_path, environment_source, match_project,
                           vault_projects)
 
@@ -97,12 +98,10 @@ def credential_for(subscription, load_projects, vault):
             str(entry["client_secret"])), f"vault entry '{key}'"
     return DefaultAzureCredential(), "DefaultAzureCredential"
 
-def catalog_scope(migration_catalog, deployment_catalog=None):
+def catalog_scope(migration_catalog, deployment_catalog):
     subscriptions = set()
-    catalogs = [(migration_catalog, "migrations")]
-    if deployment_catalog is not None:
-        catalogs.append((deployment_catalog, "deployments"))
-    for catalog, list_key in catalogs:
+    for catalog, list_key in ((migration_catalog, "migrations"),
+                              (deployment_catalog, "deployments")):
         for entry in catalog[list_key]:
             if entry.get("target_platform") != "azure":
                 continue
@@ -159,7 +158,8 @@ def find_missing_resources(client, subscription, migration_catalog):
                 if not is_gone(error):
                     raise
                 missing.append(parts["name"])
-        if missing:
+        if missing and not keep_partly_missing_migration(
+                entry, missing, [parse_resource_id(value)["name"] for value in ids]):
             stale.append((entry, missing))
     return stale
 
@@ -184,14 +184,14 @@ def find_missing_deployments(client, subscription, deployment_catalog):
             stale.append((entry, vm_name))
     return stale
 
-def candidate_count(migration_catalog, subscription, deployment_catalog=None):
+def candidate_count(migration_catalog, subscription, deployment_catalog):
     migrations = sum(
         1 for entry in migration_catalog["migrations"]
         if entry.get("target_platform") == "azure"
         and entry.get("status") == "completed"
         and same_subscription(entry, subscription))
     deployments = sum(
-        1 for entry in (deployment_catalog or {"deployments": []})["deployments"]
+        1 for entry in deployment_catalog["deployments"]
         if entry.get("target_platform") == "azure"
         and entry.get("status") != "retired"
         and same_subscription(entry, subscription))
@@ -200,7 +200,7 @@ def candidate_count(migration_catalog, subscription, deployment_catalog=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     add_reconcile_args(parser)
-    parser.add_argument("--subscription", "--project", dest="subscription",
+    parser.add_argument("--subscription", "--project", "--project-id", dest="subscription",
                         help="only reconcile this Azure subscription ID "
                              "(or vault key)")
     parser.add_argument("--vault", type=Path, default=default_vault_path("azure.yml"),

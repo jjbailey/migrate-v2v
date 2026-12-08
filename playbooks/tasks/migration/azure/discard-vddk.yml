@@ -2,8 +2,9 @@
 # playbooks/tasks/migration/azure/discard-vddk.yml
 # vim: set tabstop=2 shiftwidth=2 expandtab:
 
-# Collect what a retained datastore-direct run left in Azure, so cleanup.yml
-# removes it on a discard (-e discard_run_id=<id>). A failed run never reached
+# Collect what a retained run left in Azure, so cleanup.yml removes it on a
+# discard: a datastore-direct -e discard_run_id=<id>, or (from cleanup.yml)
+# any run that fails with -e discard_failed_artifacts=true. A failed run never reached
 # the catalog, so its image, snapshots, and staged blobs are only known by the
 # names initialize.yml derives from the run ID: <image prefix>-disk-<N> and
 # <blob prefix>/disk-<N>.vhd. Listing by prefix also finds an upload, image,

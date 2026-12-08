@@ -9,8 +9,11 @@
 # usual.
 #
 # A discard (migration_discard_only, from -e discard_run_id=<id>) runs the same
-# lookups but tolerates a missing manifest or snapshot: it only collects what
-# the retained run left behind so cleanup can remove it.
+# lookups but tolerates a missing manifest or snapshot, and a source VM that no
+# longer exists: it only collects what the retained run left behind so cleanup
+# can remove it. With the VM gone there is no snapshot to look for, so the
+# discard still removes the run's images, run directory and state, and says
+# the snapshot could not be checked (common/cleanup-vddk.yml).
 
 - name: Check the resumable manifest
   ansible.builtin.stat:
@@ -59,6 +62,17 @@
          | select('match', '.*/' ~ (vm_name | regex_escape) ~ '$') | list }}
   when: migration_resume_mode | bool
 
+# A discard accepts no match (the VM was deleted, which takes its snapshots
+# with it, or renamed or moved), but not a failed lookup or several matches:
+# then a snapshot may well still exist and the discard cannot tell where.
+- name: Note a discarded run whose source VM no longer resolves
+  ansible.builtin.set_fact:
+    source_vm_unresolved: >-
+      {{ (migration_discard_only | bool)
+         and source_vm_find.rc == 0
+         and source_vm_exact_matches | length == 0 }}
+  when: migration_resume_mode | bool
+
 - name: Fail unless the source VM resolves to exactly one inventory path
   ansible.builtin.assert:
     that:
@@ -68,13 +82,29 @@
       Could not resolve '{{ vm_name }}' in datacenter '{{ datacenter }}' (govc
       exit {{ source_vm_find.rc }}, {{ source_vm_exact_matches | length }}
       match(es)). {{ source_vm_find.stderr | default('') | trim }}
-  when: migration_resume_mode | bool
+  when:
+    - migration_resume_mode | bool
+    - not (source_vm_unresolved | bool)
+
+- name: Report that the discarded run's snapshot cannot be checked
+  ansible.builtin.debug:
+    msg: >-
+      Source VM '{{ vm_name }}' was not found in datacenter '{{ datacenter }}',
+      so snapshot '{{ snapshot_name }}' cannot be checked. A deleted VM took the
+      snapshot with it. If the VM was renamed or moved instead, remove the
+      snapshot by hand: govc snapshot.remove -vm '<VM path>' '{{ snapshot_name }}'.
+      The discard continues with the run's images and run directory.
+  when:
+    - migration_resume_mode | bool
+    - source_vm_unresolved | bool
 
 - name: Record the source VM path
   ansible.builtin.set_fact:
     source_vm_path: "{{ source_vm_exact_matches | first }}"
     source_vm_folder: "{{ (source_vm_exact_matches | first) | regex_replace('/[^/]+$', '') }}"
-  when: migration_resume_mode | bool
+  when:
+    - migration_resume_mode | bool
+    - not (source_vm_unresolved | bool)
 
 - name: List the source VM snapshots
   environment:
@@ -93,14 +123,16 @@
   no_log: true
   register: resume_snapshot_tree
   changed_when: false
-  when: migration_resume_mode | bool
+  when:
+    - migration_resume_mode | bool
+    - not (source_vm_unresolved | bool)
 
 # snapshot.tree prints one snapshot name per line, indented for children; a
 # whole-line match keeps a longer name holding this one from passing for it.
 - name: Find the migration snapshot in the tree
   ansible.builtin.set_fact:
     resume_snapshot_present: >-
-      {{ resume_snapshot_tree.stdout_lines
+      {{ (resume_snapshot_tree.stdout_lines | default([]))
          | map('trim') | select('equalto', snapshot_name)
          | list | length > 0 }}
   when: migration_resume_mode | bool

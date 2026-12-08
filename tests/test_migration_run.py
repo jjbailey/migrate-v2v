@@ -47,6 +47,12 @@ class MigrationRunTests(unittest.TestCase):
             self.claim(recovering=True, allow_legacy=True)
         self.assertFalse(self.path.exists())
 
+    def test_non_object_catalog_row_is_a_clean_error(self):
+        self.catalog.write_text(json.dumps({"schema_version": 1, "migrations": ["row"]}))
+        with self.assertRaisesRegex(ValueError, "JSON object"):
+            self.claim()
+        self.assertFalse(self.path.exists())
+
     def test_scope_stays_bound_and_completion_survives_catalog_removal(self):
         self.claim()
         with self.assertRaisesRegex(ValueError, "different .*destination"):

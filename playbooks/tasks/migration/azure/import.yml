@@ -16,6 +16,12 @@
 # tasks carry the service principal. See select-project.yml for why this is
 # module_defaults rather than environment.
 
+# A resume skips the pre-snapshot refusal, so check the recorded guest again.
+- name: Refuse a Windows guest recorded in the manifest
+  ansible.builtin.include_tasks: refuse-windows.yml
+  vars:
+    source_guest_id: "{{ artifact_manifest.source_guest_id | default('') }}"
+
 - name: Plan the staging blob and Azure resource name for every disk
   # Deriving both names once removes the need for each phase to recompute them
   # from a loop position, so no phase depends on another phase's order. The
@@ -164,6 +170,11 @@
           during resume; skipping deletion and re-import.
       when: (azure_reused_image_names + azure_reused_snapshot_names) | length > 0
 
+    # Every planned name carries this run's ID, so on a resume whatever
+    # exists under one is this run's own leftover (a failed or interrupted
+    # import) and is replaced, as GCP's resume does. azure_replace_existing_image
+    # only governs a new run that finds its fresh names already taken, which
+    # is not this run's doing.
     - name: Refuse to overwrite existing images or snapshots when replacement is disabled
       vars:
         azure_conflicting_names: >-
@@ -177,6 +188,7 @@
       when:
         - azure_conflicting_names | length > 0
         - not (azure_replace_existing_image | bool)
+        - not (migration_resume_mode | bool)
 
     - name: Collect the disks that still need conversion and upload
       ansible.builtin.set_fact:

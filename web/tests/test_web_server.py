@@ -25,6 +25,7 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 from web import app, facts, forms
+from catalog_common import catalog_record_key
 from image_inventory import image_key, inventory
 
 PASSWORD = "sample-password-123"
@@ -101,8 +102,7 @@ class IsolatedState(unittest.TestCase):
 
     def session(self, user="operator", stored=None, csrf="test-csrf", expires_in=600):
         stored = stored or self.stored
-        return app.sign({"user": user, "auth": hashlib.sha256(stored.encode()).hexdigest(),
-                         "csrf": csrf, "exp": int(time.time()) + expires_in})
+        return app.session_token(user, stored, csrf, time.time() + expires_in)
 
     def login_page_session(self):
         """The pre-auth cookie and CSRF token GET /login hands out."""
@@ -145,7 +145,9 @@ class CsrfAndBodyTests(IsolatedState):
 
     def test_body_size_and_encoding_limits(self):
         cookie = self.session()
-        self.assertEqual(self.request("POST", "/logout", body=b"", cookie=cookie).status, 413)
+        self.assertEqual(self.request("POST", "/logout", body=b"", cookie=cookie).status, 400)
+        self.assertEqual(self.request("POST", "/logout", body=b"x=1", cookie=cookie,
+                                      headers={"Content-Length": "-1"}).status, 400)
         big = b"_csrf=test-csrf&x=" + b"a" * app.MAX_BODY
         self.assertEqual(self.request("POST", "/logout", body=big, cookie=cookie).status, 413)
         self.assertEqual(self.request("POST", "/logout", body=b"_csrf=\xff\xfe",
@@ -192,13 +194,48 @@ class LoginTests(IsolatedState):
             self.post_login("nobody", PASSWORD)
         verify.assert_called_once_with(PASSWORD, app.DUMMY_PASSWORD_HASH)
 
-    def test_ten_failures_lock_that_user_from_that_address(self):
-        for _ in range(10):
-            self.assertEqual(self.post_login("operator", WRONG_PASSWORD, ip="192.0.2.7").status, 401)
+    def test_ten_failures_lock_that_user_from_every_address(self):
+        for index in range(10):
+            # A new forwarded address per attempt does not reset the count.
+            self.assertEqual(self.post_login("operator", WRONG_PASSWORD,
+                                             ip=f"192.0.2.{index + 1}").status, 401)
         self.assertEqual(self.post_login("operator", PASSWORD, ip="192.0.2.7").status, 429)
-        # Another address, or another user, is not locked out.
-        self.assertEqual(self.post_login("operator", PASSWORD, ip="192.0.2.8").status, 303)
+        self.assertEqual(self.post_login("operator", PASSWORD, ip="198.51.100.8").status, 429)
+        # Another user is not locked out.
         self.assertEqual(self.post_login("someone", WRONG_PASSWORD, ip="192.0.2.7").status, 401)
+
+    def test_thirty_failures_lock_the_address(self):
+        for index in range(30):
+            self.assertEqual(self.post_login(f"user{index}", WRONG_PASSWORD,
+                                             ip="192.0.2.20").status, 401)
+        self.assertEqual(self.post_login("operator", PASSWORD, ip="192.0.2.20").status, 429)
+        self.assertEqual(self.post_login("operator", PASSWORD, ip="192.0.2.21").status, 303)
+
+    def test_forwarded_address_counts_only_from_a_trusted_proxy(self):
+        def client_ip(peer, forwarded, trusted=None):
+            handler = object.__new__(app.Handler)
+            handler.headers = Message()
+            if forwarded:
+                handler.headers["X-Forwarded-For"] = forwarded
+            handler.client_address = (peer, 40000)
+            with patch.dict(os.environ):
+                os.environ.pop("WEB_TRUSTED_PROXIES", None)
+                if trusted is not None:
+                    os.environ["WEB_TRUSTED_PROXIES"] = trusted
+                return app.trusted_client_ip(handler)
+        # Default: loopback (Caddy on a host install) is trusted; the last
+        # entry is the one Caddy appended.
+        self.assertEqual(client_ip("127.0.0.1", "203.0.113.9, 192.0.2.5"), "192.0.2.5")
+        self.assertEqual(client_ip("::1", "192.0.2.5"), "192.0.2.5")
+        self.assertEqual(client_ip("127.0.0.1", "not-an-ip"), "127.0.0.1")
+        # Anyone else's header is ignored.
+        self.assertEqual(client_ip("192.0.2.50", "192.0.2.5"), "192.0.2.50")
+        self.assertEqual(client_ip("::ffff:192.0.2.50", "192.0.2.5"), "192.0.2.50")
+        # A configured proxy subnet (Caddy on the compose network).
+        self.assertEqual(client_ip("172.18.0.3", "192.0.2.5", "172.16.0.0/12"), "192.0.2.5")
+        self.assertEqual(client_ip("127.0.0.1", "192.0.2.5", "172.16.0.0/12"), "127.0.0.1")
+        with self.assertRaises(ValueError):
+            client_ip("127.0.0.1", "192.0.2.5", "127.0.0.1, bogus")
 
     def test_the_limit_holds_for_parallel_attempts(self):
         # Every attempt is counted before the slow password check, so a burst
@@ -223,15 +260,41 @@ class LoginTests(IsolatedState):
     def test_success_clears_earlier_failures(self):
         for _ in range(9):
             self.assertEqual(self.post_login("operator", WRONG_PASSWORD, ip="192.0.2.10").status, 401)
-        self.assertIn(("192.0.2.10", "operator"), app.LOGIN_FAILURES)
+        self.assertIn(("account", "operator"), app.LOGIN_FAILURES)
         self.assertEqual(self.post_login("operator", PASSWORD, ip="192.0.2.10").status, 303)
-        self.assertNotIn(("192.0.2.10", "operator"), app.LOGIN_FAILURES)
+        self.assertNotIn(("account", "operator"), app.LOGIN_FAILURES)
 
     def test_logout_expires_the_cookie(self):
         response = self.request("POST", "/logout", {"_csrf": "test-csrf"}, cookie=self.session())
         self.assertEqual(response.status, 303)
         self.assertEqual(response.header("Location"), "/login")
         self.assertIn("Max-Age=0", response.header("Set-Cookie"))
+
+    def test_logout_ends_the_session_server_side(self):
+        cookie = self.session()
+        other_browser = self.session(csrf="other-csrf")
+        self.assertEqual(self.request("GET", "/", cookie=cookie).status, 200)
+        self.assertEqual(self.request("POST", "/logout", {"_csrf": "test-csrf"},
+                                      cookie=cookie).status, 303)
+        # A copy of the old cookie no longer works, nor does another browser's.
+        for token in (cookie, other_browser):
+            response = self.request("GET", "/", cookie=token)
+            self.assertEqual(response.status, 303)
+            self.assertEqual(response.header("Location"), "/login")
+        # Signing in again works.
+        response = self.post_login("operator", PASSWORD)
+        self.assertEqual(response.status, 303)
+        token = response.header("Set-Cookie").split(";", 1)[0].split("=", 1)[1]
+        self.assertEqual(self.request("GET", "/", cookie=token).status, 200)
+
+class HealthTests(IsolatedState):
+
+    def test_healthz_needs_no_session_and_sets_no_cookie(self):
+        response = self.request("GET", "/healthz")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.body, "ok\n")
+        self.assertIsNone(response.header("Set-Cookie"))
+        self.assertTrue(response.header("Content-Type").startswith("text/plain"))
 
 class SessionTokenTests(IsolatedState):
 
@@ -253,6 +316,11 @@ class SessionTokenTests(IsolatedState):
     def test_expired_session_is_rejected(self):
         self.assert_signed_out(self.session(expires_in=-1))
 
+    def test_session_from_before_generations_is_signed_out(self):
+        self.assert_signed_out(app.sign({
+            "user": "operator", "auth": hashlib.sha256(self.stored.encode()).hexdigest(),
+            "csrf": "test-csrf", "exp": int(time.time()) + 600}))
+
     def test_password_change_revokes_existing_sessions(self):
         cookie = self.session()
         app.save_users({"operator": app.password_hash("a-new-password-456")})
@@ -262,6 +330,254 @@ class SessionTokenTests(IsolatedState):
         cookie = self.session()
         app.save_users({})
         self.assert_signed_out(cookie)
+
+class CatalogMaintenanceTests(IsolatedState):
+    def write_catalog(self, filename, list_key, rows):
+        path = self.catalogs / filename
+        path.write_text(json.dumps({"schema_version": 1, list_key: rows}))
+        return path
+
+    def test_remove_one_migration_or_launch_from_its_panel(self):
+        migration = {"target_platform": "openstack", "vm_name": "windows10-base",
+                     "status": "retired", "image_retired_at": "2026-11-28T00:00:00Z",
+                     "openstack_image_ids": ["old-image"]}
+        kept_migration = {**migration, "openstack_image_ids": ["other-image"]}
+        launch = {"target_platform": "gcp", "vm_name": "windows10-base",
+                  "gcp_instance_name": "windows10-test", "gcp_project": "one"}
+        kept_launch = {**launch, "gcp_project": "two"}
+        migrations = self.write_catalog("migration-catalog.json", "migrations", [migration, kept_migration])
+        deployments = self.write_catalog("deployment-catalog.json", "deployments", [launch, kept_launch])
+        cookie = self.session()
+        form = {"_csrf": "test-csrf", "confirm": "yes"}
+
+        for kind, row, identifier, path, list_key, kept, other in (
+            ("migration", migration, "old-image", migrations, "migrations", kept_migration, deployments),
+            ("launch", launch, "windows10-test", deployments, "deployments", kept_launch, migrations),
+        ):
+            with self.subTest(kind=kind):
+                remove = f"/maintenance/catalog/{kind}/{catalog_record_key(row)}/remove"
+                listing = self.request("GET", "/maintenance/catalog", cookie=cookie)
+                self.assertIn(f'href="{remove}"', listing.body)
+                before = path.read_bytes()
+                other_before = other.read_bytes()
+
+                confirmation = self.request("GET", remove, cookie=cookie)
+                self.assertEqual(confirmation.status, 200)
+                self.assertIn(f"Remove {kind} record", confirmation.body)
+                self.assertIn(identifier, confirmation.body)
+                self.assertIn("Cloud resources are unaffected", confirmation.body)
+                self.assertEqual(path.read_bytes(), before)
+
+                unconfirmed = self.request("POST", remove, {"_csrf": "test-csrf"}, cookie=cookie)
+                self.assertEqual(unconfirmed.status, 400)
+                self.assertEqual(path.read_bytes(), before)
+
+                result = self.request("POST", remove, form, cookie=cookie)
+                self.assertEqual(result.status, 303)
+                listing = self.request("GET", result.header("Location"), cookie=cookie)
+                self.assertIn("Catalog record removed.", listing.body)
+                self.assertNotIn(f'href="{remove}"', listing.body)
+                self.assertEqual(json.loads(path.read_text())[list_key], [kept])
+                self.assertEqual(other.read_bytes(), other_before)
+        with app.db() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
+
+    def test_removal_requires_auth_and_csrf_and_rejects_a_changed_record(self):
+        launch = {"target_platform": "aws", "vm_name": "guest", "instance_id": "i-example"}
+        path = self.write_catalog("deployment-catalog.json", "deployments", [launch])
+        remove = f"/maintenance/catalog/launch/{catalog_record_key(launch)}/remove"
+        cookie = self.session()
+        before = path.read_bytes()
+        self.assertEqual(self.request("GET", remove).header("Location"), "/login")
+        denied = self.request("POST", remove, {"_csrf": "forged", "confirm": "yes"}, cookie=cookie)
+        self.assertEqual(denied.status, 403)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.request("GET", remove, cookie=cookie).status, 200)
+
+        changed = {**launch, "status": "terminated"}
+        self.write_catalog(path.name, "deployments", [changed])
+        before = path.read_bytes()
+        stale = self.request("POST", remove, {"_csrf": "test-csrf", "confirm": "yes"}, cookie=cookie)
+        self.assertEqual(stale.status, 400)
+        self.assertIn("no exact match", stale.body)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_migration_with_unfinished_image_deletion_cannot_be_removed(self):
+        migration = {"target_platform": "gcp", "vm_name": "guest", "status": "retiring"}
+        path = self.write_catalog("migration-catalog.json", "migrations", [migration])
+        remove = f"/maintenance/catalog/migration/{catalog_record_key(migration)}/remove"
+        before = path.read_bytes()
+        cookie = self.session()
+        listing = self.request("GET", "/maintenance/catalog", cookie=cookie)
+        self.assertIn("retiring", listing.body)
+        self.assertNotIn(f'href="{remove}"', listing.body)
+        result = self.request("POST", remove, {"_csrf": "test-csrf", "confirm": "yes"}, cookie=cookie)
+        self.assertEqual(result.status, 400)
+        self.assertIn("finish the image deletion", result.body)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_retained_migration_cannot_be_removed(self):
+        migration = {"target_platform": "gcp", "vm_name": "guest", "status": "completed",
+                     "gcp_boot_image_name": "img", "image_retained": True}
+        path = self.write_catalog("migration-catalog.json", "migrations", [migration])
+        remove = f"/maintenance/catalog/migration/{catalog_record_key(migration)}/remove"
+        before = path.read_bytes()
+        cookie = self.session()
+        self.assertNotIn(f'href="{remove}"', self.request("GET", "/maintenance/catalog", cookie=cookie).body)
+        result = self.request("POST", remove, {"_csrf": "test-csrf", "confirm": "yes"}, cookie=cookie)
+        self.assertEqual(result.status, 400)
+        self.assertIn("marked retained", result.body)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_completed_migration_removal_warns_and_waits_for_image_deletion(self):
+        migration = {"target_platform": "aws", "status": "completed", "vm_name": "guest",
+                     "aws_region": "us-west-2", "aws_account_id": "123456789012",
+                     "ami_id": "ami-01234abc"}
+        path = self.write_catalog("migration-catalog.json", "migrations", [migration])
+        remove = f"/maintenance/catalog/migration/{catalog_record_key(migration)}/remove"
+        cookie = self.session()
+        confirmation = self.request("GET", remove, cookie=cookie)
+        self.assertEqual(confirmation.status, 200)
+        self.assertIn("cloud images may still exist", confirmation.body)
+
+        queued = self.request("POST", f"/maintenance/images/{image_key(migration)}/delete",
+                              {"_csrf": "test-csrf", "confirm": "yes"}, cookie=cookie)
+        self.assertEqual(queued.status, 303)
+        before = path.read_bytes()
+        result = self.request("POST", remove, {"_csrf": "test-csrf", "confirm": "yes"}, cookie=cookie)
+        self.assertEqual(result.status, 400)
+        self.assertIn("is queued or running for this record", result.body)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_removed_notice_needs_a_fresh_signed_flash(self):
+        cookie = self.session()
+        for query in ("removed=1", "notice=forged", "notice=" + self.session()):
+            with self.subTest(query=query):
+                listing = self.request("GET", "/maintenance/catalog?" + query, cookie=cookie)
+                self.assertEqual(listing.status, 200)
+                self.assertNotIn("Catalog record removed.", listing.body)
+        fresh = app.flash_token("catalog-removed")
+        self.assertIn("Catalog record removed.", self.request(
+            "GET", "/maintenance/catalog?notice=" + fresh, cookie=cookie).body)
+        with patch.object(app.time, "time", return_value=time.time() + app.FLASH_AGE + 1):
+            self.assertFalse(app.read_flash(fresh, "catalog-removed"))
+
+    def test_identical_duplicate_rows_are_removed_one_copy_at_a_time(self):
+        launch = {"target_platform": "aws", "vm_name": "guest", "instance_id": "i-example"}
+        other = {**launch, "instance_id": "i-other"}
+        path = self.write_catalog("deployment-catalog.json", "deployments", [launch, other, launch])
+        remove = f"/maintenance/catalog/launch/{catalog_record_key(launch)}/remove"
+        cookie = self.session()
+        form = {"_csrf": "test-csrf", "confirm": "yes"}
+        listing = self.request("GET", "/maintenance/catalog", cookie=cookie)
+        self.assertEqual(listing.body.count(f'href="{remove}"'), 2)
+        confirmation = self.request("GET", remove, cookie=cookie)
+        self.assertEqual(confirmation.status, 200)
+        self.assertIn("2 identical copies", confirmation.body)
+        self.assertEqual(self.request("POST", remove, form, cookie=cookie).status, 303)
+        self.assertEqual(sorted(row["instance_id"] for row in json.loads(path.read_text())["deployments"]),
+                         ["i-example", "i-other"])
+        confirmation = self.request("GET", remove, cookie=cookie)
+        self.assertEqual(confirmation.status, 200)
+        self.assertNotIn("identical copies", confirmation.body)
+        self.assertEqual(self.request("POST", remove, form, cookie=cookie).status, 303)
+        self.assertEqual(json.loads(path.read_text())["deployments"], [other])
+        gone = self.request("POST", remove, form, cookie=cookie)
+        self.assertEqual(gone.status, 400)
+        self.assertIn("no exact match", gone.body)
+
+    def test_missing_or_malformed_catalog_is_refused_on_get_and_post(self):
+        launch = {"target_platform": "aws", "vm_name": "guest", "instance_id": "i-example"}
+        remove = f"/maintenance/catalog/launch/{catalog_record_key(launch)}/remove"
+        path = self.catalogs / "deployment-catalog.json"
+        cookie = self.session()
+        form = {"_csrf": "test-csrf", "confirm": "yes"}
+        cases = (
+            ("missing", None, "no catalog at"),
+            ("not JSON", "{not json", "Expecting property name"),
+            ("not an object", "[]", "top level must be a JSON object"),
+            ("no list", json.dumps({"schema_version": 1, "deployments": {}}), "expected schema_version 1"),
+            ("non-object row", json.dumps({"schema_version": 1, "deployments": ["text", launch]}),
+             "must be JSON objects"),
+        )
+        for label, content, message in cases:
+            with self.subTest(case=label):
+                if content is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_text(content)
+                confirmation = self.request("GET", remove, cookie=cookie)
+                self.assertEqual(confirmation.status, 400)
+                self.assertIn(message, confirmation.body)
+                result = self.request("POST", remove, form, cookie=cookie)
+                self.assertEqual(result.status, 400)
+                self.assertIn(message, result.body)
+                if content is None:
+                    self.assertFalse(path.exists())
+                else:
+                    self.assertEqual(path.read_text(), content)
+
+    def test_stale_key_on_the_confirmation_page(self):
+        launch = {"target_platform": "aws", "vm_name": "guest", "instance_id": "i-example"}
+        remove = f"/maintenance/catalog/launch/{catalog_record_key(launch)}/remove"
+        self.write_catalog("deployment-catalog.json", "deployments", [{**launch, "status": "terminated"}])
+        confirmation = self.request("GET", remove, cookie=self.session())
+        self.assertEqual(confirmation.status, 400)
+        self.assertIn("no exact match", confirmation.body)
+        self.assertNotIn('name="confirm"', confirmation.body)
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores file permissions")
+    def test_write_failure_leaves_the_catalog_unchanged(self):
+        launch = {"target_platform": "aws", "vm_name": "guest", "instance_id": "i-example"}
+        path = self.write_catalog("deployment-catalog.json", "deployments", [launch])
+        lock = path.with_name(path.name + ".lock")
+        remove = f"/maintenance/catalog/launch/{catalog_record_key(launch)}/remove"
+        cookie = self.session()
+        form = {"_csrf": "test-csrf", "confirm": "yes"}
+        before = path.read_bytes()
+
+        # A read-only catalog directory: the lock exists, the new file cannot.
+        lock.touch()
+        os.chmod(self.catalogs, 0o555)
+        try:
+            self.assertEqual(self.request("GET", remove, cookie=cookie).status, 200)
+            result = self.request("POST", remove, form, cookie=cookie)
+        finally:
+            os.chmod(self.catalogs, 0o755)
+        self.assertEqual(result.status, 400)
+        self.assertIn("Permission denied", result.body)
+        self.assertEqual(path.read_bytes(), before)
+
+        # A lock file this user cannot open for writing.
+        os.chmod(lock, 0o444)
+        self.addCleanup(os.chmod, lock, 0o644)
+        result = self.request("POST", remove, form, cookie=cookie)
+        self.assertEqual(result.status, 400)
+        self.assertIn("Permission denied", result.body)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_post_from_a_pre_login_session_goes_to_login(self):
+        launch = {"target_platform": "aws", "vm_name": "guest", "instance_id": "i-example"}
+        path = self.write_catalog("deployment-catalog.json", "deployments", [launch])
+        remove = f"/maintenance/catalog/launch/{catalog_record_key(launch)}/remove"
+        before = path.read_bytes()
+        token, csrf = self.login_page_session()
+        result = self.request("POST", remove, {"_csrf": csrf, "confirm": "yes"}, cookie=token)
+        self.assertEqual(result.status, 303)
+        self.assertEqual(result.header("Location"), "/login")
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_confirmation_page_escapes_record_fields(self):
+        launch = {"target_platform": "<b>aws</b>", "vm_name": "<script>alert(1)</script>",
+                  "status": "\"><img src=x>", "launched_at": "<i>now</i>"}
+        self.write_catalog("deployment-catalog.json", "deployments", [launch])
+        remove = f"/maintenance/catalog/launch/{catalog_record_key(launch)}/remove"
+        confirmation = self.request("GET", remove, cookie=self.session())
+        self.assertEqual(confirmation.status, 200)
+        for raw in ("<script>", "<img", "<b>aws", "<i>now"):
+            self.assertNotIn(raw, confirmation.body)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", confirmation.body)
+        self.assertIn("&quot;&gt;&lt;img src=x&gt;", confirmation.body)
 
 class JobPageTests(IsolatedState):
 
@@ -479,6 +795,32 @@ class ValidateTests(IsolatedState):
         self.assertEqual(self.launch("openstack", OS_FLAVOR="small", OS_NETWORK="net")[1], [])
         self.assertEqual(self.migrate("openstack", "vddk")[1], [])
 
+    def test_launch_post_reuses_catalog_when_redisplaying_validation_errors(self):
+        run = {
+            "vm_name": "vm1", "clone_name": "run-1", "target_platform": "openstack",
+            "status": "completed", "openstack_project": "site",
+            "artifact_manifest": {
+                "source_mac_addresses": ["00:50:56:aa:00:01", "00:50:56:aa:00:02"],
+            },
+        }
+        (self.catalogs / "migration-catalog.json").write_text(
+            json.dumps({"schema_version": 1, "migrations": [run]}))
+        posted = {name: forms.F[name].default for name in forms.exported_fields("launch", "openstack")}
+        posted.update(_csrf="test-csrf", OS_PROJECT_NAME="site", MIGRATION_ID="run-1")
+
+        with patch.object(app, "targets", return_value=["site"]), \
+             patch.object(app, "launch_choices", return_value=({}, {}, [])), \
+             patch.object(app, "read_launch_catalog", wraps=app.read_launch_catalog) as read_catalog, \
+             patch.object(app, "catalog_migrations", wraps=app.catalog_migrations) as sort_migrations:
+            response = self.request("POST", "/new/launch/openstack/standard", posted,
+                                    cookie=self.session())
+
+        self.assertEqual(response.status, 400)
+        self.assertIn("Choose a network for every NIC.", response.body)
+        self.assertIn("Source VM had 2 NICs", response.body)
+        read_catalog.assert_called_once_with()
+        sort_migrations.assert_called_once()
+
     def test_unknown_project_and_vm_are_rejected(self):
         _, errors = self.launch("aws", AWS_TARGET_PROJECT="other", AWS_SUBNET_ID="subnet-1")
         self.assertIn("Select an environment from the vault.", errors)
@@ -549,7 +891,7 @@ class ValidateTests(IsolatedState):
             ({"OS_MAC_ADDRESSES_JSON": '["fa:16:3e"]', "OS_PRESERVE_MAC": "true",
               "OS_SECURITY_GROUPS_JSON": '["default"]'},
              f"{forms.F['OS_MAC_ADDRESSES_JSON'].label} contains an invalid address."),
-            ({"OS_USER_DATA": "#cloud-config", "OS_DHCP_USER_DATA": "true"},
+            ({"OS_USER_DATA": "#cloud-config", "OS_USER_DATA_FILE": str(self.inputs / "user-data.yml")},
              "Choose one cloud-init user-data source."),
         ]
         for extra, message in cases:

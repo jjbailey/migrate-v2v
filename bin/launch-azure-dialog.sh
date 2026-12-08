@@ -26,10 +26,10 @@ load_azure_keypair_choices()
     python3 -c '
 import json, sys
 try:
-    facts = json.loads(sys.argv[1])
+    facts = json.load(sys.stdin)
 except Exception:
     raise SystemExit(1)
-cur = sys.argv[2] if len(sys.argv) > 2 else ""
+cur = sys.argv[1] if len(sys.argv) > 1 else ""
 out = []
 for pair in facts.get("keypairs") or []:
     name = str(pair.get("name") or "").strip()
@@ -47,7 +47,7 @@ if not out:
     raise SystemExit(1)
 if cur and not any(row.split("\t")[0] == cur for row in out):
     out.append("%s\t%s\t%s" % (cur, cur + " (current value, not in list)", "ON"))
-print("\n".join(out))' "$facts" "$current" 2> /dev/null
+print("\n".join(out))' "$current" <<< "$facts" 2> /dev/null
 }
 
 load_azure_vm_size_choices()
@@ -67,9 +67,13 @@ for size in json.load(sys.stdin).get("vm_sizes", []):
 
 AZURE_TARGET_PROJECT=$(choose_target "Which Azure subscription should this VM launch into?" "$MIGRATE_V2V_VAULT_DIR/azure.yml" azure_projects "${AZURE_TARGET_PROJECT:-}") || abort
 choose_vm_required azure Azure "$AZURE_TARGET_PROJECT" || abort
-GUEST_PROBE=${GUEST_PROBE:-false}
-if yesno "Wait for SSH TCP port 22 after launch?\n\nThis checks network reachability from this controller, not SSH authentication." "$GUEST_PROBE" ; then
+# yesno takes yes/no for its default; GUEST_PROBE holds true/false.
+probe_default=no
+[ "${GUEST_PROBE:-false}" != true ] || probe_default=yes
+if yesno "Wait for SSH TCP port 22 after launch?\n\nThis checks network reachability from this controller, not SSH authentication." "$probe_default" ; then
     GUEST_PROBE=true
+else
+    GUEST_PROBE=false
 fi
 
 INSTANCE_NAME=$(input "Azure VM name (blank to derive it from $VM_NAME):" "${INSTANCE_NAME:-}") || abort
