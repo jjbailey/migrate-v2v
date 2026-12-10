@@ -21,6 +21,9 @@
     that: vddk_backend in ['auto', 'vddk', 'curl']
     fail_msg: "vddk_backend must be auto, vddk, or curl (got '{{ vddk_backend }}')."
 
+- name: Ensure the custom nbdkit VDDK plugin is installed
+  ansible.builtin.import_tasks: ensure-vddk-plugin.yml
+
 - name: Set the VDDK library and install paths
   ansible.builtin.set_fact:
     vddk_libdir_effective: "{{ vddk_libdir }}"
@@ -31,7 +34,7 @@
 # plugin, a missing library, or a broken library layout all show up here.
 - name: Probe the nbdkit vddk plugin and VixDiskLib
   ansible.builtin.command:
-    argv: "{{ [vddk_nbdkit_bin, 'vddk']
+    argv: "{{ [vddk_nbdkit_bin, vddk_plugin_path]
               + (['libdir=' ~ vddk_libdir_effective] if (vddk_libdir_effective | length > 0) else [])
               + ['--dump-plugin'] }}"
   register: nbdkit_vddk_check
@@ -72,7 +75,7 @@
 
 - name: Recheck nbdkit after OpenVDDK installation
   ansible.builtin.command:
-    argv: "{{ [vddk_nbdkit_bin, 'vddk']
+    argv: "{{ [vddk_nbdkit_bin, vddk_plugin_path]
               + (['libdir=' ~ vddk_libdir_effective] if (vddk_libdir_effective | length > 0) else [])
               + ['--dump-plugin'] }}"
   register: nbdkit_vddk_recheck
@@ -101,7 +104,7 @@
                | map('regex_replace', '^vddk_default_libdir=', '') | first | default("the plugin's default libdir")) }}
   ansible.builtin.set_fact:
     vddk_unavailable_reason: >-
-      {{ "nbdkit's vddk plugin is not installed; this nbdkit package does not include it, so build it as doc/datastore-direct.md describes"
+      {{ "nbdkit's vddk plugin is not installed at " ~ vddk_plugin_path ~ "; build and install it as doc/datastore-direct.md describes, or set vddk_plugin_path"
          if 'cannot open plugin' in (nbdkit_vddk_final_check.stderr | default(''))
          else (("nbdkit's vddk plugin found no VixDiskLib: " ~ vddk_search_dir
                 ~ "/lib64/libvixDiskLib.so.8 is missing (see doc/datastore-direct.md, or set vddk_libdir)")
@@ -122,6 +125,16 @@
   when:
     - vddk_install_result is not skipped
     - (vddk_install_result.rc | default(0)) != 0
+
+- name: Include automatic plugin build failure in the reason
+  ansible.builtin.set_fact:
+    vddk_unavailable_reason: >-
+      {{ vddk_unavailable_reason }}; automatic nbdkit VDDK plugin installation failed:
+      {{ ((vddk_plugin_install_result.stderr | default('')) ~ ' '
+          ~ (vddk_plugin_install_result.stdout | default(''))) | trim | truncate(600) }}
+  when:
+    - vddk_plugin_install_result is not skipped
+    - (vddk_plugin_install_result.rc | default(0)) != 0
 
 - name: Fail when the vddk backend was requested but cannot load
   ansible.builtin.fail:

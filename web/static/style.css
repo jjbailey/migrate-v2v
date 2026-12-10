@@ -51,6 +51,9 @@ a:hover {
   background: #0b1928e8;
 }
 .brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
   font-size: 20px;
   font-weight: 750;
   letter-spacing: -0.5px;
@@ -58,9 +61,10 @@ a:hover {
   white-space: nowrap;
 }
 .brand-mark {
-  color: var(--gold);
-  font-size: 17px;
-  margin-right: 12px;
+  flex: none;
+  width: 56px;
+  height: 28px;
+  background: url("stack-transfer.svg") center / contain no-repeat;
 }
 .topbar nav {
   display: flex;

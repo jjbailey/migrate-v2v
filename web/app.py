@@ -1265,7 +1265,7 @@ def page(title, body, user=None, token=""):
     account = f'<span class="user">{esc(user)}</span><form method="post" action="/logout">{csrf_input(token)}<button class="text-button">Sign out</button></form>' if user else ''
     return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{esc(title)} · migrate-v2v</title><link rel="stylesheet" href="/static/style.css"></head>
-<body><header class="topbar"><a class="brand" href="/"><span class="brand-mark">◆</span>migrate-v2v</a><nav>{nav}</nav><div class="account">{account}</div></header>
+<body><header class="topbar"><a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>migrate-v2v</a><nav>{nav}</nav><div class="account">{account}</div></header>
 <main>{body}</main><footer>VMware to cloud <span>·</span> Snapshot safely. Export or stream. Land natively.</footer></body></html>'''
 
 def csrf_input(token):
@@ -1514,6 +1514,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, "ok\n", content_type="text/plain; charset=utf-8")
         if path == "/static/style.css":
             return self.send(200, (ROOT / "web/static/style.css").read_bytes(), content_type="text/css; charset=utf-8")
+        if path == "/static/stack-transfer.svg":
+            return self.send(200, (ROOT / "web/static/stack-transfer.svg").read_bytes(), content_type="image/svg+xml")
         if path == "/login":
             if self.user():
                 return self.redirect("/")

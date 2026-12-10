@@ -91,6 +91,7 @@ PLAYBOOK = """
         content: "{{{{ {{'artifact_root': artifact_root, 'vault_dir': vault_dir,
                      'catalog_dir': catalog_dir,
                      'ovftool_install_dir': ovftool_install_dir,
+                     'vddk_plugin_path': vddk_plugin_path,
                      'openvddk_install_dir': openvddk_install_dir}} | to_json }}}}"
 """
 
@@ -115,6 +116,8 @@ class PlaybookPathTests(unittest.TestCase):
     def assert_matches_python(self, env, root):
         paths = self.resolve(env)
         self.assertEqual(paths.pop("artifact_root"), Path(root))
+        self.assertEqual(paths.pop("vddk_plugin_path"),
+                         Path(root, "tools/nbdkit-vddk-plugin/lib/nbdkit/plugins/nbdkit-vddk-plugin.so"))
         with mock.patch.dict(os.environ, env, clear=True):
             self.assertEqual(paths, python_paths())
 
@@ -133,6 +136,8 @@ class PlaybookPathTests(unittest.TestCase):
         paths = self.resolve({"ARTIFACT_ROOT": "/srv/v2v"}, ["artifact_root=/mnt/run"])
         for name, _, sub in DIRECTORIES:
             self.assertEqual(paths[name], Path("/mnt/run", sub), name)
+        self.assertEqual(paths["vddk_plugin_path"],
+                         Path("/mnt/run/tools/nbdkit-vddk-plugin/lib/nbdkit/plugins/nbdkit-vddk-plugin.so"))
 
 class VaultHelperPathTests(unittest.TestCase):
     """edit-vault.sh resolves the same vault the Python tools read."""

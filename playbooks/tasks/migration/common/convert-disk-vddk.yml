@@ -78,7 +78,8 @@
          + (['cainfo=' ~ vddk_ca_bundle] if (vddk_ca_bundle | length > 0) else []) }}
   ansible.builtin.set_fact:
     vddk_plugin: >-
-      {{ 'file' if (vddk_local | bool) else vddk_backend_effective }}
+      {{ 'file' if (vddk_local | bool)
+         else (vddk_plugin_path if vddk_backend_effective == 'vddk' else 'curl') }}
     vddk_plugin_args: >-
       {{ ['file=' ~ vddk_convert_disk.path] if (vddk_local | bool)
          else (vddk_args_vddk if vddk_backend_effective == 'vddk'

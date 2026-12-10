@@ -222,7 +222,9 @@ below), `DISCARD_RUN_ID`, and `VCENTER_CA_BUNDLE`.
 Any Ansible arguments after the wrapper's own are passed through. The
 datastore-direct settings are named `vddk_<name>` and shared by both targets;
 the OpenStack playbook still accepts the older `openstack_vddk_<name>`
-spelling. Other playbook settings: `vddk_libdir` (defaults to
+spelling for existing settings. `vddk_plugin_path` selects the custom plugin
+(see the installation instructions below). Other playbook settings:
+`vddk_libdir` (defaults to
 `$OPENVDDK_INSTALL_DIR`, else `$ARTIFACT_ROOT/tools/openvddk`; set empty to use
 the plugin's built-in default),
 `vddk_transports` (default `nbdssl`), and
@@ -321,31 +323,54 @@ be read (an untrusted certificate, a wrong URL, a refused login).
 
 ### Installing the `vddk` backend
 
-nbdkit's `vddk` plugin loads VixDiskLib at run time from
-`<libdir>/lib64/libvixDiskLib.so.8`. Ubuntu does not package the plugin; it
-builds from nbdkit's source without VixDiskLib present. On Ubuntu 24.04, enable
-the signed Ubuntu source packages and install the build dependencies for the
-installed nbdkit version. `build-dep` installs compiler and development
-packages, so this step needs several hundred MiB of additional disk space:
+Both migration playbooks use the system nbdkit server with the separately built
+`nbdkit-vddk-plugin` plugin. They load the plugin by its full path:
+`$ARTIFACT_ROOT/tools/nbdkit-vddk-plugin/lib/nbdkit/plugins/nbdkit-vddk-plugin.so`.
+`ARTIFACT_ROOT` defaults to `/work/migrate-v2v`; an Ansible
+`-e artifact_root=DIR` override also moves this path. Pass
+`-e vddk_plugin_path=/absolute/path/to/nbdkit-vddk-plugin.so` to select another
+build. The `curl` backend continues to use nbdkit's system curl plugin.
+
+With `BACKEND=auto` or `BACKEND=vddk`, preflight checks whether
+`$ARTIFACT_ROOT/tools/nbdkit-vddk-plugin` exists. If absent,
+`bin/install-nbdkit-vddk-plugin.py` downloads the reviewed upstream 2.0.0
+release archive, verifies its pinned SHA-256, configures the private install
+paths, builds and installs it. The installed `SOURCE` file records the release
+URL and checksum.
+`BACKEND=curl` skips this work. An explicit `vddk_plugin_path` outside the
+default location is only probed; the operator supplies that plugin.
+
+On Ubuntu 24.04, install the build dependencies once (the project container
+includes them), then optionally install the plugin before the first migration:
 
 ```bash
-sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
-sudo sed -i 's/^Components: main$/Components: main universe/' /etc/apt/sources.list.d/ubuntu.sources
-sudo apt-get update
-sudo apt-get install -y nbdkit nbdkit-plugin-dev pkg-config
-sudo apt-get build-dep -y nbdkit
-
-mkdir -p "$HOME/src/nbdkit-vddk" && cd "$HOME/src/nbdkit-vddk"
-apt-get source nbdkit
-src_dir=$(find . -mindepth 1 -maxdepth 1 -type d -name 'nbdkit-*' -print -quit)
-cd "$src_dir"
-./configure --disable-perl --disable-python --disable-ocaml --disable-rust \
-    --disable-ruby --disable-tcl --disable-lua --disable-golang
-for d in common/include common/replacements common/utils common/bitmap plugins/vddk ; do
-    make -C "$d"
-done
-sudo install -m 0755 plugins/vddk/.libs/nbdkit-vddk-plugin.so "$(pkg-config --variable=plugindir nbdkit 2>/dev/null || echo /usr/lib/x86_64-linux-gnu/nbdkit/plugins)/"
+sudo apt-get install -y nbdkit nbdkit-plugin-dev pkg-config build-essential perl
+./bin/install-nbdkit-vddk-plugin.py
 ```
+
+The installer uses these configure arguments, with `ARTIFACT_ROOT` defaulting
+to `/work/migrate-v2v`:
+
+```bash
+./configure --prefix="$ARTIFACT_ROOT/tools/nbdkit-vddk-plugin" \
+    NBDKIT_PLUGINDIR="$ARTIFACT_ROOT/tools/nbdkit-vddk-plugin/lib/nbdkit/plugins"
+```
+
+Both `--prefix` and `NBDKIT_PLUGINDIR` are required: otherwise the plugin's
+install directory comes from the system nbdkit metadata. Builds run as the
+account that owns `ARTIFACT_ROOT`, with no root access. The complete install
+is staged before publishing it; a failed build leaves no partial install.
+
+This project pins the automatic install to a reviewed release and does not
+automatically upgrade it. An existing
+install directory is left untouched, even if its plugin is missing or broken;
+preflight reports the load failure. The operator manages versions, just as
+for OpenVDDK: move the old directory aside to allow a fresh upstream build,
+or build and install a chosen revision there manually. The extracted source
+used for an automatic build is temporary and is removed after installation.
+Upstream's build currently requires an install prefix without whitespace.
+Existing plugins can still be loaded from paths containing spaces; use an
+explicit `vddk_plugin_path` to select a plugin built under another prefix.
 
 The migration preflight installs OpenVDDK automatically when nbdkit's VDDK
 plugin is present but cannot load a VixDiskLib. It downloads the fixed-name
@@ -372,15 +397,18 @@ To install it before the first migration, run:
 
 ```bash
 ./bin/install-openvddk.py
-nbdkit vddk libdir=/work/migrate-v2v/tools/openvddk --dump-plugin | grep vddk_library_version
+nbdkit "${ARTIFACT_ROOT:-/work/migrate-v2v}/tools/nbdkit-vddk-plugin/lib/nbdkit/plugins/nbdkit-vddk-plugin.so" \
+    libdir="${OPENVDDK_INSTALL_DIR:-${ARTIFACT_ROOT:-/work/migrate-v2v}/tools/openvddk}" \
+    --dump-plugin | grep vddk_library_version
 ```
 
 nbdkit looks for the OpenVDDK library under `lib64/`. Kits from 0.7.6 on
 ship `lib64 -> lib` themselves, and the installer only verifies that the
 link reaches `libvixDiskLib.so.8`; for older kits it creates the relative
 link. Existing installations in other locations are still usable by setting
-`OPENVDDK_INSTALL_DIR` to that `libdir`. In a container, keep the nbdkit VDDK
-plugin in the image; the installer supplies only the library and its kit files.
+`OPENVDDK_INSTALL_DIR` to that `libdir`. In a container, mount `ARTIFACT_ROOT`
+at the same path so the custom plugin and OpenVDDK library are both available.
+The OpenVDDK installer supplies only the library and its kit files.
 
 The library tested is `libvixDiskLib.so.8.0.3` from OpenVDDK, an independent,
 read-only replacement for VMware's disk library (HotAdd, NBDSSL, and NBD

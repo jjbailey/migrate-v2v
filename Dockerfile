@@ -51,30 +51,6 @@ RUN GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
   go install "github.com/vmware/govmomi/govc@v${GOVC_VERSION}" \
   && install -D -m 0755 /root/go/bin/govc /out/usr/local/bin/govc
 
-# Build the VDDK plugin from the exact Ubuntu source package paired with the
-# runtime nbdkit package. OpenVDDK itself remains a checked, on-demand install
-# under the shared artifact root.
-FROM ca-bootstrap AS vddk-plugin-builder
-ARG UBUNTU_SNAPSHOT
-ENV DEBIAN_FRONTEND=noninteractive
-RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources \
-  && sed -i 's/^Components: main$/Components: main universe/' /etc/apt/sources.list.d/ubuntu.sources \
-  && apt-get -S "${UBUNTU_SNAPSHOT}" update \
-  && apt-get -S "${UBUNTU_SNAPSHOT}" install -y --no-install-recommends \
-  nbdkit nbdkit-plugin-dev pkg-config \
-  && apt-get -S "${UBUNTU_SNAPSHOT}" build-dep -y nbdkit \
-  && mkdir -p /src /out \
-  && cd /src \
-  && apt-get -S "${UBUNTU_SNAPSHOT}" source nbdkit \
-  && src_dir="$(find /src -mindepth 1 -maxdepth 1 -type d -name 'nbdkit-*' -print -quit)" \
-  && test -n "${src_dir}" \
-  && cd "${src_dir}" \
-  && ./configure --disable-perl --disable-python --disable-ocaml --disable-rust \
-  --disable-ruby --disable-tcl --disable-lua --disable-golang \
-  && for part in common/include common/replacements common/utils common/bitmap plugins/vddk; do make -C "${part}"; done \
-  && plugin_dir="$(pkg-config --variable=plugindir nbdkit)" \
-  && install -D -m 0755 plugins/vddk/.libs/nbdkit-vddk-plugin.so "/out${plugin_dir}/nbdkit-vddk-plugin.so"
-
 FROM ca-bootstrap AS runtime
 ARG UBUNTU_SNAPSHOT
 ARG AWS_CLI_VERSION
@@ -96,7 +72,6 @@ ENV DEBIAN_FRONTEND=noninteractive \
 COPY web/aws-cli-signing-key.asc /tmp/aws-cli-signing-key.asc
 COPY --chmod=0755 container-entrypoint.sh /usr/local/bin/migrate-v2v-entrypoint
 COPY --from=govc-builder /out/ /
-COPY --from=vddk-plugin-builder /out/ /
 # requirements-container-lock.txt is requirements.txt plus
 # requirements-container-azure.txt, resolved under
 # requirements-azure-constraints.txt with every transitive dependency pinned
@@ -108,6 +83,7 @@ RUN set -eux; \
   sed -i 's/^Components: main$/Components: main universe/' /etc/apt/sources.list.d/ubuntu.sources; \
   apt-get -S "${UBUNTU_SNAPSHOT}" update; \
   apt-get -S "${UBUNTU_SNAPSHOT}" install -y --no-install-recommends \
+  build-essential nbdkit-plugin-dev pkg-config perl \
   bash coreutils curl dialog findutils gawk gnupg grep groff \
   libguestfs-tools less linux-image-virtual nbdkit openssh-client openssl procps python3 \
   python3-venv qemu-utils rhsrvany sed tar unzip util-linux virt-v2v xz-utils; \
@@ -153,12 +129,8 @@ RUN set -eux; \
   gcloud version | grep -F "Google Cloud SDK ${GOOGLE_CLOUD_CLI_VERSION}"; \
   govc version; \
   virt-v2v-in-place --version; \
-  plugin_dir="$(nbdkit --dump-config | sed -n 's/^plugindir=//p')"; \
-  test -n "${plugin_dir}"; \
-  test -r "${plugin_dir}/nbdkit-vddk-plugin.so"; \
-  if ldd "${plugin_dir}/nbdkit-vddk-plugin.so" | grep -q 'not found'; then \
-  echo 'nbdkit VDDK plugin has unresolved shared-library dependencies' >&2; exit 1; \
-  fi; \
+  pkg-config --exists nbdkit; \
+  cc --version > /dev/null; \
   test -s /opt/libguestfs-appliance.tar.xz; \
   rm -rf /tmp/migrate-v2v /var/lib/apt/lists/* /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*
 

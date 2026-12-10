@@ -149,8 +149,12 @@ the same path so artifacts remain available for resume.
 - For the datastore-direct Azure and OpenStack migrations
   ([doc/datastore-direct.md](doc/datastore-direct.md)): `nbdkit`, whose `curl`
   plugin is the fallback backend. The `vddk` plugin is an additional
-  requirement; some nbdkit packages, including Ubuntu's, omit it, and the doc
-  shows how to build it. When the plugin is present but no disk library loads,
+  requirement. Preflight downloads, checksum-verifies, and builds the pinned
+  upstream 2.0.0 release under
+  `$ARTIFACT_ROOT/tools/nbdkit-vddk-plugin` when that directory is absent.
+  Install the build dependencies described in the doc first; the container
+  includes them. Existing plugin installations are never upgraded; versions
+  are managed by the operator. When the plugin is present but no disk library loads,
   preflight downloads OpenVDDK's fixed-name `latest` runtime asset and checks it
   against the SHA-256 published with that release, to
   `/work/migrate-v2v/tools/openvddk` by default. This writable path works on a
@@ -227,7 +231,8 @@ Target-specific Ubuntu packages are:
 
 ```bash
 sudo apt-get install -y qemu-utils       # Azure or OpenStack
-sudo apt-get install -y nbdkit           # datastore-direct Azure or OpenStack
+sudo apt-get install -y nbdkit nbdkit-plugin-dev pkg-config build-essential perl
+                                        # datastore-direct plugin builds
 sudo apt-get install -y dialog           # interactive dialogs (or install whiptail)
 ```
 
@@ -261,8 +266,10 @@ govc version
 ovftool --version
 qemu-img --version                              # OpenStack migrations
 nbdkit --version                                # datastore-direct OpenStack migrations
+./bin/install-nbdkit-vddk-plugin.py             # optional; built by datastore-direct preflight when absent
 ./bin/install-openvddk.py                       # optional; auto-installed by datastore-direct preflight
-nbdkit vddk libdir=/work/migrate-v2v/tools/openvddk --dump-plugin | grep vddk_library_version
+nbdkit "${ARTIFACT_ROOT:-/work/migrate-v2v}/tools/nbdkit-vddk-plugin/lib/nbdkit/plugins/nbdkit-vddk-plugin.so" \
+  libdir="${OPENVDDK_INSTALL_DIR:-${ARTIFACT_ROOT:-/work/migrate-v2v}/tools/openvddk}" --dump-plugin | grep vddk_library_version
 aws --version                                   # AWS migrations
 az --version                                    # optional; Azure inspection only
 command -v dialog || command -v whiptail        # interactive dialogs only
@@ -281,14 +288,14 @@ The vault helpers (`bin/*-vault.sh`) prefer the `ansible-vault` in
 All control-host data lives under one artifact root, `/work/migrate-v2v` by
 default:
 
-| Path under the artifact root   | Contents                                                   | Override                                      |
-| ------------------------------ | ---------------------------------------------------------- | --------------------------------------------- |
-| `<target>/<vm-name>/<run-id>/` | migration run directories and exported disks               | `-e migration_run_dir=`                       |
-| `vaults/`                      | encrypted vaults                                           | `MIGRATE_V2V_VAULT_DIR`                       |
-| `catalogs/`                    | migration and deployment catalogs                          | `MIGRATE_V2V_CATALOG_DIR`                     |
-| `tools/`                       | OVF Tool, OpenVDDK, and Google Cloud CLI                   | `OVFTOOL_INSTALL_DIR`, `OPENVDDK_INSTALL_DIR` |
-| `libguestfs-appliance/`        | fixed appliance for datastore-direct OpenStack conversions | `LIBGUESTFS_PATH`                             |
-| `web-state/`, `web-inputs/`    | web controller accounts, jobs, and inputs                  | `WEB_STATE_DIR`, `WEB_INPUT_DIR`              |
+| Path under the artifact root   | Contents                                                     | Override                                      |
+| ------------------------------ | ------------------------------------------------------------ | --------------------------------------------- |
+| `<target>/<vm-name>/<run-id>/` | migration run directories and exported disks                 | `-e migration_run_dir=`                       |
+| `vaults/`                      | encrypted vaults                                             | `MIGRATE_V2V_VAULT_DIR`                       |
+| `catalogs/`                    | migration and deployment catalogs                            | `MIGRATE_V2V_CATALOG_DIR`                     |
+| `tools/`                       | OVF Tool, nbdkit VDDK plugin, OpenVDDK, and Google Cloud CLI | `OVFTOOL_INSTALL_DIR`, `OPENVDDK_INSTALL_DIR` |
+| `libguestfs-appliance/`        | fixed appliance for datastore-direct OpenStack conversions   | `LIBGUESTFS_PATH`                             |
+| `web-state/`, `web-inputs/`    | web controller accounts, jobs, and inputs                    | `WEB_STATE_DIR`, `WEB_INPUT_DIR`              |
 
 A run directory looks like `/work/migrate-v2v/openstack/my-vm/<run-id>/`.
 Override variables are only for keeping one directory outside the root;
@@ -2064,6 +2071,7 @@ migrate-v2v/
 │   ├── gcp-project-facts.py     # Zones, machine types, networks, subnetworks for one GCP project
 │   ├── inspect-ova.py           # OVA inspection
 │   ├── inspect-vm.py            # Disk manifest from a source VM (datastore-direct)
+│   ├── install-nbdkit-vddk-plugin.py # Builds the upstream plugin on demand
 │   ├── install-openvddk.py      # Installs the latest OpenVDDK runtime kit on demand
 │   ├── install-ovftool.py       # Downloads and installs VMware OVF Tool 5.1.0
 │   ├── launch-{aws,azure,gcp,openstack}-instance.sh  # Environment-aware launch wrappers
