@@ -14,4 +14,6 @@ vault_dir: "{{ lookup('ansible.builtin.env', 'MIGRATE_V2V_VAULT_DIR') | default(
 catalog_dir: "{{ lookup('ansible.builtin.env', 'MIGRATE_V2V_CATALOG_DIR') | default(artifact_root ~ '/catalogs', true) }}"
 ovftool_install_dir: "{{ lookup('ansible.builtin.env', 'OVFTOOL_INSTALL_DIR') | default(artifact_root ~ '/tools/ovftool-5.1.0', true) }}"
 openvddk_install_dir: "{{ lookup('ansible.builtin.env', 'OPENVDDK_INSTALL_DIR') | default(artifact_root ~ '/tools/openvddk', true) }}"
+# Load the separately built VDDK plugin without changing nbdkit's other plugins.
+vddk_plugin_path: "{{ artifact_root }}/tools/nbdkit-vddk-plugin/lib/nbdkit/plugins/nbdkit-vddk-plugin.so"
 

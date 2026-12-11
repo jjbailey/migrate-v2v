@@ -1,0 +1,28 @@
+---
+# playbooks/tasks/migration/common/ensure-vddk-plugin.yml
+# vim: set tabstop=2 shiftwidth=2 expandtab:
+
+# The default plugin install is shared by Azure and OpenStack. An explicit
+# vddk_plugin_path belongs to the operator and is only probed, never replaced.
+- name: Check the custom nbdkit VDDK plugin directory
+  ansible.builtin.stat:
+    path: "{{ artifact_root }}/tools/nbdkit-vddk-plugin"
+  register: vddk_plugin_directory
+  when:
+    - vddk_backend in ['auto', 'vddk']
+    - vddk_plugin_path == artifact_root ~ '/tools/nbdkit-vddk-plugin/lib/nbdkit/plugins/nbdkit-vddk-plugin.so'
+
+- name: Build and install the upstream nbdkit VDDK plugin when absent
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ playbook_dir }}/../bin/install-nbdkit-vddk-plugin.py"
+      - --install-dir
+      - "{{ artifact_root }}/tools/nbdkit-vddk-plugin"
+  register: vddk_plugin_install_result
+  failed_when: false
+  changed_when: "'Installed nbdkit VDDK plugin at ' in (vddk_plugin_install_result.stdout | default(''))"
+  when:
+    - vddk_plugin_directory is not skipped
+    - not (vddk_plugin_directory.stat.exists | default(false))
+

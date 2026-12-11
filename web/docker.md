@@ -15,10 +15,11 @@ The pinned x86_64 project image is built from the repository-root
 playbooks, templates, web controller, and documentation, plus the runtime
 dependencies, including Google Cloud CLI 594.0.0 for GCP migrations. It pins
 the Ubuntu base image digest and APT snapshot, installs
-the Python requirements and Ansible collections, builds the nbdkit VDDK plugin,
+the Python requirements and Ansible collections, includes the VDDK plugin build tools,
 and stores the fixed libguestfs appliance in a sparse-aware compressed archive.
-The controller unpacks it under `/tmp` at startup. The VDDK user kit and
-virtio-win ISO still install on demand under the mounted artifact root.
+The controller unpacks it under `/tmp` at startup. The upstream nbdkit VDDK
+plugin, VDDK user kit and virtio-win ISO install on demand under the mounted
+artifact root. Existing plugin and VDDK installs are managed by the operator.
 Broadcom's OVF Tool is not included; standard export migrations download it on
 demand. Broadcom's page states that downloading, installing, or using it means
 agreeing to its terms, and this project defaults acceptance to true when an

@@ -17,11 +17,17 @@
   <circle cx="48" cy="866" r="280" fill="#3978A8" opacity=".08"/>
 
   <g font-family="'Noto Sans', 'DejaVu Sans', Arial, sans-serif">
-    <rect x="150" y="342" width="54" height="5" rx="2.5" fill="#E4AD3A"/>
-    <text x="220" y="349" fill="#A6B8C9" font-size="16" font-weight="700" letter-spacing="3.2">VMWARE TO CLOUD</text>
+    <rect x="150" y="330" width="54" height="5" rx="2.5" fill="#E4AD3A"/>
+    <text x="220" y="337" fill="#A6B8C9" font-size="16" font-weight="700" letter-spacing="3.2">VMWARE TO CLOUD</text>
 
-    <text x="145" y="415" fill="#E6EDF5" font-size="42" font-weight="700" letter-spacing="-1.5">migrate-v2v</text>
-    <text x="150" y="468" fill="#A6B8C9" font-size="27" font-weight="400" letter-spacing=".1">Snapshot safely. Export or stream. Land natively.</text>
+    <g transform="translate(150 365)">
+      <g fill="none" stroke-width="5" stroke-linejoin="round" stroke-linecap="round">
+        <path stroke="#6ca6cd" d="M21 31l19-10 19 10-19 10z M21 41l19 10 19-10 M21 51l19 10 19-10"/>
+        <path stroke="#91c4e6" d="M69 41h21m-7-7 7 7-7 7 M100 31l19-10 19 10-19 10z M100 41l19 10 19-10 M100 51l19 10 19-10"/>
+      </g>
+      <text x="161" y="53" fill="#91c4e6" font-family="Inter, system-ui, sans-serif" font-size="39" font-weight="700" letter-spacing="-1">migrate<tspan fill="#6ca6cd">-v2v</tspan></text>
+    </g>
+    <text x="150" y="482" fill="#A6B8C9" font-size="27" font-weight="400" letter-spacing=".1">Snapshot safely. Export or stream. Land natively.</text>
 
     <path d="M150 526H810" stroke="#34465C" stroke-width="1.5"/>
     <text x="150" y="567" fill="#A6B8C9" font-size="16" font-weight="600" letter-spacing="1.6">VSPHERE</text>

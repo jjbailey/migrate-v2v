@@ -32,6 +32,9 @@ requirements, Ansible collections, govc, AWS CLI, and Google Cloud CLI.
   removed from the final image.
 - **Disk conversion:** `qemu-utils` (`qemu-img`) for Azure and OpenStack.
 - **Datastore-direct:** `nbdkit` for Azure and OpenStack direct workflows.
+  `build-essential`, `pkg-config`, `perl`, and `nbdkit-plugin-dev` remain in
+  the runtime image so preflight can
+  build the upstream VDDK plugin under `ARTIFACT_ROOT` when absent.
 - **Guest conversion:** the image includes `virt-v2v`, `libguestfs-tools`, and
   `rhsrvany`. It stores the fixed appliance as a sparse-aware xz archive and
   unpacks it to `/tmp/libguestfs-appliance` at container startup. The build
@@ -142,17 +145,20 @@ GCP plays pin the same Google Cloud CLI version.
 
 ## Datastore-Direct VDDK Plugin
 
-The Dockerfile uses Ubuntu's signed source package and `apt-get build-dep` to
-build nbdkit's VDDK plugin in a separate stage, then copies the plugin into the
-matching runtime nbdkit plugin directory. The compiler and source build
-dependencies do not enter the final image. The OpenVDDK user kit remains a
-separate, checksum-verified on-demand install under the shared artifact root.
+The image uses Ubuntu's nbdkit server and includes the tools and development
+headers to build the separate upstream
+[nbdkit-vddk-plugin](https://github.com/openvddk/nbdkit-vddk-plugin).
+Datastore-direct preflight downloads the pinned 2.0.0 release, verifies its
+SHA-256, and builds it on demand under
+`$ARTIFACT_ROOT/tools/nbdkit-vddk-plugin` when that directory is absent. The
+plugin is not bundled in the image. The installer stages the build and uses
+both `--prefix` and `NBDKIT_PLUGINDIR` to keep the install under that directory.
 
-OpenVDDK is a separate runtime library loaded by this plugin. It should not be
-compiled into or copied into the image. Since the installer follows the latest
-release, check that a new kit still exports the VixDiskLib ABI and supports the
-`OpenVDDK.nbd.sessions` setting used by datastore-direct; changes to these
-interfaces may require a plugin or installer update.
+OpenVDDK remains a separate, checksum-verified on-demand library install under
+the same artifact root. Neither install is automatically upgraded; the
+operator manages their versions. When changing OpenVDDK, check that the kit
+still exports the VixDiskLib ABI and supports the `OpenVDDK.nbd.sessions`
+setting used by datastore-direct.
 
 ## Runtime Inputs
 

@@ -74,6 +74,7 @@
     # Datastore-direct settings, shared with migrate-azure-vm-vddk.yml. The
     # older openstack_vddk_<name> spelling of each is still accepted.
     vddk_nbdkit_bin: "{{ openstack_vddk_nbdkit_bin | default('nbdkit') }}"
+    # vddk_plugin_path in vars/paths.yml selects the custom plugin under artifact_root.
     # How disks are read: vddk (VixDiskLib through nbdkit's vddk plugin), curl
     # (flat files from vCenter's /folder endpoint), or auto (vddk when the
     # plugin and library load, else curl).

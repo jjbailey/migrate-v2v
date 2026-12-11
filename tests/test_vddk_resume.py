@@ -131,6 +131,10 @@ NBDKIT_STUB = r'''#!/bin/sh
 # "loads" (plugin and library present) or "missing" (no plugin at all).
 case "$*" in
   *--dump-plugin*)
+    if [ -n "${NBDKIT_EXPECT_PLUGIN:-}" ] && [ "$1" != "$NBDKIT_EXPECT_PLUGIN" ]; then
+      echo "wrong VDDK plugin: $1" >&2
+      exit 1
+    fi
     if [ "${NBDKIT_STUB_VDDK:-missing}" = loads ]; then
       echo vddk_library_version=8.0.3
     else
@@ -523,6 +527,8 @@ class BackendPinning:
 
     def setUp(self):
         super().setUp()
+        # An existing operator install is only probed, never rebuilt.
+        (self.tmp / "tools/nbdkit-vddk-plugin").mkdir(parents=True)
         self.manifest = self.run_dir / "artifact-manifest.json"
         self.facts = self.tmp / "facts.json"
 
@@ -536,6 +542,7 @@ class BackendPinning:
             "migration_discard_only": False, "migration_target": self.target,
             "artifact_root": str(self.tmp), "vm_name": "my-vm",
             "vddk_backend": requested, "vddk_nbdkit_bin": str(self.nbdkit),
+            "vddk_plugin_path": str(self.tmp / "tools/nbdkit-vddk-plugin/lib/nbdkit/plugins/nbdkit-vddk-plugin.so"),
             "vddk_libdir": str(self.tmp / "no-such-libdir"),
             "vddk_ca_bundle": "", "vddk_thumbprint": thumbprint, "validate_certs": False,
             "vcenter_hostname": "vc.test",
@@ -546,7 +553,8 @@ class BackendPinning:
                 "dest": str(self.facts),
                 "content": "{{ {'backend': vddk_backend_effective} | to_json }}"}},
         ]
-        return self.play(tasks, variables, NBDKIT_STUB_VDDK=plugin)
+        return self.play(tasks, variables, NBDKIT_STUB_VDDK=plugin,
+                         NBDKIT_EXPECT_PLUGIN=str(self.tmp / "tools/nbdkit-vddk-plugin/lib/nbdkit/plugins/nbdkit-vddk-plugin.so"))
 
     def backend(self):
         return json.loads(self.facts.read_text())["backend"]

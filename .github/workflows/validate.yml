@@ -69,8 +69,8 @@ jobs:
 
   # Build the Dockerfile (no push) so a broken package pin, checksum, or build
   # step shows up before an operator's build. It downloads the Ubuntu snapshot
-  # packages, gcloud, and the AWS CLI, compiles govc and the nbdkit VDDK
-  # plugin, and builds the libguestfs appliance: no secrets or KVM, but too
+  # packages, gcloud, and the AWS CLI, compiles govc, installs plugin build
+  # tools, and builds the libguestfs appliance: no secrets or KVM, but too
   # heavy for every push, so it runs weekly and on demand.
   container-image:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

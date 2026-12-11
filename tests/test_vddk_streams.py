@@ -33,6 +33,8 @@ CONVERT_PLAY = """
 - hosts: localhost
   connection: local
   gather_facts: false
+  vars_files:
+    - {paths}
   vars:
     # set_fact cannot override an extra var, so the job map starts here.
     {target}_convert_jobs: {{}}
@@ -133,7 +135,8 @@ class StreamTests(unittest.TestCase):
             "validate_certs": False,
             **overrides,
         }
-        played = self.playbook(CONVERT_PLAY.format(tasks=TASKS, target="openstack", out=out), **variables)
+        played = self.playbook(CONVERT_PLAY.format(tasks=TASKS, target="openstack", out=out,
+                                                  paths=PATHS), **variables)
         self.assertEqual(played.returncode, 0, played.stdout + played.stderr)
         return json.loads(out.read_text())
 
@@ -163,16 +166,19 @@ class StreamTests(unittest.TestCase):
             "args = sys.argv[1:]\n"
             "config = Path(next(arg.split('=', 1)[1] for arg in args if arg.startswith('config=')))\n"
             f"Path({str(captured)!r}).write_text(json.dumps({{'args': args, 'config': config.read_text()}}))\n"
-            "plugin = args.index('vddk')\n"
+            "plugin = next(i for i, arg in enumerate(args) if arg.endswith('/nbdkit-vddk-plugin.so'))\n"
             f"os.execv({shutil.which('nbdkit')!r}, ['nbdkit', *args[:plugin], 'file', {str(raw)!r}])\n"
         )
         wrapper.chmod(0o700)
 
         result = self.convert(vddk_local=False,
+                              artifact_root=str(self.tmp / "custom artifacts"),
                               vddk_backend_effective="vddk",
                               vddk_nbdkit_bin=str(wrapper))
         self.assertEqual(result["rc"], 0, result["stderr"])
         invocation = json.loads(captured.read_text())
+        self.assertIn(str(self.tmp / "custom artifacts/tools/nbdkit-vddk-plugin/lib/nbdkit/plugins/nbdkit-vddk-plugin.so"),
+                      invocation["args"])
         self.assertIn(f"config={self.sockets}/config-0", invocation["args"])
         self.assertIn("transports=nbdssl", invocation["args"])
         self.assertEqual(invocation["config"], 'OpenVDDK.nbd.sessions = "2"\n')
@@ -235,7 +241,8 @@ class StreamTests(unittest.TestCase):
             "validate_certs": False,
         }
         played = self.playbook(
-            CONVERT_PLAY.format(tasks=MIGRATION / "azure", target="azure", out=out), **variables)
+            CONVERT_PLAY.format(tasks=MIGRATION / "azure", target="azure", out=out,
+                                paths=PATHS), **variables)
         self.assertEqual(played.returncode, 0, played.stdout + played.stderr)
         result = json.loads(out.read_text())
         self.assertEqual(result["rc"], 0, result["stderr"])

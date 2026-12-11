@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="430" height="80" viewBox="0 0 430 80" role="img" aria-labelledby="title">
+  <title id="title">migrate-v2v</title>
+  <g fill="none" stroke-width="5" stroke-linejoin="round" stroke-linecap="round">
+    <path stroke="#6ca6cd" d="M21 31l19-10 19 10-19 10z M21 41l19 10 19-10 M21 51l19 10 19-10"/>
+    <path stroke="#91c4e6" d="M69 41h21m-7-7 7 7-7 7 M100 31l19-10 19 10-19 10z M100 41l19 10 19-10 M100 51l19 10 19-10"/>
+  </g>
+  <text x="161" y="53" fill="#91c4e6" font-family="Inter, system-ui, sans-serif" font-size="39" font-weight="700" letter-spacing="-1">migrate<tspan fill="#6ca6cd">-v2v</tspan></text>
+</svg>
