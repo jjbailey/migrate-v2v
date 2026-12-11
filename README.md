@@ -157,7 +157,11 @@ the same path so artifacts remain available for resume.
   are managed by the operator. When the plugin is present but no disk library loads,
   preflight downloads OpenVDDK's fixed-name `latest` runtime asset and checks it
   against the SHA-256 published with that release, to
-  `/work/migrate-v2v/tools/openvddk` by default. This writable path works on a
+  `/work/migrate-v2v/tools/openvddk` by default. Taking the latest release is
+  deliberate, and the checksum shows only that the download is intact, not that
+  it is a release you reviewed. An installed kit is never replaced, so the
+  version is fixed from the first install; to review it before any migration
+  uses it, install it ahead of time (below) and inspect it. This writable path works on a
   host or in a container using the `/work/migrate-v2v` bind mount; the kit is
   not bundled in the repository or container image. VDDK skips a thin disk's
   unallocated space and can read a powered-on VM on VMFS. OpenVDDK is an
@@ -360,6 +364,23 @@ Notes:
 
 - In a container, bind-mount the chosen root at the same path inside the
   container so resume finds the runs from either side.
+
+- To back up the control host, or to move it to another host, keep these
+  together:
+  - `vaults/` and the vault password file (`~/.dib-vault-pass` or
+    `VAULT_PASSWORD_FILE`), which is not under the artifact root;
+  - `catalogs/`, the record of migrated images and launched instances that
+    launches, reconciles and image deletion work from;
+  - `.migration-runs/`, which records each run's ownership and state;
+  - `web-state/` (`users.json`, `session.key`, `session-generations.json`
+    and `jobs.sqlite3`): web accounts, sessions, and job history with logs.
+
+  A `<target>/<vm-name>/<run-id>/` run directory matters only while you may
+  still resume or discard that run, and it can be large. `tools/` and
+  `libguestfs-appliance/` are reinstalled or rebuilt when a run needs them,
+  and `web-inputs/` holds files you supplied and the downloaded virtio-win ISO.
+  Restore everything at the same path under the same owning account (see the
+  first note).
 
 Before a full migration, run the same source and destination checks without
 creating a snapshot or exporting disks by setting `PREFLIGHT_ONLY=true` on a
