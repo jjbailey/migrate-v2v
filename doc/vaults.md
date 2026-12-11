@@ -47,11 +47,10 @@ decrypted only when steps 1 and 2 did not decide, so a user working from
 exported credentials is never asked for the vault password; one that exists
 but cannot be decrypted stops the run rather than falling through to a cached
 login. The password comes from `VAULT_PASSWORD_FILE`, else
-`~/.dib-vault-pass`, else an interactive prompt.
-(The reconcile scripts only read vaults, so a `VAULT_PASSWORD_FILE` they cannot
-read gets a warning and the next source; the playbook wrappers, `edit-vault.sh`
-and the dialog pickers stop instead. See
-[Secrets](../README.md#secrets) for the full order.)
+`~/.dib-vault-pass`, else an interactive prompt. A `VAULT_PASSWORD_FILE` that
+is set but missing, unreadable or empty stops the run, as it does for the
+playbook wrappers, `edit-vault.sh` and the dialog pickers. See
+[Secrets](../README.md#secrets) for the full order.
 
 Each reconcile prints the source it used, for example `(credentials: vault
 entry 'lab')` or `(credentials: AZURE_* environment; azure.yml not

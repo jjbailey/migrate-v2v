@@ -119,6 +119,16 @@ class VaultCommonTests(unittest.TestCase):
                 self.password_file_used(home, {"VAULT_PASSWORD_FILE": str(explicit)}),
                 str(explicit))
 
+    def test_unusable_vault_password_file_does_not_fall_back(self):
+        with tempfile.TemporaryDirectory() as home:
+            Path(home, ".dib-vault-pass").write_text("x")
+            empty = Path(home, "empty")
+            empty.write_text("")
+            for path in (Path(home, "typo"), empty):
+                with self.subTest(path=path.name), \
+                        self.assertRaisesRegex(SystemExit, "VAULT_PASSWORD_FILE"):
+                    self.password_file_used(home, {"VAULT_PASSWORD_FILE": str(path)})
+
 @unittest.skipIf(reconcile_aws is None, "needs boto3")
 class AwsReconcileCredentialTests(CleanEnvironment):
     PROJECTS = {"lab": {"aws_account_id": "111", "aws_access_key_id": "AK",
