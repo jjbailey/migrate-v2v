@@ -1629,7 +1629,10 @@ command for the distribution's cloud-init default user (`debian`, `ubuntu`,
 this field existed, gets `root@`, which migrated images also give the key to;
 `-e launch_ssh_user=<user>` picks the SSH user outright, and
 `-e launch_ssh_private_key=<path>` sets the key in the printed SSH command
-(default `~/.ssh/cloud`; empty omits `-i`). The
+(empty omits `-i`). Unset, it is the launch's public key file without `.pub`,
+else `~/.ssh/<key pair>` or `~/.ssh/id_<key pair>` for the key pair the
+instance was launched with (whichever exists on the control host), else
+`~/.ssh/cloud`. The
 datastore manifest adds `source_vm_name`, `boot_order_source` (`bootOptions`
 when the VM's configured boot order named a disk, otherwise `controller`), and
 `transfer_backend` (which backend read the disks, so a resume reuses it).

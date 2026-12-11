@@ -949,4 +949,5 @@
         ssh_host: "{{ openstack_ssh_host }}"
         ssh_user: "{{ launch_ssh_user }}"
         ssh_guest_id: "{{ (source_artifact_manifest | default({}, true)).source_guest_id | default('') }}"
+        ssh_key_name: "{{ openstack_key_name }}"
 

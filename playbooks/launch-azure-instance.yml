@@ -339,6 +339,8 @@
             ssh_host: "{{ azure_public_ip or azure_private_ip }}"
             ssh_user: "{{ azure_admin_username }}"
             ssh_guest_id: "{{ (azure_lookup | default({})).source_guest_id | default('') }}"
+            ssh_key_name: "{{ azure_ssh_key_name }}"
+            ssh_public_key_file: "{{ azure_ssh_public_key_file }}"
 
       always:
         - name: Remove the temporary Azure deployment entry

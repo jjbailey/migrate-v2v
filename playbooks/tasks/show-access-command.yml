@@ -8,8 +8,13 @@
 #   ssh_host  public address, or the private one when there is none
 #   ssh_user  SSH login user; empty derives it from ssh_guest_id
 #   ssh_guest_id  source VM's vSphere guest ID (e.g. debian12_64Guest)
-#   launch_ssh_private_key  local private key path (default ~/.ssh/cloud;
-#                           empty omits -i)
+#   ssh_key_name  cloud key pair the instance was launched with, if any
+#   ssh_public_key_file  local .pub file the instance was given, if any
+#   launch_ssh_private_key  local private key path; empty omits -i. Unset, it
+#                           is ssh_public_key_file without .pub, else
+#                           ~/.ssh/<ssh_key_name> or ~/.ssh/id_<ssh_key_name>
+#                           (the first that exists here, else the first),
+#                           else ~/.ssh/cloud
 
 - name: Show the remote access command for the new instance
   vars:
@@ -23,6 +28,22 @@
       - {pattern: '^rhel', user: cloud-user}
       - {pattern: '^amazonlinux', user: ec2-user}
     ssh_guest: "{{ ssh_guest_id | default('', true) | string | lower }}"
+    ssh_pub_file: "{{ ssh_public_key_file | default('', true) | string }}"
+    ssh_pair: "{{ ssh_key_name | default('', true) | string }}"
+    ssh_pair_keys: "{{ ['~/.ssh/' ~ ssh_pair, '~/.ssh/id_' ~ ssh_pair] }}"
+    ssh_derived_key: >-
+      {%- set derived = namespace(key='~/.ssh/cloud') -%}
+      {%- if ssh_pub_file | length > 0 -%}
+      {%- set derived.key = ssh_pub_file[:-4] if ssh_pub_file.endswith('.pub') else ssh_pub_file -%}
+      {%- elif ssh_pair | length > 0 -%}
+      {%- set derived.key = ssh_pair_keys[0] -%}
+      {%- for candidate in ssh_pair_keys | reverse -%}
+      {%- if (candidate | expanduser) is file -%}
+      {%- set derived.key = candidate -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {{ derived.key }}
   ansible.builtin.debug:
     msg: >-
       {%- if ssh_host | default('', true) | length == 0 -%}
@@ -30,7 +51,7 @@
       {%- elif ssh_guest is match('^win') -%}
       RDP: mstsc /v:{{ ssh_host }} (Windows) or xfreerdp /v:{{ ssh_host }} (Linux)
       {%- else -%}
-      {%- set key = launch_ssh_private_key | default('~/.ssh/cloud') -%}
+      {%- set key = launch_ssh_private_key | default(ssh_derived_key) -%}
       {%- set login = namespace(user=(ssh_user | default('', true) | string)) -%}
       {%- if not login.user -%}
       {%- set login.user = 'root' -%}

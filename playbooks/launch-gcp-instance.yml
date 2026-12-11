@@ -496,6 +496,7 @@
                  | default(gcp_nic0.networkIP | default(''), true) }}
             ssh_user: "{{ launch_ssh_user }}"
             ssh_guest_id: "{{ gcp_source_guest_id | default('') }}"
+            ssh_public_key_file: "{{ gcp_ssh_public_key_file }}"
 
       always:
         - name: Remove the temporary GCP deployment entry
