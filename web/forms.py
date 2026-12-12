@@ -57,7 +57,7 @@ F = {
     "AZURE_SUBNET_NAME": Field("Subnet", default="migrate-v2v-subnet", required=True),
     "AZURE_NSG_NAME": Field("Network security group", default="migrate-v2v-nsg", required=True),
     "AZURE_NO_PUBLIC_IP": Field("Public IP", "boolean", "false"),
-    "AZURE_SSH_SOURCE_PREFIX": Field("Allow SSH from", help="Required for a public IP. Enter a CIDR or service tag; * explicitly allows SSH from anywhere."),
+    "AZURE_SSH_SOURCE_PREFIX": Field("Allow SSH from", help="Required for a public IP. Enter a CIDR or service tag; * explicitly allows SSH from anywhere. Used only if the launch creates the network security group; an existing one keeps its own rules."),
     "AZURE_ADMIN_USERNAME": Field("Admin username", default="azureuser", required=True),
     "AZURE_SSH_KEY_NAME": Field("Azure SSH key resource", default="cloud", required=True),
     "AZURE_SSH_KEY_FILE": Field("SSH public key file", "path",
@@ -84,7 +84,8 @@ F = {
     "OS_FIXED_IPS_JSON": Field("Fixed IP addresses", "json", help="Optional JSON array, one per NIC."),
     "OS_AUTO_IP": Field("Request floating IP", "boolean", "true"),
     "OS_CONFIG_DRIVE": Field("Attach config drive", "boolean", "false"),
-    "OS_USER_DATA": Field("Inline cloud-init user data", "textarea"),
+    "OS_USER_DATA": Field("Inline cloud-init user data", "textarea",
+                          help="Kept with the job record until the job is cleared; do not put secrets here."),
     "OS_USER_DATA_FILE": Field("Cloud-init file path", "path",
                                help="Select an absolute file under WEB_INPUT_DIR."),
 }
