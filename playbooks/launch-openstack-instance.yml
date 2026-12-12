@@ -722,7 +722,12 @@
             availability_zone: "{{ openstack_availability_zone if openstack_availability_zone | length > 0 else omit }}"
             userdata: "{{ openstack_user_data if openstack_user_data | length > 0 else omit }}"
             config_drive: "{{ true if (openstack_config_drive | bool) else omit }}"
-            metadata: "{{ {'MigratedFrom': vm_name, 'SourceMigrationId': source_migration_id} | combine(extra_metadata) }}"
+            # LaunchId marks the server as this attempt's, so the rescue below
+            # deletes only a server it created.
+            metadata: >-
+              {{ {'MigratedFrom': vm_name, 'SourceMigrationId': source_migration_id}
+                 | combine(extra_metadata)
+                 | combine({'LaunchId': openstack_launch_id | string}) }}
             state: present
             wait: true
             timeout: 1800
@@ -730,16 +735,19 @@
           no_log: true
 
       rescue:
-        # The pre-launch check found no server with this name, so one found now
-        # was created by this attempt. It is deleted first and waited for:
-        # its attached volumes stay in-use, and cannot be deleted, until it is gone.
+        # Another client may have created a server with the same name since the
+        # pre-launch check, so only a server carrying this attempt's LaunchId is
+        # deleted. It is deleted first and waited for: its attached volumes stay
+        # in-use, and cannot be deleted, until it is gone.
         - name: Look up a server this failed launch created
           openstack.cloud.server_info:
             auth: "{{ openstack_auth }}"
             region_name: "{{ openstack_region_name }}"
             name: "{{ instance_name }}"
           register: openstack_failed_servers
-          failed_when: false
+          # ignore_errors, not failed_when: false, so a failed lookup is
+          # reported below as an unchecked server, not as a clean removal.
+          ignore_errors: true
           no_log: true
 
         - name: Remove the server after launch failure
@@ -753,7 +761,10 @@
             timeout: 600
           loop: >-
             {{ openstack_failed_servers.servers | default([])
-               | selectattr('name', 'equalto', instance_name) | list }}
+               | selectattr('name', 'equalto', instance_name)
+               | selectattr('metadata.LaunchId', 'defined')
+               | selectattr('metadata.LaunchId', 'equalto', openstack_launch_id | string)
+               | list }}
           loop_control:
             label: "server {{ item.id }}"
           register: openstack_failed_server_removal
@@ -800,7 +811,8 @@
         - name: Report the launch failure
           vars:
             openstack_cleanup_failures: >-
-              {{ ((openstack_failed_server_removal.results | default([]))
+              {{ ((([openstack_failed_servers] if openstack_failed_servers is failed else []))
+                  + (openstack_failed_server_removal.results | default([]))
                   + (openstack_failed_port_removal.results | default([]))
                   + (openstack_failed_volume_removal.results | default([])))
                  | selectattr('failed', 'defined') | selectattr('failed') | list | length }}
@@ -810,7 +822,11 @@
               and data volumes this attempt created were removed{{
               '' if (openstack_cleanup_failures | int == 0)
               else (', except ' ~ openstack_cleanup_failures ~ ' that could not be: check for leftovers named '
-                    ~ instance_name ~ '-*-' ~ openstack_launch_id) }}.
+                    ~ instance_name ~ '-*-' ~ openstack_launch_id) }}.{{
+              (' The server lookup failed, so a server named ' ~ instance_name
+               ~ ' with metadata LaunchId=' ~ openstack_launch_id
+               ~ ' may still exist; check for it and delete it.')
+              if (openstack_failed_servers is failed) else '' }}
               Failed task: {{ ansible_failed_task.name | default('unknown') }}:
               {{ ansible_failed_result.msg | default('no message') }}
 
