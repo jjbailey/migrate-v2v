@@ -234,10 +234,10 @@ python -m pip install \
 Target-specific Ubuntu packages are:
 
 ```bash
-sudo apt-get install -y qemu-utils       # Azure or OpenStack
+sudo apt-get install -y qemu-utils      # Azure or OpenStack
 sudo apt-get install -y nbdkit nbdkit-plugin-dev pkg-config build-essential perl
                                         # datastore-direct plugin builds
-sudo apt-get install -y dialog           # interactive dialogs (or install whiptail)
+sudo apt-get install -y dialog          # interactive dialogs (or install whiptail)
 ```
 
 The pinned `govc` used by the project image can be built from its Go module on
@@ -266,17 +266,17 @@ Then verify the tools for the workflows you use:
 ansible-galaxy collection list
 ansible --version
 govc version
-./bin/install-ovftool.py                        # optional; downloads OVF Tool under Broadcom's terms
+./bin/install-ovftool.py                    # optional; downloads OVF Tool under Broadcom's terms
 ovftool --version
-qemu-img --version                              # OpenStack migrations
-nbdkit --version                                # datastore-direct OpenStack migrations
-./bin/install-nbdkit-vddk-plugin.py             # optional; built by datastore-direct preflight when absent
-./bin/install-openvddk.py                       # optional; auto-installed by datastore-direct preflight
+qemu-img --version                          # OpenStack migrations
+nbdkit --version                            # datastore-direct OpenStack migrations
+./bin/install-nbdkit-vddk-plugin.py         # optional; built by datastore-direct preflight when absent
+./bin/install-openvddk.py                   # optional; auto-installed by datastore-direct preflight
 nbdkit "${ARTIFACT_ROOT:-/work/migrate-v2v}/tools/nbdkit-vddk-plugin/lib/nbdkit/plugins/nbdkit-vddk-plugin.so" \
   libdir="${OPENVDDK_INSTALL_DIR:-${ARTIFACT_ROOT:-/work/migrate-v2v}/tools/openvddk}" --dump-plugin | grep vddk_library_version
-aws --version                                   # AWS migrations
-az --version                                    # optional; Azure inspection only
-command -v dialog || command -v whiptail        # interactive dialogs only
+aws --version                               # AWS migrations
+az --version                                # optional; Azure inspection only
+command -v dialog || command -v whiptail    # interactive dialogs only
 ```
 
 Collections installed outside the default path should be installed into the
@@ -497,11 +497,12 @@ chmod 600 "$HOME/.dib-vault-pass"
 ```
 
 ```bash
-./bin/aws-vault.sh        # /work/migrate-v2v/vaults/aws.yml
-./bin/azure-vault.sh      # /work/migrate-v2v/vaults/azure.yml
-./bin/gcp-vault.sh        # /work/migrate-v2v/vaults/gcp.yml
-./bin/openstack-vault.sh  # /work/migrate-v2v/vaults/openstack.yml
-./bin/vsphere-vault.sh    # /work/migrate-v2v/vaults/vsphere.yml
+./bin/aws-vault.sh                      # /work/migrate-v2v/vaults/aws.yml
+./bin/azure-vault.sh                    # /work/migrate-v2v/vaults/azure.yml
+./bin/gcp-vault.sh                      # /work/migrate-v2v/vaults/gcp.yml
+./bin/openstack-vault.sh                # /work/migrate-v2v/vaults/openstack.yml
+./bin/vsphere-vault.sh                  # /work/migrate-v2v/vaults/vsphere.yml
+sudo apt-get install -y qemu-utils      # Azure or OpenStack
 ```
 
 When upgrading from a checkout that still keeps its vaults in the repository's
