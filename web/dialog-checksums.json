@@ -1,7 +1,7 @@
 {
   "launch-dialog-common.sh": "50e93ac4fbdd75d65fc6f1cd60873f13a04c7d9fead9950abe3f761f9efd04b0",
   "migrate-dialog-common.sh": "e9276db76d5233acd8d867500af3a3ece764be4ab49be6868d8034561ee83542",
-  "launch-aws-dialog.sh": "d88a480f9d16cf8140e286d8add732f5cb5df4b374249f902593d3e1dcf5a5f5",
+  "launch-aws-dialog.sh": "a661cd7eba22a4ff149301dedf41e94d08f19f574bcd4713a1dfa8bcee8acb86",
   "launch-azure-dialog.sh": "5f4eb3db09b02b88cffccf9e59cc1d21e7f58235550a2f0d4310bc6563866170",
   "launch-gcp-dialog.sh": "645c43db882e8b3d6e1309e7ede5afbe9e387cba83b9e13dd8cd90a8970bdcb7",
   "launch-openstack-dialog.sh": "0f140dc8c4079714e56b7256b1887b18cfcda54d68f2c904dc782e928dc3d39d",

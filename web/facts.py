@@ -85,6 +85,24 @@ def _rows(data, section, value="name", detail=(), units=None):
         rows.append((name, f"{name} · {extra}" if extra else name))
     return rows
 
+def _elastic_ip_rows(data):
+    rows = []
+    for item in (data or {}).get("elastic_ips") or []:
+        if not isinstance(item, dict):
+            continue
+        allocation_id = str(item.get("allocation_id") or "").strip()
+        public_ip = str(item.get("public_ip") or "").strip()
+        if not allocation_id or not public_ip:
+            continue
+        detail = ", ".join(
+            str(item[field]) for field in ("name", "network_border_group")
+            if item.get(field))
+        rows.append((
+            allocation_id,
+            f"{public_ip} · {detail}" if detail else public_ip,
+        ))
+    return rows
+
 def choices(cloud, project, current):
     """Return (field options, field defaults, sections that could not load)."""
     options, defaults, unavailable = {}, {}, []
@@ -110,15 +128,26 @@ def choices(cloud, project, current):
             options["AWS_SUBNET_ID"][0][0] if options["AWS_SUBNET_ID"] else "")
         if subnet:
             defaults["AWS_SUBNET_ID"] = subnet
-            groups = query(cloud, project, "--subnet", subnet)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                groups_future = pool.submit(
+                    query, cloud, project, "--subnet", subnet)
+                eips_future = pool.submit(
+                    query, cloud, project, "--elastic-ips", "--subnet", subnet)
+                groups = groups_future.result()
+                eips = eips_future.result()
             options["AWS_SECURITY_GROUPS_JSON"] = _rows(
                 groups, "security_groups", "id", ("name", "rules", "vpc_id"))
             if groups is None:
                 unavailable.append("security groups")
+        else:
+            eips = None
+        options["AWS_ELASTIC_IP_ALLOCATION_ID"] = _elastic_ip_rows(eips)
         if subnets is None:
             unavailable.append("subnets")
         if keys is None:
             unavailable.append("key pairs")
+        if eips is None:
+            unavailable.append("Elastic IPs")
     elif cloud == "azure":
         with ThreadPoolExecutor(max_workers=2) as pool:
             keys_future = pool.submit(query, cloud, project, "--keypairs")

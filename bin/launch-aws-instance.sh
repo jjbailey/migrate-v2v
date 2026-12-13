@@ -23,6 +23,7 @@ AWS_SECURITY_GROUPS_JSON=${AWS_SECURITY_GROUPS_JSON:-'["default"]'}
 # pair") means launch without one, so this is "-" rather than ":-".
 AWS_KEY_NAME=${AWS_KEY_NAME-cloud}
 AWS_INSTANCE_TYPE=${AWS_INSTANCE_TYPE:-}
+AWS_ELASTIC_IP_ALLOCATION_ID=${AWS_ELASTIC_IP_ALLOCATION_ID:-}
 
 wrapper_require_json_array AWS_SECURITY_GROUPS_JSON "$AWS_SECURITY_GROUPS_JSON"
 wrapper_require_bool GUEST_PROBE "$GUEST_PROBE"
@@ -37,5 +38,6 @@ args+=(-e "$(wrapper_var guest_probe_enabled "$GUEST_PROBE")")
 [ -n "$AWS_SECURITY_GROUPS_JSON" ] && args+=(-e "$(wrapper_json_var security_groups "$AWS_SECURITY_GROUPS_JSON")")
 [ -n "$AWS_KEY_NAME" ] && args+=(-e "$(wrapper_var key_name "$AWS_KEY_NAME")")
 [ -n "$AWS_INSTANCE_TYPE" ] && args+=(-e "$(wrapper_var instance_type "$AWS_INSTANCE_TYPE")")
+[ -n "$AWS_ELASTIC_IP_ALLOCATION_ID" ] && args+=(-e "$(wrapper_var elastic_ip_allocation_id "$AWS_ELASTIC_IP_ALLOCATION_ID")")
 
 wrapper_run_playbook playbooks/launch-aws-instance.yml "${args[@]}" "${wrapper_extra_args[@]}" -v

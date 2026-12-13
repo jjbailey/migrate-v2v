@@ -1376,6 +1376,8 @@ def form_html(mode, cloud, method, token, posted=None, errors=(), user=None, *, 
         elif meta.kind == "choice":
             options = [(v, v or "Vault default") for v in meta.choices]
         suggested = choices.get(name, [])
+        if name == "AWS_ELASTIC_IP_ALLOCATION_ID" and suggested:
+            options = [("", "Automatically assigned public IP"), *suggested]
         if mode == "launch" and name in ("AWS_SECURITY_GROUPS_JSON", "OS_SECURITY_GROUPS_JSON", "OS_SECURITY_GROUP_IDS_JSON"):
             selected = posted.get(f"_pick_{name}", [])
             if fresh and not selected:

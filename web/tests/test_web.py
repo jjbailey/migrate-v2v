@@ -109,6 +109,13 @@ class HttpTests(unittest.TestCase):
                 return {"subnets": [{"id": "subnet-one", "state": "available", "name": "One"}]}
             if flags == ("--keypairs",):
                 return {"keypairs": [{"name": "cloud"}]}
+            if flags == ("--elastic-ips", "--subnet", "subnet-one"):
+                return {"elastic_ips": [{
+                    "allocation_id": "eipalloc-one",
+                    "public_ip": "203.0.113.10",
+                    "name": "mail",
+                    "network_border_group": "us-west-2",
+                }]}
             if flags == ("--subnet", "subnet-one"):
                 return {"security_groups": [{"id": "sg-one", "name": "default"}]}
             return None
@@ -116,8 +123,37 @@ class HttpTests(unittest.TestCase):
             choices, defaults, missing = facts.choices("aws", "site", {})
         self.assertEqual(defaults["AWS_SUBNET_ID"], "subnet-one")
         self.assertEqual(choices["AWS_SECURITY_GROUPS_JSON"][0][0], "sg-one")
+        self.assertEqual(choices["AWS_ELASTIC_IP_ALLOCATION_ID"][0][0], "eipalloc-one")
+        self.assertEqual(
+            choices["AWS_ELASTIC_IP_ALLOCATION_ID"][0][1],
+            "203.0.113.10 · mail, us-west-2",
+        )
         self.assertIn(("--subnet", "subnet-one"), calls)
+        self.assertIn(("--elastic-ips", "--subnet", "subnet-one"), calls)
         self.assertFalse(missing)
+
+    def test_aws_elastic_ip_picker_displays_the_address(self):
+        choices = {
+            "AWS_ELASTIC_IP_ALLOCATION_ID": [
+                ("eipalloc-one", "203.0.113.10 · mail, us-west-2"),
+            ],
+        }
+        catalog = type("Catalog", (), {
+            "vm_names": [],
+            "migrations": lambda self, project: [],
+        })()
+        with patch.object(app, "targets", return_value=["site"]), \
+             patch.object(app, "launch_choices", return_value=(choices, {}, [])), \
+             patch.object(app, "LaunchCatalog", return_value=catalog):
+            form = app.form_html(
+                "launch", "aws", "standard", "token",
+                posted={"AWS_TARGET_PROJECT": "site"},
+            )
+        self.assertIn(
+            '<option value="eipalloc-one">203.0.113.10 · mail, us-west-2</option>',
+            form,
+        )
+        self.assertNotIn('list="choices_AWS_ELASTIC_IP_ALLOCATION_ID"', form)
 
     def test_azure_form_suggests_vm_sizes_and_allows_manual_fallback(self):
         def query(cloud, project, *flags):

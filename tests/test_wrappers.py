@@ -257,12 +257,14 @@ class LaunchWrapperTests(WrapperTestCase):
         self.run_wrapper("launch-aws-instance.sh", {
             "VM_NAME": "Web Server 01",
             "AWS_SECURITY_GROUPS_JSON": '[ "sg-1", "sg-2" ]',
-            "AWS_SUBNET_ID": "subnet-1"})
+            "AWS_SUBNET_ID": "subnet-1",
+            "AWS_ELASTIC_IP_ALLOCATION_ID": "eipalloc-0123456789abcdef0"})
         extra = self.extra_vars()
         self.assertEqual(extra["vm_name"], "Web Server 01")
         self.assertEqual(extra["security_groups"], ["sg-1", "sg-2"])
         self.assertEqual(extra["vpc_subnet_id"], "subnet-1")
         self.assertEqual(extra["key_name"], "cloud")
+        self.assertEqual(extra["elastic_ip_allocation_id"], "eipalloc-0123456789abcdef0")
         self.assertNotIn("instance_type", extra)
 
     def test_aws_empty_key_name_launches_without_a_key_pair(self):

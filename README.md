@@ -437,7 +437,10 @@ the AWS bootstrap is a one-time administrative step.
     `ec2:ImportImage`, `ec2:DescribeImportImageTasks`, and tagging the
     resulting image and snapshot.
   - _Launch_: `ec2:RunInstances` and tagging, and read access to the images,
-    subnets, and security groups you name.
+    subnets, security groups, Availability Zones, and Elastic IPs you name.
+    Selecting an existing Elastic IP also requires `ec2:AssociateAddress`;
+    the picker uses `ec2:DescribeAddresses` and
+    `ec2:DescribeAvailabilityZones`.
 
 - **Azure** (the `azure_projects` entry): in the subscription selected by
   `azure_target_project`, create the staging storage account when it is
@@ -815,7 +818,14 @@ completed AWS migration catalog entry for the VM in the selected region.
 #### AWS Launch Networking
 
 AWS uses `assign_public_ip` on the EC2 network interface (enabled by default
-in the playbook). `bin/launch-aws-instance.sh` passes `AWS_KEY_NAME` as the EC2
+in the playbook). The launch dialog and web app also list unassociated VPC
+Elastic IPs in the selected account and region. Selecting one passes its
+allocation ID as `AWS_ELASTIC_IP_ALLOCATION_ID`; the playbook disables the
+temporary automatic public address, revalidates that the Elastic IP is still
+available, and associates it after the instance starts. Leave the field blank
+for the original automatic-public-IP behavior.
+
+`bin/launch-aws-instance.sh` passes `AWS_KEY_NAME` as the EC2
 key pair and defaults it to `cloud`, which must exist in the region. Set it to
 the key pair you use, or set `AWS_KEY_NAME=` to omit one. The playbook's
 `key_name` has no default. The wrapper also reads `AWS_TARGET_PROJECT` (vault

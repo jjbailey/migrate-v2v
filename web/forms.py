@@ -51,6 +51,9 @@ F = {
     "AWS_SECURITY_GROUPS_JSON": Field("Security groups", "json", "[]", help="JSON array of names or IDs; [] uses the VPC default."),
     "AWS_INSTANCE_TYPE": Field("Instance type", default="t3.medium"),
     "AWS_KEY_NAME": Field("EC2 key pair name", default="cloud"),
+    "AWS_ELASTIC_IP_ALLOCATION_ID": Field(
+        "Elastic IP address",
+        help="Optional unassociated Elastic IP. Leave blank to use an automatically assigned public IP."),
     "AZURE_VM_SIZE": Field("VM size", default="Standard_B2s_v2", required=True,
                            help="Choose a suggested size or enter one manually. Azure checks vCPU quota at launch."),
     "AZURE_VNET_NAME": Field("Virtual network", default="migrate-v2v-vnet", required=True),

@@ -141,6 +141,35 @@ if cur and not any(row.split("\t")[0] == cur for row in out):
 print("\n".join(out))' "$current" <<< "$facts" 2> /dev/null
 }
 
+# List unassociated VPC Elastic IPs. Submit the allocation ID while displaying
+# the address, Name tag, and network border group.
+load_aws_elastic_ip_choices()
+{
+    local project=$1 subnet=$2 current=${3:-} facts
+    facts=$(project_facts_json aws-project-facts.py "$project" --elastic-ips --subnet "$subnet") || return 1
+    python3 -c '
+import json, sys
+try:
+    facts = json.load(sys.stdin)
+except Exception:
+    raise SystemExit(1)
+current = sys.argv[1] if len(sys.argv) > 1 else ""
+out = []
+for item in facts.get("elastic_ips") or []:
+    allocation = str(item.get("allocation_id") or "").strip()
+    address = str(item.get("public_ip") or "").strip()
+    if not allocation or not address:
+        continue
+    detail = ", ".join(str(value) for value in
+                       (item.get("name"), item.get("network_border_group")) if value)
+    label = address + (" (" + detail + ")" if detail else "")
+    out.append("%s\t%s\t%s" %
+               (allocation, label, "ON" if allocation == current else "OFF"))
+if current and not any(row.split("\t")[0] == current for row in out):
+    out.append("%s\t%s\tON" % (current, current + " (current value, not available)"))
+print("\n".join(out))' "$current" <<< "$facts" 2> /dev/null
+}
+
 # Curated EC2 instance types: the full list is hundreds long, so offer the
 # common families and leave a manual row. CURRENT pre-selects the value.
 # Always succeeds ; the caller treats empty output as "no choices".
@@ -201,6 +230,26 @@ while : ; do
         fi
     fi
 done
+
+AWS_ELASTIC_IP_ALLOCATION_ID=${AWS_ELASTIC_IP_ALLOCATION_ID:-}
+eip_choices=$(load_aws_elastic_ip_choices "$AWS_TARGET_PROJECT" "$AWS_SUBNET_ID" "$AWS_ELASTIC_IP_ALLOCATION_ID") || eip_choices=""
+if [ -n "$eip_choices" ] ; then
+    eip_args=(_none "Use an automatically assigned public IP" ON)
+    while IFS=$'\t' read -r eip_tag eip_label eip_state ; do
+        [ -n "$eip_tag" ] || continue
+        eip_args+=("$eip_tag" "$eip_label" "$eip_state")
+        [ "$eip_state" = ON ] && eip_args[2]=OFF
+    done <<< "$eip_choices"
+    picked_eip=$(radio 'Which public address should the instance use?\n(Only currently unassociated Elastic IPs are listed.)' "${eip_args[@]}") || abort
+    if [ "$picked_eip" = _none ] ; then
+        AWS_ELASTIC_IP_ALLOCATION_ID=""
+    else
+        AWS_ELASTIC_IP_ALLOCATION_ID=$picked_eip
+    fi
+else
+    AWS_ELASTIC_IP_ALLOCATION_ID=""
+fi
+
 AWS_SECURITY_GROUPS_JSON=""
 sg_mode=$(radio "Which security groups should the instance use?" \
     pick "Choose from this account's groups (recommended)" ON \
@@ -304,7 +353,8 @@ say "Launch summary for $VM_NAME
   Subnet.........: $AWS_SUBNET_ID
   Instance type..: ${AWS_INSTANCE_TYPE:-playbook default}
   Security groups: ${sg_mode}${AWS_SECURITY_GROUPS_JSON:+ ($AWS_SECURITY_GROUPS_JSON)}
-  SSH key pair...: ${AWS_KEY_NAME:-none}" 15
+  SSH key pair...: ${AWS_KEY_NAME:-none}
+  Elastic IP.....: ${AWS_ELASTIC_IP_ALLOCATION_ID:-automatic}" 16
 
 file=$(mktemp "${TMPDIR:-/tmp}/launch-aws.XXXXXX")
 dialog_tmp_files+=("$file")
@@ -312,5 +362,6 @@ write_command "$file" launch-aws-instance.sh \
     "ARTIFACT_ROOT=$ARTIFACT_ROOT" "MIGRATE_V2V_VAULT_DIR=$MIGRATE_V2V_VAULT_DIR" "MIGRATE_V2V_CATALOG_DIR=$MIGRATE_V2V_CATALOG_DIR" \
     "AWS_TARGET_PROJECT=$AWS_TARGET_PROJECT" "VM_NAME=$VM_NAME" "MIGRATION_ID=$MIGRATION_ID" \
     "GUEST_PROBE=$GUEST_PROBE" "INSTANCE_NAME=$INSTANCE_NAME" "AWS_SUBNET_ID=$AWS_SUBNET_ID" \
-    "AWS_SECURITY_GROUPS_JSON=$AWS_SECURITY_GROUPS_JSON" "AWS_INSTANCE_TYPE=$AWS_INSTANCE_TYPE" "AWS_KEY_NAME=$AWS_KEY_NAME"
+    "AWS_SECURITY_GROUPS_JSON=$AWS_SECURITY_GROUPS_JSON" "AWS_INSTANCE_TYPE=$AWS_INSTANCE_TYPE" "AWS_KEY_NAME=$AWS_KEY_NAME" \
+    "AWS_ELASTIC_IP_ALLOCATION_ID=$AWS_ELASTIC_IP_ALLOCATION_ID"
 finish "$file" "$VM_NAME"
