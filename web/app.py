@@ -565,6 +565,8 @@ def validate(mode, cloud, method, posted, *, catalog=None):
         elif cloud == "azure" and not values.get("AZURE_SSH_SOURCE_PREFIX"):
             errors.append(
                 "Allow SSH from is required when assigning a public IP.")
+        if cloud == "gcp" and values.get("GCP_NO_ADDRESS") == "true":
+            values["GCP_STATIC_ADDRESS"] = ""
         if cloud == "openstack":
             if posted.get("_nic_multi", "yes") not in ("yes", "no"):
                 errors.append(
@@ -1378,6 +1380,8 @@ def form_html(mode, cloud, method, token, posted=None, errors=(), user=None, *, 
         suggested = choices.get(name, [])
         if name == "AWS_ELASTIC_IP_ALLOCATION_ID" and suggested:
             options = [("", "Automatically assigned public IP"), *suggested]
+        elif name == "GCP_STATIC_ADDRESS" and suggested:
+            options = [("", "Automatically assigned external IP"), *suggested]
         if mode == "launch" and name in ("AWS_SECURITY_GROUPS_JSON", "OS_SECURITY_GROUPS_JSON", "OS_SECURITY_GROUP_IDS_JSON"):
             selected = posted.get(f"_pick_{name}", [])
             if fresh and not selected:

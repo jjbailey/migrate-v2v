@@ -103,6 +103,21 @@ def _elastic_ip_rows(data):
         ))
     return rows
 
+def _gcp_address_rows(data):
+    rows = []
+    for item in (data or {}).get("addresses") or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        address = str(item.get("address") or "").strip()
+        if not name or not address:
+            continue
+        detail = ", ".join(
+            str(item[field]) for field in ("name", "network_tier", "description")
+            if item.get(field))
+        rows.append((name, f"{address} · {detail}" if detail else address))
+    return rows
+
 def choices(cloud, project, current):
     """Return (field options, field defaults, sections that could not load)."""
     options, defaults, unavailable = {}, {}, []
@@ -180,20 +195,25 @@ def choices(cloud, project, current):
         network = current.get("GCP_NETWORK") or ("default" if "default" in known_networks
                                                  else options["GCP_NETWORK"][0][0] if known_networks else "default")
         defaults.update(GCP_ZONE=zone, GCP_NETWORK=network)
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        with ThreadPoolExecutor(max_workers=3) as pool:
             types_future = pool.submit(
                 query, cloud, project, "--machine-types", "--zone", zone)
             subnets_future = pool.submit(
                 query, cloud, project, "--subnetworks", "--zone", zone, "--network", network)
+            addresses_future = pool.submit(
+                query, cloud, project, "--addresses", "--zone", zone)
             types = types_future.result()
             subnets = subnets_future.result()
+            addresses = addresses_future.result()
         options["GCP_MACHINE_TYPE"] = _rows(
             types, "machine_types", detail=("vcpus", "memory_mb"))
         options["GCP_SUBNETWORK"] = _rows(
             subnets, "subnetworks", detail=("cidr", "network"))
+        options["GCP_STATIC_ADDRESS"] = _gcp_address_rows(addresses)
         if options["GCP_SUBNETWORK"] and "GCP_SUBNETWORK" not in current:
             defaults["GCP_SUBNETWORK"] = options["GCP_SUBNETWORK"][0][0]
-        for title, data in (("zones", zones), ("networks", networks), ("machine types", types), ("subnetworks", subnets)):
+        for title, data in (("zones", zones), ("networks", networks), ("machine types", types),
+                            ("subnetworks", subnets), ("static external IPs", addresses)):
             if data is None:
                 unavailable.append(title)
     else:

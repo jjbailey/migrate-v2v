@@ -71,6 +71,9 @@ F = {
     "GCP_SUBNETWORK": Field("Subnetwork", help="Optional. Clear this field to let GCP use the selected network's default."),
     "GCP_TAGS_JSON": Field("Network tags", "json", "[]", help="JSON array of tag names."),
     "GCP_NO_ADDRESS": Field("External IP", "boolean", "false"),
+    "GCP_STATIC_ADDRESS": Field(
+        "Static external IP address",
+        help="Optional unused regional static address. Leave blank to use an automatically assigned external IP."),
     "GCP_SSH_USER": Field("SSH metadata user", default="cloudinit"),
     "GCP_SSH_KEY_FILE": Field("SSH public key file", "path",
                               help="Select an absolute file under WEB_INPUT_DIR."),

@@ -28,7 +28,7 @@ INSTANCE_NAME=$(input "GCP instance name (blank to derive it from $VM_NAME):" "$
 
 # Query one gcp-project-facts.py section and format tag\item\status lines
 # for radio(). KIND selects the formatter
-# (zones|machine_types|networks|subnetworks) ; CURRENT pre-selects the
+# (zones|machine_types|networks|subnetworks|addresses) ; CURRENT pre-selects the
 # existing value, or is kept as a "(current value, not in list)" row when
 # absent. EXTRA carries mode flags (--zone/--region). Returns 1 when the
 # lookup fails so the caller falls back to manual entry.
@@ -43,7 +43,8 @@ facts = json.load(sys.stdin)
 cur = sys.argv[1] if len(sys.argv) > 1 else ""
 kind = sys.argv[2] if len(sys.argv) > 2 else ""
 key = {"zones": "zones", "machine_types": "machine_types",
-       "networks": "networks", "subnetworks": "subnetworks"}.get(kind, "")
+       "networks": "networks", "subnetworks": "subnetworks",
+       "addresses": "addresses"}.get(kind, "")
 rows = facts.get(key) or []
 out = []
 for row in rows:
@@ -59,10 +60,16 @@ for row in rows:
         label = ", ".join([str(part) for part in
                             (row.get("mode"), row.get("routing"))
                             if part]) or "network"
-    else:
+    elif kind == "subnetworks":
         cidr = str(row.get("cidr") or "")
         net = str(row.get("network") or "")
         label = " - ".join([part for part in (cidr, net) if part]) or "subnet"
+    else:
+        address = str(row.get("address") or "")
+        detail = ", ".join(str(part) for part in
+                           (row.get("name"), row.get("network_tier"),
+                            row.get("description")) if part)
+        label = address + (" (" + detail + ")" if detail else "")
     if cur:
         status = "ON" if name == cur else "OFF"
     else:
@@ -131,9 +138,27 @@ address_default=yes
 [ "${GCP_NO_ADDRESS:-false}" = true ] && address_default=no
 if yesno "External IP?" "$address_default" ; then
     GCP_NO_ADDRESS=false
-    external_ip=yes
+    address_choices=$(load_gcp_section_choices "$GCP_TARGET_PROJECT" "--addresses" "addresses" "${GCP_STATIC_ADDRESS:-}" --zone "$GCP_ZONE") || address_choices=""
+    if [ -n "$address_choices" ] ; then
+        address_args=(_none "Use an automatically assigned external IP" ON)
+        while IFS=$'\t' read -r address_tag address_label address_state ; do
+            [ -n "$address_tag" ] || continue
+            address_args+=("$address_tag" "$address_label" "$address_state")
+            [ "$address_state" = ON ] && address_args[2]=OFF
+        done <<< "$address_choices"
+        picked_address=$(radio 'Which external IP should the instance use?\n(Only unused static addresses in the selected region are listed.)' "${address_args[@]}") || abort
+        if [ "$picked_address" = _none ] ; then
+            GCP_STATIC_ADDRESS=""
+        else
+            GCP_STATIC_ADDRESS=$picked_address
+        fi
+    else
+        GCP_STATIC_ADDRESS=""
+    fi
+    external_ip=${GCP_STATIC_ADDRESS:-automatic}
 else
     GCP_NO_ADDRESS=true
+    GCP_STATIC_ADDRESS=""
     external_ip=no
 fi
 
@@ -174,7 +199,7 @@ dialog_tmp_files+=("$file")
 write_command "$file" launch-gcp-instance.sh "ARTIFACT_ROOT=$ARTIFACT_ROOT" "MIGRATE_V2V_VAULT_DIR=$MIGRATE_V2V_VAULT_DIR" "MIGRATE_V2V_CATALOG_DIR=$MIGRATE_V2V_CATALOG_DIR" \
         "VM_NAME=$VM_NAME" "MIGRATION_ID=$MIGRATION_ID" "GUEST_PROBE=$GUEST_PROBE" "GCP_ZONE=$GCP_ZONE" "GCP_MACHINE_TYPE=$GCP_MACHINE_TYPE" \
         "GCP_NETWORK=$GCP_NETWORK" "GCP_SUBNETWORK=$GCP_SUBNETWORK" "GCP_TAGS_JSON=$GCP_TAGS_JSON" \
-        "GCP_NO_ADDRESS=$GCP_NO_ADDRESS" "GCP_TARGET_PROJECT=$GCP_TARGET_PROJECT" \
+        "GCP_NO_ADDRESS=$GCP_NO_ADDRESS" "GCP_STATIC_ADDRESS=$GCP_STATIC_ADDRESS" "GCP_TARGET_PROJECT=$GCP_TARGET_PROJECT" \
         "GCP_SSH_USER=$GCP_SSH_USER" "GCP_SSH_KEY_FILE=$GCP_SSH_KEY_FILE" \
         "INSTANCE_NAME=$INSTANCE_NAME"
 finish "$file" "$VM_NAME"

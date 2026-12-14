@@ -289,6 +289,17 @@ class LaunchWrapperTests(WrapperTestCase):
         self.assertEqual(extra["gcp_ssh_public_key_file"], str(key))
         self.assertEqual(extra["gcp_ssh_user"], "cloudinit")
 
+    def test_gcp_static_address(self):
+        self.run_wrapper("launch-gcp-instance.sh", {
+            "VM_NAME": "vm", "GCP_STATIC_ADDRESS": "operator-address"})
+        self.assertEqual(self.extra_vars()["gcp_static_address"], "operator-address")
+
+    def test_gcp_static_address_conflicts_with_no_address(self):
+        result = self.run_wrapper("launch-gcp-instance.sh", {
+            "VM_NAME": "vm", "GCP_STATIC_ADDRESS": "operator-address",
+            "GCP_NO_ADDRESS": "true"}, expect_success=False)
+        self.assertIn("cannot be used", result.stderr)
+
     def test_azure(self):
         key = self.tmp / "my key.pub"
         key.write_text("ssh-ed25519 AAAA test\n")

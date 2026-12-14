@@ -32,6 +32,7 @@
     gcp_subnetwork: ""
     gcp_tags: []
     gcp_no_address: false
+    gcp_static_address: ""
     # Optional extra key for one launch, injected as instance ssh-keys
     # metadata. cloud-init merges it with the project's ssh-keys metadata, which
     # is where the standing key belongs, so this is normally left empty.
@@ -99,6 +100,13 @@
         fail_msg: >-
           gcp_tags must be a list. Pass it as JSON, either
           -e '{"gcp_tags": ["web","db"]}' or -e gcp_tags='["web","db"]'.
+
+    - name: Reject conflicting GCP external address settings
+      ansible.builtin.assert:
+        that:
+          - not ((gcp_no_address | bool) and (gcp_static_address | length > 0))
+        fail_msg: >-
+          gcp_static_address cannot be used with gcp_no_address=true.
 
     - block:
         - name: Select the GCP project for this run
@@ -241,6 +249,47 @@
             ('not found' not in (gcp_instance_check.stderr | lower)) and
             ('does not exist' not in (gcp_instance_check.stderr | lower))
 
+        - name: Derive the GCP region from the selected zone
+          ansible.builtin.set_fact:
+            gcp_region: "{{ gcp_zone | regex_replace('-[a-z]$', '') }}"
+
+        - name: Look up the selected static external IP address
+          ansible.builtin.command:
+            argv:
+              - gcloud
+              - compute
+              - addresses
+              - describe
+              - "{{ gcp_static_address }}"
+              - "--region={{ gcp_region }}"
+              - "--project={{ gcp_project }}"
+              - --format=json
+          environment: "{{ gcp_gcloud_env }}"
+          register: gcp_static_address_description
+          changed_when: false
+          when: gcp_static_address | length > 0
+
+        - name: Validate the selected static external IP address
+          vars:
+            selected_address: "{{ gcp_static_address_description.stdout | from_json }}"
+            expected_instance_suffix: "/zones/{{ gcp_zone }}/instances/{{ gcp_instance_name }}"
+            address_users: "{{ selected_address.users | default([]) }}"
+          ansible.builtin.assert:
+            that:
+              - selected_address.addressType | default('') == 'EXTERNAL'
+              - selected_address.ipVersion | default('IPV4') == 'IPV4'
+              - selected_address.networkTier | default('PREMIUM') in ['PREMIUM', 'STANDARD']
+              - >-
+                (selected_address.status | default('') == 'RESERVED' and address_users | length == 0)
+                or
+                (gcp_instance_check.rc == 0 and selected_address.status | default('') == 'IN_USE'
+                 and address_users | select('search', expected_instance_suffix ~ '$') | list | length == 1)
+            fail_msg: >-
+              Static address {{ gcp_static_address }} must be an unused regional
+              external IPv4 address in {{ gcp_region }}, or already attached to
+              the instance being reused.
+          when: gcp_static_address | length > 0
+
         - name: Refuse to reuse an instance from another migration
           ansible.builtin.assert:
             that:
@@ -291,6 +340,9 @@
                      + (['--subnet=' ~ gcp_subnetwork] if (gcp_subnetwork | length > 0) else [])
                      + (['--tags=' ~ (gcp.tags | join(','))] if (gcp.tags | length > 0) else [])
                      + (['--no-address'] if (gcp_no_address | bool) else [])
+                     + (['--address=' ~ gcp_static_address,
+                         '--network-tier=' ~ ((gcp_static_address_description.stdout | from_json).networkTier | default('PREMIUM'))]
+                        if (gcp_static_address | length > 0) else [])
                      + (['--metadata-from-file=ssh-keys=' ~ gcp_ssh_keys_file.path]
                         if (gcp_ssh_public_key_file | length > 0) else []) + gcp_data_disk_args }}
 
@@ -461,6 +513,11 @@
               gcp_project: "{{ gcp_project }}"
               gcp_zone: "{{ gcp_zone }}"
               gcp_machine_type: "{{ gcp_machine_type }}"
+              public_ip_address: >-
+                {{ (((gcp_instance_description.stdout | from_json).networkInterfaces
+                     | default([{}], true) | first).accessConfigs
+                     | default([{}], true) | first).natIP | default('') }}
+              gcp_static_address: "{{ gcp_static_address }}"
               gcp_boot_image_name: "{{ gcp_boot_image_name }}"
               gcp_data_disk_names: "{{ gcp_data_disk_names }}"
               status: "RUNNING"

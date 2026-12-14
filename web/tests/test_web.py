@@ -193,15 +193,43 @@ class HttpTests(unittest.TestCase):
                 return {"machine_types": [{"name": "medium"}]}
             if flags == ("--subnetworks", "--zone", "zone-a", "--network", "private"):
                 return {"subnetworks": [{"name": "subnet-a"}]}
+            if flags == ("--addresses", "--zone", "zone-a"):
+                return {"addresses": [{
+                    "name": "operator-address", "address": "203.0.113.20",
+                    "network_tier": "PREMIUM",
+                }]}
             return None
         with patch.object(facts, "query", side_effect=query):
             found, defaults, missing = facts.choices("gcp", "site", {"GCP_ZONE": "zone-a", "GCP_NETWORK": "private"})
             _, cleared_defaults, _ = facts.choices("gcp", "site", {"GCP_ZONE": "zone-a", "GCP_NETWORK": "private", "GCP_SUBNETWORK": ""})
         self.assertEqual(found["GCP_MACHINE_TYPE"][0][0], "medium")
         self.assertEqual(found["GCP_SUBNETWORK"][0][0], "subnet-a")
+        self.assertEqual(found["GCP_STATIC_ADDRESS"][0], (
+            "operator-address", "203.0.113.20 · operator-address, PREMIUM"))
         self.assertEqual(defaults["GCP_SUBNETWORK"], "subnet-a")
         self.assertNotIn("GCP_SUBNETWORK", cleared_defaults)
         self.assertFalse(missing)
+
+    def test_gcp_static_address_picker_displays_the_ip(self):
+        choices = {"GCP_STATIC_ADDRESS": [
+            ("operator-address", "203.0.113.20 · operator-address, PREMIUM"),
+        ]}
+        catalog = type("Catalog", (), {
+            "vm_names": [],
+            "migrations": lambda self, project: [],
+        })()
+        with patch.object(app, "targets", return_value=["site"]), \
+             patch.object(app, "launch_choices", return_value=(choices, {}, [])), \
+             patch.object(app, "LaunchCatalog", return_value=catalog):
+            form = app.form_html(
+                "launch", "gcp", "standard", "token",
+                posted={"GCP_TARGET_PROJECT": "site"},
+            )
+        self.assertIn(
+            '<option value="operator-address">203.0.113.20 · operator-address, PREMIUM</option>',
+            form,
+        )
+        self.assertNotIn('list="choices_GCP_STATIC_ADDRESS"', form)
 
     def test_openstack_project_choices(self):
         data = {"flavors": [{"name": "small"}], "networks": [{"name": "internal"}],

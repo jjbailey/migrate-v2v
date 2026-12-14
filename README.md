@@ -459,7 +459,8 @@ the AWS bootstrap is a one-time administrative step.
   Compute images; create, read, and delete VM Migration image imports (the
   Cloud Build service account used by the import needs its usual access to
   the bucket and Compute); and, for launches, create instances and disks,
-  attach disks, and act as the instance's service account. Predefined roles
+  attach disks, list and read regional static addresses, and act as the
+  instance's service account. Predefined roles
   that cover this include Storage Object Admin, Compute Image User/Admin,
   Compute Instance Admin (v1), VM Migration Admin, and Service Account User.
 
@@ -1014,8 +1015,11 @@ them again). A launch retry reuses an instance only when its metadata
 identifies the same VM and migration and its disks come from the selected
 images. Launch accepts `gcp_disk_type` and network and tag options.
 The wrapper reads `GCP_TARGET_PROJECT`, `GCP_ZONE`, `GCP_MACHINE_TYPE`,
-`GCP_NETWORK` (default `default`), `GCP_SUBNETWORK` and `GCP_TAGS_JSON` (a
-JSON array of network tags).
+`GCP_NETWORK` (default `default`), `GCP_SUBNETWORK`, `GCP_STATIC_ADDRESS`, and
+`GCP_TAGS_JSON` (a JSON array of network tags). The launch forms list unused
+regional static external IPv4 addresses for the selected zone. They display
+the IP address but pass the address resource name to GCP. Leave
+`GCP_STATIC_ADDRESS` blank to receive an ephemeral external address.
 Set `GCP_NO_ADDRESS=true` to create an instance without an external IP. With an
 external IP, the launch warns when a firewall rule on the network admits SSH
 from `0.0.0.0/0` to the instance (the `default` network's `default-allow-ssh`

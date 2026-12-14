@@ -2,7 +2,7 @@
 # bin/gcp-project-facts.py
 # vim: set tabstop=4 shiftwidth=4 expandtab:
 
-"""List the Compute zones, machine types, networks, and subnetworks one
+"""List the Compute zones, machine types, networks, subnetworks, and addresses one
 GCP project can use.
 
 Credentials come from $MIGRATE_V2V_VAULT_DIR/gcp.yml (gcp_projects, matched by vault key,
@@ -11,11 +11,12 @@ service_account_key JSON in the vault entry authenticates the Compute API.
 
 Machine types are zonal, so --machine-types needs --zone. Subnetworks are
 regional, so --subnetworks needs --region (or --zone, from which the region
-is derived). Zones and networks are global to the project.
+is derived). Static external addresses are also regional, so --addresses
+needs --region or --zone. Zones and networks are global to the project.
 
 Output is a table by default, or JSON with --json for scripting
 (launch-gcp-dialog.sh uses this for its zone, machine-type, network, and
-subnetwork pickers).
+subnetwork and static-address pickers).
 """
 
 import argparse
@@ -150,6 +151,33 @@ def gather_subnetworks(session, project, region):
     subs.sort(key=lambda item: item["name"])
     return subs
 
+def gather_addresses(session, project, region):
+    addresses = []
+    for address in api_list(
+            session,
+            f"{COMPUTE_API}/{project}/regions/{region}/addresses"):
+        if str(address.get("addressType", "")).upper() != "EXTERNAL":
+            continue
+        if str(address.get("ipVersion", "IPV4")).upper() != "IPV4":
+            continue
+        if str(address.get("status", "")).upper() != "RESERVED":
+            continue
+        if address.get("users"):
+            continue
+        name = str(address.get("name") or "").strip()
+        ip = str(address.get("address") or "").strip()
+        if not name or not ip:
+            continue
+        addresses.append({
+            "name": name,
+            "address": ip,
+            "network_tier": address.get("networkTier", "PREMIUM"),
+            "description": address.get("description", ""),
+            "status": address.get("status", ""),
+        })
+    addresses.sort(key=lambda item: (item["name"], item["address"]))
+    return addresses
+
 def print_table(title, rows, columns):
     print(f"{title}: {len(rows)}")
     if rows:
@@ -172,6 +200,9 @@ def main():
     parser.add_argument("--subnetworks", dest="list_subnets",
                         action="store_true",
                         help="list subnetworks in --region (or --zone)")
+    parser.add_argument("--addresses", dest="list_addresses",
+                        action="store_true",
+                        help="list unused regional static external IPv4 addresses")
     parser.add_argument("--zone", help="zone for --machine-types")
     parser.add_argument("--region", help="region for --subnetworks")
     parser.add_argument("--network",
@@ -190,10 +221,11 @@ def main():
     modes = [name for name, wanted in (
         ("zones", args.list_zones), ("machine_types", args.list_types),
         ("networks", args.list_networks),
-        ("subnetworks", args.list_subnets)) if wanted]
+        ("subnetworks", args.list_subnets),
+        ("addresses", args.list_addresses)) if wanted]
     if len(modes) > 1:
         raise SystemExit("pick one of --zones/--machine-types/"
-                         "--networks/--subnetworks")
+                         "--networks/--subnetworks/--addresses")
     mode = modes[0] if modes else "zones"
 
     zone = str(args.zone or "").strip()
@@ -213,7 +245,7 @@ def main():
             rows = gather_machine_types(session, project_id, zone)
         elif mode == "networks":
             rows = gather_networks(session, project_id)
-        else:
+        elif mode == "subnetworks":
             if not region:
                 raise SystemExit("--subnetworks needs --region (or --zone)")
             rows = gather_subnetworks(session, project_id, region)
@@ -222,6 +254,10 @@ def main():
             network = short_name(str(args.network or "").strip())
             if network:
                 rows = [row for row in rows if row["network"] == network]
+        else:
+            if not region:
+                raise SystemExit("--addresses needs --region (or --zone)")
+            rows = gather_addresses(session, project_id, region)
     except SystemExit:
         raise
     except Exception as error:
@@ -238,7 +274,9 @@ def main():
                "machine_types": ["name", "vcpus", "memory_mb"],
                "networks": ["name", "mode", "routing"],
                "subnetworks": ["name", "cidr", "network",
-                               "state"]}[mode]
+                               "state"],
+               "addresses": ["address", "name", "network_tier",
+                             "description"]}[mode]
     print(f"GCP project: {project_id}")
     print_table(mode.replace("_", " ").capitalize(), rows, columns)
     return 0
