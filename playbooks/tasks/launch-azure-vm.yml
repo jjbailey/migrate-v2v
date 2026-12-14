@@ -172,6 +172,47 @@
 # create would otherwise strand billed static IPs, disks and a NIC, and the
 # retry would stop at "Refuse to attach disks an earlier VM left behind".
 # The shared VNet, subnet and NSG are left alone.
+- name: Read the selected existing Public IP resource
+  azure.azcollection.azure_rm_resource_info:
+    resource_group: "{{ azure_resource_group }}"
+    provider: network
+    resource_type: publicIPAddresses
+    resource_name: "{{ azure_public_ip_name }}"
+    api_version: "2024-05-01"
+  register: azure_selected_pip_info
+  when: azure_public_ip_name | length > 0
+
+- name: Require the selected Public IP resource to exist
+  ansible.builtin.assert:
+    that:
+      - azure_selected_pip_info.response | default([]) | length == 1
+    fail_msg: >-
+      Public IP {{ azure_public_ip_name }} does not exist in resource group
+      {{ azure_resource_group }}.
+  when: azure_public_ip_name | length > 0
+
+- name: Validate the selected existing Public IP resource
+  vars:
+    selected_pip: "{{ azure_selected_pip_info.response[0] }}"
+    selected_pip_configuration: "{{ selected_pip.properties.ipConfiguration | default({}, true) }}"
+    expected_nic_path: "/networkInterfaces/{{ azure_vm_name }}-nic/ipConfigurations/"
+  ansible.builtin.assert:
+    that:
+      - selected_pip.location | lower | replace(' ', '') == azure_location | lower | replace(' ', '')
+      - selected_pip.sku.name | default('') | lower == 'standard'
+      - selected_pip.properties.publicIPAllocationMethod | default('') | lower == 'static'
+      - selected_pip.properties.publicIPAddressVersion | default('') | lower == 'ipv4'
+      - selected_pip.zones | default([]) | length != 1
+      - >-
+        selected_pip_configuration | length == 0 or
+        (azure_vm_check.vms | default([]) | length == 1 and
+         expected_nic_path in (selected_pip_configuration.id | default('')))
+    fail_msg: >-
+      Public IP {{ azure_public_ip_name }} must be an unattached static Standard
+      IPv4 resource compatible with a non-zonal VM in {{ azure_location }}, or
+      already attached to the VM being reused.
+  when: azure_public_ip_name | length > 0
+
 - name: Create the VM's network interface, disks and the VM, cleaning up on failure
   block:
     - name: Create the VM's public IP address
@@ -184,7 +225,9 @@
         tags:
           MigratedFrom: "{{ vm_name }}"
       register: azure_pip_created
-      when: not (azure_no_public_ip | bool)
+      when:
+        - not (azure_no_public_ip | bool)
+        - azure_public_ip_name | length == 0
 
     - name: Create the VM's network interface
       azure.azcollection.azure_rm_networkinterface:
@@ -197,7 +240,9 @@
         ip_configurations:
           - name: ipconfig1
             primary: true
-            public_ip_address_name: "{{ (azure_vm_name ~ '-pip') if not (azure_no_public_ip | bool) else omit }}"
+            public_ip_address_name: >-
+              {{ (azure_public_ip_name or (azure_vm_name ~ '-pip'))
+                 if not (azure_no_public_ip | bool) else omit }}
         tags:
           MigratedFrom: "{{ vm_name }}"
       register: azure_nic_created

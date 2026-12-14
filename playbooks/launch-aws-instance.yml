@@ -16,6 +16,11 @@
   gather_facts: false
   environment: "{{ aws_task_env }}"
   module_defaults:
+    # Pass names and paths to commands literally: by default the command
+    # module expands $VAR in its arguments, which would change a VM, catalog
+    # or path name that contains one.
+    ansible.builtin.command:
+      expand_argument_vars: false
     group/amazon.aws.aws: "{{ aws_module_defaults }}"
 
   vars_files:
@@ -32,6 +37,7 @@
     security_groups: []
     key_name: ""
     assign_public_ip: true
+    elastic_ip_allocation_id: ""
     # Login user for the printed SSH command. Empty picks the source guest's
     # cloud-init default user (debian, ubuntu, ...) from the migration's
     # recorded guest ID, else root, which migrated images (disable_root:
@@ -151,6 +157,15 @@
           - vpc_subnet_id | length > 0
         fail_msg: "Provide vpc_subnet_id (or AWS_SUBNET_ID) before launching an AWS instance"
 
+    - name: Validate the Elastic IP allocation ID
+      ansible.builtin.assert:
+        that:
+          - elastic_ip_allocation_id is string
+          - elastic_ip_allocation_id | length == 0 or elastic_ip_allocation_id is match('^eipalloc-[0-9a-f]+$')
+        fail_msg: >-
+          elastic_ip_allocation_id must be empty or an EC2 allocation ID such as
+          eipalloc-0123456789abcdef0.
+
     # ec2_instance is idempotent on the Name tag and would silently report
     # "no change" for an instance of the same name that came from a different
     # AMI or migration. Check first and stop clearly instead.
@@ -177,6 +192,75 @@
       loop_control:
         label: "{{ item.instance_id }}"
 
+    - name: Look up the selected Elastic IP
+      amazon.aws.ec2_eip_info:
+        filters:
+          allocation-id: "{{ elastic_ip_allocation_id }}"
+        region: "{{ aws_region }}"
+      register: selected_eip
+      when: elastic_ip_allocation_id | length > 0
+
+    - name: Require the selected Elastic IP to be available
+      ansible.builtin.assert:
+        that:
+          - selected_eip.addresses | length == 1
+          - selected_eip.addresses[0].network_interface_id | default('') | length == 0 or
+            selected_eip.addresses[0].instance_id | default('') in
+            (existing_instances.instances | default([]) | map(attribute='instance_id') | list)
+        fail_msg: >-
+          Elastic IP {{ elastic_ip_allocation_id }} does not exist in {{ aws_region }},
+          or it became associated with another instance. Refresh the launch form
+          and choose an available address.
+      when: elastic_ip_allocation_id | length > 0
+
+    - name: Look up the selected subnet for Elastic IP validation
+      amazon.aws.ec2_vpc_subnet_info:
+        subnet_ids:
+          - "{{ vpc_subnet_id }}"
+        region: "{{ aws_region }}"
+      register: selected_eip_subnet
+      when: elastic_ip_allocation_id | length > 0
+
+    - name: Require the selected subnet to resolve for Elastic IP validation
+      ansible.builtin.assert:
+        that:
+          - selected_eip_subnet.subnets | length == 1
+        fail_msg: >-
+          Subnet {{ vpc_subnet_id }} did not resolve to one subnet in
+          {{ aws_region }}.
+      when: elastic_ip_allocation_id | length > 0
+
+    - name: Look up the subnet Availability Zone
+      amazon.aws.aws_az_info:
+        filters:
+          zone-name: "{{ selected_eip_subnet.subnets[0].availability_zone }}"
+        region: "{{ aws_region }}"
+      register: selected_eip_az
+      when: elastic_ip_allocation_id | length > 0
+
+    - name: Require the subnet Availability Zone to resolve
+      ansible.builtin.assert:
+        that:
+          - selected_eip_az.availability_zones | length == 1
+        fail_msg: >-
+          Availability Zone
+          {{ selected_eip_subnet.subnets[0].availability_zone }}
+          did not resolve to one zone in {{ aws_region }}.
+      when: elastic_ip_allocation_id | length > 0
+
+    - name: Require the Elastic IP and subnet to share a network border group
+      ansible.builtin.assert:
+        that:
+          - selected_eip.addresses[0].network_border_group | default('') ==
+            selected_eip_az.availability_zones[0].network_border_group | default('')
+        fail_msg: >-
+          Elastic IP {{ elastic_ip_allocation_id }} is in network border group
+          {{ selected_eip.addresses[0].network_border_group | default('<unknown>') }},
+          but subnet {{ vpc_subnet_id }} is in
+          {{ selected_eip_az.availability_zones[0].network_border_group | default('<unknown>') }}.
+          Choose an Elastic IP advertised in the subnet's network border group.
+      when: elastic_ip_allocation_id | length > 0
+
     - name: Launch the instance
       amazon.aws.ec2_instance:
         name: "{{ instance_name }}"
@@ -186,7 +270,7 @@
         security_groups: "{{ aws.security_groups }}"
         key_name: "{{ key_name if key_name | length > 0 else omit }}"
         network_interfaces:
-          - assign_public_ip: "{{ assign_public_ip }}"
+          - assign_public_ip: "{{ assign_public_ip and (elastic_ip_allocation_id | length == 0) }}"
         tags: "{{ {'MigratedFrom': vm_name, 'SourceImportTaskId': source_import_task_id} | combine(extra_tags) }}"
         region: "{{ aws_region }}"
         # Wait for EC2 system and instance status checks before recording the
@@ -194,6 +278,24 @@
         state: started
         wait: true
       register: launch_result
+
+    - name: Associate the selected Elastic IP
+      amazon.aws.ec2_eip:
+        device_id: "{{ launch_result.instances[0].instance_id }}"
+        public_ip: "{{ selected_eip.addresses[0].public_ip }}"
+        region: "{{ aws_region }}"
+        in_vpc: true
+        allow_reassociation: false
+        state: present
+      register: elastic_ip_result
+      when: elastic_ip_allocation_id | length > 0
+
+    - name: Select the launched instance public address
+      ansible.builtin.set_fact:
+        launch_public_ip: >-
+          {{ selected_eip.addresses[0].public_ip
+             if (elastic_ip_allocation_id | length > 0)
+             else launch_result.instances[0].public_ip_address | default('', true) }}
 
     - name: Show the launched instance
       ansible.builtin.debug:
@@ -203,7 +305,7 @@
       ansible.builtin.include_tasks: tasks/probe-guest-ssh.yml
       vars:
         guest_probe_host: >-
-          {{ launch_result.instances[0].public_ip_address
+          {{ launch_public_ip
              | default(launch_result.instances[0].private_ip_address | default(''), true) }}
         guest_probe_guest_id: "{{ source_guest_id | default('') }}"
 
@@ -221,6 +323,8 @@
               aws_project: "{{ aws_target_project_name }}"
               aws_region: "{{ aws_region }}"
               vpc_subnet_id: "{{ vpc_subnet_id }}"
+              public_ip_address: "{{ launch_public_ip }}"
+              elastic_ip_allocation_id: "{{ elastic_ip_allocation_id }}"
               status: "{{ launch_result.instances[0].state.name | default('running') }}"
               launched_at: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
               guest_probe_status: "{{ guest_probe_status }}"
@@ -268,7 +372,7 @@
       ansible.builtin.include_tasks: tasks/show-access-command.yml
       vars:
         ssh_host: >-
-          {{ launch_result.instances[0].public_ip_address
+          {{ launch_public_ip
              | default(launch_result.instances[0].private_ip_address | default(''), true) }}
         ssh_user: "{{ launch_ssh_user }}"
         ssh_guest_id: "{{ source_guest_id | default('') }}"

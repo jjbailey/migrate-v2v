@@ -34,7 +34,7 @@ with a default for local use:
 It uses `tls internal`, so Caddy issues certificates from its own local
 certificate authority; it does not contact a public CA. The Caddyfile sets
 request-body, header, response-write, and idle connection timeouts. These
-options work with Caddy 2.6; the Compose stack pins 2.8.4.
+options work with Caddy 2.6; the Compose stack pins 2.11.9.
 
 ### Addresses and TLS names
 
@@ -54,7 +54,7 @@ private key private.
 
 ## Caddy in the Compose stack
 
-[compose.yaml](compose.yaml) runs Caddy 2.8.4 as the `https` service, upstream
+[compose.yaml](compose.yaml) runs Caddy 2.11.9 as the `https` service, upstream
 `controller:8080` on a private Compose network. The controller has no published
 port, so Caddy is the only entry point. By default it publishes
 `127.0.0.1:8443`; [compose.lan.yaml](compose.lan.yaml) adds the address in

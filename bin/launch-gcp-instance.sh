@@ -23,6 +23,7 @@ GCP_NETWORK=${GCP_NETWORK:-default}
 GCP_SUBNETWORK=${GCP_SUBNETWORK:-}
 GCP_TAGS_JSON=${GCP_TAGS_JSON:-[]}
 GCP_NO_ADDRESS=${GCP_NO_ADDRESS:-false}
+GCP_STATIC_ADDRESS=${GCP_STATIC_ADDRESS:-}
 # GCP has no keypair resource. The equivalent of a pre-registered AWS or
 # OpenStack keypair is a 'cloudinit:' entry in the project's ssh-keys metadata,
 # which every instance inherits, so no per-launch key argument is needed.
@@ -34,6 +35,10 @@ GCP_SSH_KEY_FILE=${GCP_SSH_KEY_FILE:-}
 wrapper_require_bool GCP_NO_ADDRESS "$GCP_NO_ADDRESS"
 wrapper_require_json_array GCP_TAGS_JSON "$GCP_TAGS_JSON"
 wrapper_require_bool GUEST_PROBE "$GUEST_PROBE"
+if [ "$GCP_NO_ADDRESS" = true ] && [ -n "$GCP_STATIC_ADDRESS" ] ; then
+    echo "${wrapper_name}: GCP_STATIC_ADDRESS cannot be used with GCP_NO_ADDRESS=true" >&2
+    exit 1
+fi
 
 args=()
 [ -n "$VM_NAME" ] && args+=(-e "$(wrapper_var vm_name "$VM_NAME")")
@@ -46,6 +51,7 @@ args+=(-e "$(wrapper_var guest_probe_enabled "$GUEST_PROBE")")
 [ -n "$GCP_NETWORK" ] && args+=(-e "$(wrapper_var gcp_network "$GCP_NETWORK")")
 [ -n "$GCP_SUBNETWORK" ] && args+=(-e "$(wrapper_var gcp_subnetwork "$GCP_SUBNETWORK")")
 [ "$GCP_NO_ADDRESS" = true ] && args+=(-e "$(wrapper_var gcp_no_address "true")")
+[ -n "$GCP_STATIC_ADDRESS" ] && args+=(-e "$(wrapper_var gcp_static_address "$GCP_STATIC_ADDRESS")")
 [ "$GCP_TAGS_JSON" != '[]' ] && args+=(-e "$(wrapper_json_var gcp_tags "$GCP_TAGS_JSON")")
 if [ -n "$GCP_SSH_KEY_FILE" ] ; then
     if [ ! -r "$GCP_SSH_KEY_FILE" ] ; then

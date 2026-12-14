@@ -16,6 +16,12 @@
   hosts: localhost
   connection: local
   gather_facts: false
+  module_defaults:
+    # Pass names and paths to commands literally: by default the command
+    # module expands $VAR in its arguments, which would change a VM, catalog
+    # or path name that contains one.
+    ansible.builtin.command:
+      expand_argument_vars: false
 
   vars_files:
     - vars/paths.yml

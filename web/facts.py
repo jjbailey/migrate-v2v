@@ -85,6 +85,54 @@ def _rows(data, section, value="name", detail=(), units=None):
         rows.append((name, f"{name} · {extra}" if extra else name))
     return rows
 
+def _elastic_ip_rows(data):
+    rows = []
+    for item in (data or {}).get("elastic_ips") or []:
+        if not isinstance(item, dict):
+            continue
+        allocation_id = str(item.get("allocation_id") or "").strip()
+        public_ip = str(item.get("public_ip") or "").strip()
+        if not allocation_id or not public_ip:
+            continue
+        detail = ", ".join(
+            str(item[field]) for field in ("name", "network_border_group")
+            if item.get(field))
+        rows.append((
+            allocation_id,
+            f"{public_ip} · {detail}" if detail else public_ip,
+        ))
+    return rows
+
+def _gcp_address_rows(data):
+    rows = []
+    for item in (data or {}).get("addresses") or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        address = str(item.get("address") or "").strip()
+        if not name or not address:
+            continue
+        detail = ", ".join(
+            str(item[field]) for field in ("name", "network_tier", "description")
+            if item.get(field))
+        rows.append((name, f"{address} · {detail}" if detail else address))
+    return rows
+
+def _azure_public_ip_rows(data):
+    rows = []
+    for item in (data or {}).get("public_ips") or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        address = str(item.get("ip_address") or "").strip()
+        if not name or not address:
+            continue
+        detail = ", ".join(
+            str(item[field]) for field in ("name", "sku", "version")
+            if item.get(field))
+        rows.append((name, f"{address} · {detail}" if detail else address))
+    return rows
+
 def choices(cloud, project, current):
     """Return (field options, field defaults, sections that could not load)."""
     options, defaults, unavailable = {}, {}, []
@@ -110,31 +158,47 @@ def choices(cloud, project, current):
             options["AWS_SUBNET_ID"][0][0] if options["AWS_SUBNET_ID"] else "")
         if subnet:
             defaults["AWS_SUBNET_ID"] = subnet
-            groups = query(cloud, project, "--subnet", subnet)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                groups_future = pool.submit(
+                    query, cloud, project, "--subnet", subnet)
+                eips_future = pool.submit(
+                    query, cloud, project, "--elastic-ips", "--subnet", subnet)
+                groups = groups_future.result()
+                eips = eips_future.result()
             options["AWS_SECURITY_GROUPS_JSON"] = _rows(
                 groups, "security_groups", "id", ("name", "rules", "vpc_id"))
             if groups is None:
                 unavailable.append("security groups")
+        else:
+            eips = None
+        options["AWS_ELASTIC_IP_ALLOCATION_ID"] = _elastic_ip_rows(eips)
         if subnets is None:
             unavailable.append("subnets")
         if keys is None:
             unavailable.append("key pairs")
+        if eips is None:
+            unavailable.append("Elastic IPs")
     elif cloud == "azure":
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        with ThreadPoolExecutor(max_workers=3) as pool:
             keys_future = pool.submit(query, cloud, project, "--keypairs")
             sizes_future = pool.submit(query, cloud, project, "--vm-sizes")
+            public_ips_future = pool.submit(query, cloud, project, "--public-ips")
             keys = keys_future.result()
             sizes = sizes_future.result()
+            public_ips = public_ips_future.result()
         options["AZURE_SSH_KEY_NAME"] = _rows(
             keys, "keypairs", detail=("type", "fingerprint"))
         options["AZURE_VM_SIZE"] = _rows(sizes, "vm_sizes", detail=("vcpus", "memory_gib"),
                                          units={"vcpus": " vCPU", "memory_gib": " GiB"})
+        options["AZURE_PUBLIC_IP_NAME"] = _azure_public_ip_rows(public_ips)
         if options["AZURE_VM_SIZE"]:
             defaults["AZURE_VM_SIZE"] = ""
         else:
             unavailable.append("VM sizes")
         if keys is None:
             unavailable.append("SSH keys")
+        if public_ips is None:
+            unavailable.append("static Public IPs")
     elif cloud == "gcp":
         with ThreadPoolExecutor(max_workers=2) as pool:
             zones_future = pool.submit(query, cloud, project, "--zones")
@@ -151,20 +215,25 @@ def choices(cloud, project, current):
         network = current.get("GCP_NETWORK") or ("default" if "default" in known_networks
                                                  else options["GCP_NETWORK"][0][0] if known_networks else "default")
         defaults.update(GCP_ZONE=zone, GCP_NETWORK=network)
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        with ThreadPoolExecutor(max_workers=3) as pool:
             types_future = pool.submit(
                 query, cloud, project, "--machine-types", "--zone", zone)
             subnets_future = pool.submit(
                 query, cloud, project, "--subnetworks", "--zone", zone, "--network", network)
+            addresses_future = pool.submit(
+                query, cloud, project, "--addresses", "--zone", zone)
             types = types_future.result()
             subnets = subnets_future.result()
+            addresses = addresses_future.result()
         options["GCP_MACHINE_TYPE"] = _rows(
             types, "machine_types", detail=("vcpus", "memory_mb"))
         options["GCP_SUBNETWORK"] = _rows(
             subnets, "subnetworks", detail=("cidr", "network"))
+        options["GCP_STATIC_ADDRESS"] = _gcp_address_rows(addresses)
         if options["GCP_SUBNETWORK"] and "GCP_SUBNETWORK" not in current:
             defaults["GCP_SUBNETWORK"] = options["GCP_SUBNETWORK"][0][0]
-        for title, data in (("zones", zones), ("networks", networks), ("machine types", types), ("subnetworks", subnets)):
+        for title, data in (("zones", zones), ("networks", networks), ("machine types", types),
+                            ("subnetworks", subnets), ("static external IPs", addresses)):
             if data is None:
                 unavailable.append(title)
     else:

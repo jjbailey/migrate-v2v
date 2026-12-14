@@ -870,9 +870,11 @@ class ValidateTests(IsolatedState):
                                 AZURE_SSH_SOURCE_PREFIX="", **required)
         self.assertIn("Allow SSH from is required when assigning a public IP.", errors)
         values, errors = self.launch("azure", AZURE_NO_PUBLIC_IP="true",
-                                     AZURE_SSH_SOURCE_PREFIX="203.0.113.0/24", **required)
+                                     AZURE_SSH_SOURCE_PREFIX="203.0.113.0/24",
+                                     AZURE_PUBLIC_IP_NAME="operator-pip", **required)
         self.assertNotIn("Allow SSH from is required when assigning a public IP.", errors)
         self.assertEqual(values["AZURE_SSH_SOURCE_PREFIX"], "")
+        self.assertEqual(values["AZURE_PUBLIC_IP_NAME"], "")
 
     def test_openstack_cross_field_rules(self):
         base = {"OS_FLAVOR": "small", "OS_NETWORK": "net"}

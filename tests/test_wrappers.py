@@ -257,12 +257,14 @@ class LaunchWrapperTests(WrapperTestCase):
         self.run_wrapper("launch-aws-instance.sh", {
             "VM_NAME": "Web Server 01",
             "AWS_SECURITY_GROUPS_JSON": '[ "sg-1", "sg-2" ]',
-            "AWS_SUBNET_ID": "subnet-1"})
+            "AWS_SUBNET_ID": "subnet-1",
+            "AWS_ELASTIC_IP_ALLOCATION_ID": "eipalloc-0123456789abcdef0"})
         extra = self.extra_vars()
         self.assertEqual(extra["vm_name"], "Web Server 01")
         self.assertEqual(extra["security_groups"], ["sg-1", "sg-2"])
         self.assertEqual(extra["vpc_subnet_id"], "subnet-1")
         self.assertEqual(extra["key_name"], "cloud")
+        self.assertEqual(extra["elastic_ip_allocation_id"], "eipalloc-0123456789abcdef0")
         self.assertNotIn("instance_type", extra)
 
     def test_aws_empty_key_name_launches_without_a_key_pair(self):
@@ -287,6 +289,17 @@ class LaunchWrapperTests(WrapperTestCase):
         self.assertEqual(extra["gcp_ssh_public_key_file"], str(key))
         self.assertEqual(extra["gcp_ssh_user"], "cloudinit")
 
+    def test_gcp_static_address(self):
+        self.run_wrapper("launch-gcp-instance.sh", {
+            "VM_NAME": "vm", "GCP_STATIC_ADDRESS": "operator-address"})
+        self.assertEqual(self.extra_vars()["gcp_static_address"], "operator-address")
+
+    def test_gcp_static_address_conflicts_with_no_address(self):
+        result = self.run_wrapper("launch-gcp-instance.sh", {
+            "VM_NAME": "vm", "GCP_STATIC_ADDRESS": "operator-address",
+            "GCP_NO_ADDRESS": "true"}, expect_success=False)
+        self.assertIn("cannot be used", result.stderr)
+
     def test_azure(self):
         key = self.tmp / "my key.pub"
         key.write_text("ssh-ed25519 AAAA test\n")
@@ -306,6 +319,17 @@ class LaunchWrapperTests(WrapperTestCase):
         self.assertEqual(extra["azure_ssh_public_key_file"], str(key))
         self.assertEqual(extra["azure_ssh_key_name"], "cloud")
         self.assertNotIn("azure_admin_username", extra)
+
+    def test_azure_existing_public_ip(self):
+        self.run_wrapper("launch-azure-instance.sh", {
+            "VM_NAME": "vm", "AZURE_PUBLIC_IP_NAME": "operator-pip"})
+        self.assertEqual(self.extra_vars()["azure_public_ip_name"], "operator-pip")
+
+    def test_azure_existing_public_ip_conflicts_with_no_public_ip(self):
+        result = self.run_wrapper("launch-azure-instance.sh", {
+            "VM_NAME": "vm", "AZURE_PUBLIC_IP_NAME": "operator-pip",
+            "AZURE_NO_PUBLIC_IP": "true"}, expect_success=False)
+        self.assertIn("cannot be used", result.stderr)
 
     def test_azure_defaults_to_the_cloud_key_resource(self):
         self.run_wrapper("launch-azure-instance.sh", {"VM_NAME": "vm"})

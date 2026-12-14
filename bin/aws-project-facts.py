@@ -2,7 +2,7 @@
 # bin/aws-project-facts.py
 # vim: set tabstop=4 shiftwidth=4 expandtab:
 
-"""List the EC2 subnets, security groups, and keypairs one AWS account can use.
+"""List EC2 launch resources one AWS account can use.
 
 Credentials come from $MIGRATE_V2V_VAULT_DIR/aws.yml (aws_projects, matched by vault key,
 account ID, or profile, the same way select-project.yml does), or from the
@@ -17,7 +17,10 @@ vpc_id keeps rows distinguishable.
 
 With --subnets, subnets are listed instead (id, Name tag, CIDR, AZ, VPC,
 free IPs), for the dialog's subnet picker. With --keypairs, EC2 keypairs
-are listed instead, for the dialog's key picker.
+are listed instead, for the dialog's key picker. With --elastic-ips,
+unassociated VPC Elastic IP addresses are listed for launch-time association.
+Combining --elastic-ips with --subnet limits the addresses to the subnet's
+network border group.
 
 Output is a table by default, or JSON with --json for scripting
 (launch-aws-dialog.sh uses this for its subnet, keypair, and multi-select
@@ -161,6 +164,40 @@ def gather_keypairs(client):
     pairs.sort(key=lambda pair: pair["name"])
     return pairs
 
+def subnet_network_border_group(client, subnet_id):
+    subnets = client.describe_subnets(SubnetIds=[subnet_id]).get("Subnets", [])
+    if len(subnets) != 1 or not subnets[0].get("AvailabilityZone"):
+        raise ValueError(f"subnet {subnet_id} did not resolve to one Availability Zone")
+    zone = subnets[0]["AvailabilityZone"]
+    zones = client.describe_availability_zones(
+        ZoneNames=[zone]).get("AvailabilityZones", [])
+    if len(zones) != 1 or not zones[0].get("NetworkBorderGroup"):
+        raise ValueError(
+            f"Availability Zone {zone} did not resolve to one network border group")
+    return str(zones[0]["NetworkBorderGroup"])
+
+def gather_elastic_ips(client, network_border_group=None):
+    addresses = []
+    for address in client.describe_addresses().get("Addresses", []):
+        if not address.get("AllocationId") or any(address.get(field) for field in (
+                "AssociationId", "InstanceId", "NetworkInterfaceId")):
+            continue
+        if (network_border_group
+                and address.get("NetworkBorderGroup") != network_border_group):
+            continue
+        tags = {str(tag.get("Key") or ""): str(tag.get("Value") or "")
+                for tag in address.get("Tags", []) if tag.get("Key")}
+        addresses.append({
+            "allocation_id": address.get("AllocationId", ""),
+            "public_ip": address.get("PublicIp", ""),
+            "name": tags.get("Name", ""),
+            "network_border_group": address.get("NetworkBorderGroup", ""),
+            "tags": tags,
+        })
+    addresses.sort(key=lambda item: (
+        item["name"] or "~", item["public_ip"], item["allocation_id"]))
+    return addresses
+
 def print_table(groups, vpc_id=None):
     scope = f" (VPC {vpc_id})" if vpc_id else ""
     print(f"Security groups{scope}: {len(groups)}")
@@ -212,6 +249,12 @@ def print_keypairs_table(pairs):
     if pairs:
         print("\n".join(format_table(pairs, ["name", "type", "fingerprint"])))
 
+def print_elastic_ips_table(addresses):
+    print(f"Available Elastic IPs: {len(addresses)}")
+    if addresses:
+        print("\n".join(format_table(addresses, [
+            "public_ip", "allocation_id", "name", "network_border_group"])))
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", nargs="?",
@@ -224,6 +267,8 @@ def main():
                         help="list subnets instead of security groups")
     parser.add_argument("--keypairs", dest="list_keypairs", action="store_true",
                         help="list keypairs instead of security groups")
+    parser.add_argument("--elastic-ips", dest="list_elastic_ips", action="store_true",
+                        help="list unassociated VPC Elastic IPs instead of security groups")
     parser.add_argument("--region",
                         help="override the vault entry's aws_region")
     parser.add_argument("--profile", help="boto3 profile override")
@@ -287,6 +332,26 @@ def main():
             return 0
         print(f"AWS project: {key}, region {region}")
         print_keypairs_table(pairs)
+        return 0
+
+    if args.list_elastic_ips:
+        try:
+            network_border_group = (
+                subnet_network_border_group(client, args.subnet)
+                if args.subnet else None)
+            addresses = gather_elastic_ips(client, network_border_group)
+        except (botocore.exceptions.ClientError,
+                botocore.exceptions.BotoCoreError, ValueError) as error:
+            raise SystemExit(f"could not list Elastic IPs: {error}")
+        if args.as_json:
+            json.dump({"project": key, "region": region,
+                       "network_border_group": network_border_group,
+                       "elastic_ips": addresses},
+                      sys.stdout, indent=2, default=str)
+            print()
+            return 0
+        print(f"AWS project: {key}, region {region}")
+        print_elastic_ips_table(addresses)
         return 0
 
     vpc_id = ""

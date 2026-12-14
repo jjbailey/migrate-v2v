@@ -65,6 +65,29 @@ for size in json.load(sys.stdin).get("vm_sizes", []):
 ' "$current" <<< "$facts" 2> /dev/null
 }
 
+load_azure_public_ip_choices()
+{
+    local project=$1 current=${2:-} facts
+    facts=$(project_facts_json azure-project-facts.py "$project" --public-ips) || return 1
+    python3 -c '
+import json, sys
+current = sys.argv[1] if len(sys.argv) > 1 else ""
+out = []
+for item in json.load(sys.stdin).get("public_ips", []):
+    name = str(item.get("name") or "").strip()
+    address = str(item.get("ip_address") or "").strip()
+    if not name or not address:
+        continue
+    detail = ", ".join(str(value) for value in
+                       (name, item.get("sku"), item.get("version")) if value)
+    out.append("%s\t%s\t%s" % (
+        name, address + (" (" + detail + ")" if detail else ""),
+        "ON" if name == current else "OFF"))
+if current and not any(row.split("\t")[0] == current for row in out):
+    out.append("%s\t%s\tON" % (current, current + " (current value, not available)"))
+print("\n".join(out))' "$current" <<< "$facts" 2> /dev/null
+}
+
 AZURE_TARGET_PROJECT=$(choose_target "Which Azure subscription should this VM launch into?" "$MIGRATE_V2V_VAULT_DIR/azure.yml" azure_projects "${AZURE_TARGET_PROJECT:-}") || abort
 choose_vm_required azure Azure "$AZURE_TARGET_PROJECT" || abort
 # yesno takes yes/no for its default; GUEST_PROBE holds true/false.
@@ -97,9 +120,27 @@ public_ip_default=yes
 [ "${AZURE_NO_PUBLIC_IP:-false}" = true ] && public_ip_default=no
 if yesno "Public IP?" "$public_ip_default" ; then
     AZURE_NO_PUBLIC_IP=false
-    public_ip=yes
+    public_ip_choices=$(load_azure_public_ip_choices "$AZURE_TARGET_PROJECT" "${AZURE_PUBLIC_IP_NAME:-}") || public_ip_choices=""
+    if [ -n "$public_ip_choices" ] ; then
+        public_ip_args=(_new "Create a new static Public IP for this VM" ON)
+        while IFS=$'\t' read -r public_ip_tag public_ip_label public_ip_state ; do
+            [ -n "$public_ip_tag" ] || continue
+            public_ip_args+=("$public_ip_tag" "$public_ip_label" "$public_ip_state")
+            [ "$public_ip_state" = ON ] && public_ip_args[2]=OFF
+        done <<< "$public_ip_choices"
+        picked_public_ip=$(radio 'Which Public IP should the VM use?\n(Only unused static Standard IPv4 resources are listed.)' "${public_ip_args[@]}") || abort
+        if [ "$picked_public_ip" = _new ] ; then
+            AZURE_PUBLIC_IP_NAME=""
+        else
+            AZURE_PUBLIC_IP_NAME=$picked_public_ip
+        fi
+    else
+        AZURE_PUBLIC_IP_NAME=""
+    fi
+    public_ip=${AZURE_PUBLIC_IP_NAME:-new static address}
 else
     AZURE_NO_PUBLIC_IP=true
+    AZURE_PUBLIC_IP_NAME=""
     public_ip=no
 fi
 
@@ -171,7 +212,7 @@ write_command "$file" launch-azure-instance.sh "ARTIFACT_ROOT=$ARTIFACT_ROOT" "V
         "MIGRATE_V2V_VAULT_DIR=$MIGRATE_V2V_VAULT_DIR" "MIGRATE_V2V_CATALOG_DIR=$MIGRATE_V2V_CATALOG_DIR" \
         "AZURE_VM_SIZE=$AZURE_VM_SIZE" "AZURE_VNET_NAME=$AZURE_VNET_NAME" \
         "AZURE_SUBNET_NAME=$AZURE_SUBNET_NAME" "AZURE_NSG_NAME=$AZURE_NSG_NAME" \
-        "AZURE_NO_PUBLIC_IP=$AZURE_NO_PUBLIC_IP" "AZURE_ADMIN_USERNAME=$AZURE_ADMIN_USERNAME" \
+        "AZURE_NO_PUBLIC_IP=$AZURE_NO_PUBLIC_IP" "AZURE_PUBLIC_IP_NAME=$AZURE_PUBLIC_IP_NAME" "AZURE_ADMIN_USERNAME=$AZURE_ADMIN_USERNAME" \
         "AZURE_SSH_KEY_NAME=$AZURE_SSH_KEY_NAME" "AZURE_SSH_KEY_FILE=$AZURE_SSH_KEY_FILE" \
         "INSTANCE_NAME=$INSTANCE_NAME" "AZURE_SSH_SOURCE_PREFIX=$AZURE_SSH_SOURCE_PREFIX"
 finish "$file" "$VM_NAME"

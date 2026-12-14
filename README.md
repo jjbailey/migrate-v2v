@@ -234,10 +234,10 @@ python -m pip install \
 Target-specific Ubuntu packages are:
 
 ```bash
-sudo apt-get install -y qemu-utils       # Azure or OpenStack
+sudo apt-get install -y qemu-utils      # Azure or OpenStack
 sudo apt-get install -y nbdkit nbdkit-plugin-dev pkg-config build-essential perl
                                         # datastore-direct plugin builds
-sudo apt-get install -y dialog           # interactive dialogs (or install whiptail)
+sudo apt-get install -y dialog          # interactive dialogs (or install whiptail)
 ```
 
 The pinned `govc` used by the project image can be built from its Go module on
@@ -266,17 +266,17 @@ Then verify the tools for the workflows you use:
 ansible-galaxy collection list
 ansible --version
 govc version
-./bin/install-ovftool.py                        # optional; downloads OVF Tool under Broadcom's terms
+./bin/install-ovftool.py                    # optional; downloads OVF Tool under Broadcom's terms
 ovftool --version
-qemu-img --version                              # OpenStack migrations
-nbdkit --version                                # datastore-direct OpenStack migrations
-./bin/install-nbdkit-vddk-plugin.py             # optional; built by datastore-direct preflight when absent
-./bin/install-openvddk.py                       # optional; auto-installed by datastore-direct preflight
+qemu-img --version                          # OpenStack migrations
+nbdkit --version                            # datastore-direct OpenStack migrations
+./bin/install-nbdkit-vddk-plugin.py         # optional; built by datastore-direct preflight when absent
+./bin/install-openvddk.py                   # optional; auto-installed by datastore-direct preflight
 nbdkit "${ARTIFACT_ROOT:-/work/migrate-v2v}/tools/nbdkit-vddk-plugin/lib/nbdkit/plugins/nbdkit-vddk-plugin.so" \
   libdir="${OPENVDDK_INSTALL_DIR:-${ARTIFACT_ROOT:-/work/migrate-v2v}/tools/openvddk}" --dump-plugin | grep vddk_library_version
-aws --version                                   # AWS migrations
-az --version                                    # optional; Azure inspection only
-command -v dialog || command -v whiptail        # interactive dialogs only
+aws --version                               # AWS migrations
+az --version                                # optional; Azure inspection only
+command -v dialog || command -v whiptail    # interactive dialogs only
 ```
 
 Collections installed outside the default path should be installed into the
@@ -437,7 +437,10 @@ the AWS bootstrap is a one-time administrative step.
     `ec2:ImportImage`, `ec2:DescribeImportImageTasks`, and tagging the
     resulting image and snapshot.
   - _Launch_: `ec2:RunInstances` and tagging, and read access to the images,
-    subnets, and security groups you name.
+    subnets, security groups, Availability Zones, and Elastic IPs you name.
+    Selecting an existing Elastic IP also requires `ec2:AssociateAddress`;
+    the picker uses `ec2:DescribeAddresses` and
+    `ec2:DescribeAvailabilityZones`.
 
 - **Azure** (the `azure_projects` entry): in the subscription selected by
   `azure_target_project`, create the staging storage account when it is
@@ -447,6 +450,7 @@ the AWS bootstrap is a one-time administrative step.
   security groups, public IPs, NICs, managed disks, and VMs. Contributor
   on the resource group covers all of it. The resource group must already
   exist, and an existing storage account is used exactly as it is configured.
+  The Public IP picker reads Public IP resources in the resource group.
   Listing VM sizes in the launch forms also uses subscription-level
   `Microsoft.Compute/skus/read`. Without it, the forms accept a size manually.
   [Azure Compute permissions](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/compute#microsoftcompute)
@@ -456,7 +460,8 @@ the AWS bootstrap is a one-time administrative step.
   Compute images; create, read, and delete VM Migration image imports (the
   Cloud Build service account used by the import needs its usual access to
   the bucket and Compute); and, for launches, create instances and disks,
-  attach disks, and act as the instance's service account. Predefined roles
+  attach disks, list and read regional static addresses, and act as the
+  instance's service account. Predefined roles
   that cover this include Storage Object Admin, Compute Image User/Admin,
   Compute Instance Admin (v1), VM Migration Admin, and Service Account User.
 
@@ -497,11 +502,12 @@ chmod 600 "$HOME/.dib-vault-pass"
 ```
 
 ```bash
-./bin/aws-vault.sh        # /work/migrate-v2v/vaults/aws.yml
-./bin/azure-vault.sh      # /work/migrate-v2v/vaults/azure.yml
-./bin/gcp-vault.sh        # /work/migrate-v2v/vaults/gcp.yml
-./bin/openstack-vault.sh  # /work/migrate-v2v/vaults/openstack.yml
-./bin/vsphere-vault.sh    # /work/migrate-v2v/vaults/vsphere.yml
+./bin/aws-vault.sh                      # /work/migrate-v2v/vaults/aws.yml
+./bin/azure-vault.sh                    # /work/migrate-v2v/vaults/azure.yml
+./bin/gcp-vault.sh                      # /work/migrate-v2v/vaults/gcp.yml
+./bin/openstack-vault.sh                # /work/migrate-v2v/vaults/openstack.yml
+./bin/vsphere-vault.sh                  # /work/migrate-v2v/vaults/vsphere.yml
+sudo apt-get install -y qemu-utils      # Azure or OpenStack
 ```
 
 When upgrading from a checkout that still keeps its vaults in the repository's
@@ -814,7 +820,14 @@ completed AWS migration catalog entry for the VM in the selected region.
 #### AWS Launch Networking
 
 AWS uses `assign_public_ip` on the EC2 network interface (enabled by default
-in the playbook). `bin/launch-aws-instance.sh` passes `AWS_KEY_NAME` as the EC2
+in the playbook). The launch dialog and web app also list unassociated VPC
+Elastic IPs in the selected account and region. Selecting one passes its
+allocation ID as `AWS_ELASTIC_IP_ALLOCATION_ID`; the playbook disables the
+temporary automatic public address, revalidates that the Elastic IP is still
+available, and associates it after the instance starts. Leave the field blank
+for the original automatic-public-IP behavior.
+
+`bin/launch-aws-instance.sh` passes `AWS_KEY_NAME` as the EC2
 key pair and defaults it to `cloud`, which must exist in the region. Set it to
 the key pair you use, or set `AWS_KEY_NAME=` to omit one. The playbook's
 `key_name` has no default. The wrapper also reads `AWS_TARGET_PROJECT` (vault
@@ -927,8 +940,13 @@ VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub ./bin/launch-azure-instance.sh
   choose the SSH source. Supply a CIDR or service tag;
   `*` explicitly allows SSH from anywhere. An existing NSG keeps its own
   rules, so the prefix is required only when a public-IP launch has to
-  create the NSG. Each VM gets its
-  own NIC and, unless `AZURE_NO_PUBLIC_IP=true`, a static Standard public IP.
+  create the NSG. Each VM gets its own NIC and, unless
+  `AZURE_NO_PUBLIC_IP=true`, a static Standard Public IP. Set
+  `AZURE_PUBLIC_IP_NAME` to attach an existing unattached static Standard IPv4
+  resource in the configured resource group and region. The launch forms list
+  compatible addresses and display the numeric IP while submitting the Azure
+  resource name. Leave it blank to create `<vm>-pip`. A selected existing
+  Public IP is never deleted by failed-launch cleanup.
 
 - The launch dialog and web form suggest VM sizes for the chosen subscription
   and its configured region, with vCPU and memory details. You can also enter
@@ -1003,8 +1021,11 @@ them again). A launch retry reuses an instance only when its metadata
 identifies the same VM and migration and its disks come from the selected
 images. Launch accepts `gcp_disk_type` and network and tag options.
 The wrapper reads `GCP_TARGET_PROJECT`, `GCP_ZONE`, `GCP_MACHINE_TYPE`,
-`GCP_NETWORK` (default `default`), `GCP_SUBNETWORK` and `GCP_TAGS_JSON` (a
-JSON array of network tags).
+`GCP_NETWORK` (default `default`), `GCP_SUBNETWORK`, `GCP_STATIC_ADDRESS`, and
+`GCP_TAGS_JSON` (a JSON array of network tags). The launch forms list unused
+regional static external IPv4 addresses for the selected zone. They display
+the IP address but pass the address resource name to GCP. Leave
+`GCP_STATIC_ADDRESS` blank to receive an ephemeral external address.
 Set `GCP_NO_ADDRESS=true` to create an instance without an external IP. With an
 external IP, the launch warns when a firewall rule on the network admits SSH
 from `0.0.0.0/0` to the instance (the `default` network's `default-allow-ssh`

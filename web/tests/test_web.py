@@ -100,6 +100,7 @@ class HttpTests(unittest.TestCase):
                                  posted={"AZURE_TARGET_PROJECT": "site"}, user="operator")
         self.assertIn('<label for="AZURE_NO_PUBLIC_IP">Public IP</label>', form)
         self.assertIn('<option value="false" selected>Yes</option><option value="true">No</option>', form)
+        self.assertIn('name="_refresh" value="1"', form)
 
     def test_aws_choices_follow_selected_subnet(self):
         calls = []
@@ -109,6 +110,13 @@ class HttpTests(unittest.TestCase):
                 return {"subnets": [{"id": "subnet-one", "state": "available", "name": "One"}]}
             if flags == ("--keypairs",):
                 return {"keypairs": [{"name": "cloud"}]}
+            if flags == ("--elastic-ips", "--subnet", "subnet-one"):
+                return {"elastic_ips": [{
+                    "allocation_id": "eipalloc-one",
+                    "public_ip": "203.0.113.10",
+                    "name": "mail",
+                    "network_border_group": "us-west-2",
+                }]}
             if flags == ("--subnet", "subnet-one"):
                 return {"security_groups": [{"id": "sg-one", "name": "default"}]}
             return None
@@ -116,8 +124,37 @@ class HttpTests(unittest.TestCase):
             choices, defaults, missing = facts.choices("aws", "site", {})
         self.assertEqual(defaults["AWS_SUBNET_ID"], "subnet-one")
         self.assertEqual(choices["AWS_SECURITY_GROUPS_JSON"][0][0], "sg-one")
+        self.assertEqual(choices["AWS_ELASTIC_IP_ALLOCATION_ID"][0][0], "eipalloc-one")
+        self.assertEqual(
+            choices["AWS_ELASTIC_IP_ALLOCATION_ID"][0][1],
+            "203.0.113.10 · mail, us-west-2",
+        )
         self.assertIn(("--subnet", "subnet-one"), calls)
+        self.assertIn(("--elastic-ips", "--subnet", "subnet-one"), calls)
         self.assertFalse(missing)
+
+    def test_aws_elastic_ip_picker_displays_the_address(self):
+        choices = {
+            "AWS_ELASTIC_IP_ALLOCATION_ID": [
+                ("eipalloc-one", "203.0.113.10 · mail, us-west-2"),
+            ],
+        }
+        catalog = type("Catalog", (), {
+            "vm_names": [],
+            "migrations": lambda self, project: [],
+        })()
+        with patch.object(app, "targets", return_value=["site"]), \
+             patch.object(app, "launch_choices", return_value=(choices, {}, [])), \
+             patch.object(app, "LaunchCatalog", return_value=catalog):
+            form = app.form_html(
+                "launch", "aws", "standard", "token",
+                posted={"AWS_TARGET_PROJECT": "site"},
+            )
+        self.assertIn(
+            '<option value="eipalloc-one">203.0.113.10 · mail, us-west-2</option>',
+            form,
+        )
+        self.assertNotIn('list="choices_AWS_ELASTIC_IP_ALLOCATION_ID"', form)
 
     def test_azure_form_suggests_vm_sizes_and_allows_manual_fallback(self):
         def query(cloud, project, *flags):
@@ -126,6 +163,11 @@ class HttpTests(unittest.TestCase):
                 return {"keypairs": [{"name": "cloud"}]}
             if flags == ("--vm-sizes",):
                 return {"vm_sizes": [{"name": "Standard_D4s_v5", "vcpus": "4", "memory_gib": "16"}]}
+            if flags == ("--public-ips",):
+                return {"public_ips": [{
+                    "name": "operator-pip", "ip_address": "203.0.113.30",
+                    "sku": "Standard", "version": "IPv4",
+                }]}
             self.fail(f"Unexpected lookup {flags}")
 
         with patch.object(app, "targets", return_value=["site"]), \
@@ -135,11 +177,17 @@ class HttpTests(unittest.TestCase):
             form = app.form_html("launch", "azure", "standard", "token", posted=posted)
             self.assertIn('list="choices_AZURE_VM_SIZE"', form)
             self.assertIn('value="Standard_D4s_v5" label="Standard_D4s_v5 · 4 vCPU, 16 GiB"', form)
+            self.assertIn(
+                '<option value="operator-pip">203.0.113.30 · operator-pip, Standard, IPv4</option>',
+                form,
+            )
             form = app.form_html("launch", "azure", "standard", "token",
                                  posted={**posted, "AZURE_VM_SIZE": "Standard_D8s_v5"})
             self.assertIn('name="AZURE_VM_SIZE" type="text" value="Standard_D8s_v5"', form)
 
-            lookup.side_effect = lambda cloud, project, *flags: query(cloud, project, *flags) if flags == ("--keypairs",) else None
+            lookup.side_effect = lambda cloud, project, *flags: (
+                query(cloud, project, *flags) if flags == ("--keypairs",)
+                else {"public_ips": []} if flags == ("--public-ips",) else None)
             fallback = app.form_html("launch", "azure", "standard", "token", posted=posted)
             self.assertNotIn('list="choices_AZURE_VM_SIZE"', fallback)
             self.assertIn("Could not load VM sizes. Enter known values manually.", fallback)
@@ -157,15 +205,43 @@ class HttpTests(unittest.TestCase):
                 return {"machine_types": [{"name": "medium"}]}
             if flags == ("--subnetworks", "--zone", "zone-a", "--network", "private"):
                 return {"subnetworks": [{"name": "subnet-a"}]}
+            if flags == ("--addresses", "--zone", "zone-a"):
+                return {"addresses": [{
+                    "name": "operator-address", "address": "203.0.113.20",
+                    "network_tier": "PREMIUM",
+                }]}
             return None
         with patch.object(facts, "query", side_effect=query):
             found, defaults, missing = facts.choices("gcp", "site", {"GCP_ZONE": "zone-a", "GCP_NETWORK": "private"})
             _, cleared_defaults, _ = facts.choices("gcp", "site", {"GCP_ZONE": "zone-a", "GCP_NETWORK": "private", "GCP_SUBNETWORK": ""})
         self.assertEqual(found["GCP_MACHINE_TYPE"][0][0], "medium")
         self.assertEqual(found["GCP_SUBNETWORK"][0][0], "subnet-a")
+        self.assertEqual(found["GCP_STATIC_ADDRESS"][0], (
+            "operator-address", "203.0.113.20 · operator-address, PREMIUM"))
         self.assertEqual(defaults["GCP_SUBNETWORK"], "subnet-a")
         self.assertNotIn("GCP_SUBNETWORK", cleared_defaults)
         self.assertFalse(missing)
+
+    def test_gcp_static_address_picker_displays_the_ip(self):
+        choices = {"GCP_STATIC_ADDRESS": [
+            ("operator-address", "203.0.113.20 · operator-address, PREMIUM"),
+        ]}
+        catalog = type("Catalog", (), {
+            "vm_names": [],
+            "migrations": lambda self, project: [],
+        })()
+        with patch.object(app, "targets", return_value=["site"]), \
+             patch.object(app, "launch_choices", return_value=(choices, {}, [])), \
+             patch.object(app, "LaunchCatalog", return_value=catalog):
+            form = app.form_html(
+                "launch", "gcp", "standard", "token",
+                posted={"GCP_TARGET_PROJECT": "site"},
+            )
+        self.assertIn(
+            '<option value="operator-address">203.0.113.20 · operator-address, PREMIUM</option>',
+            form,
+        )
+        self.assertNotIn('list="choices_GCP_STATIC_ADDRESS"', form)
 
     def test_openstack_project_choices(self):
         data = {"flavors": [{"name": "small"}], "networks": [{"name": "internal"}],
