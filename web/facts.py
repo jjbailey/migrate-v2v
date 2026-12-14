@@ -118,6 +118,21 @@ def _gcp_address_rows(data):
         rows.append((name, f"{address} · {detail}" if detail else address))
     return rows
 
+def _azure_public_ip_rows(data):
+    rows = []
+    for item in (data or {}).get("public_ips") or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        address = str(item.get("ip_address") or "").strip()
+        if not name or not address:
+            continue
+        detail = ", ".join(
+            str(item[field]) for field in ("name", "sku", "version")
+            if item.get(field))
+        rows.append((name, f"{address} · {detail}" if detail else address))
+    return rows
+
 def choices(cloud, project, current):
     """Return (field options, field defaults, sections that could not load)."""
     options, defaults, unavailable = {}, {}, []
@@ -164,21 +179,26 @@ def choices(cloud, project, current):
         if eips is None:
             unavailable.append("Elastic IPs")
     elif cloud == "azure":
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        with ThreadPoolExecutor(max_workers=3) as pool:
             keys_future = pool.submit(query, cloud, project, "--keypairs")
             sizes_future = pool.submit(query, cloud, project, "--vm-sizes")
+            public_ips_future = pool.submit(query, cloud, project, "--public-ips")
             keys = keys_future.result()
             sizes = sizes_future.result()
+            public_ips = public_ips_future.result()
         options["AZURE_SSH_KEY_NAME"] = _rows(
             keys, "keypairs", detail=("type", "fingerprint"))
         options["AZURE_VM_SIZE"] = _rows(sizes, "vm_sizes", detail=("vcpus", "memory_gib"),
                                          units={"vcpus": " vCPU", "memory_gib": " GiB"})
+        options["AZURE_PUBLIC_IP_NAME"] = _azure_public_ip_rows(public_ips)
         if options["AZURE_VM_SIZE"]:
             defaults["AZURE_VM_SIZE"] = ""
         else:
             unavailable.append("VM sizes")
         if keys is None:
             unavailable.append("SSH keys")
+        if public_ips is None:
+            unavailable.append("static Public IPs")
     elif cloud == "gcp":
         with ThreadPoolExecutor(max_workers=2) as pool:
             zones_future = pool.submit(query, cloud, project, "--zones")

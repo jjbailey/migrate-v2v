@@ -60,6 +60,9 @@ F = {
     "AZURE_SUBNET_NAME": Field("Subnet", default="migrate-v2v-subnet", required=True),
     "AZURE_NSG_NAME": Field("Network security group", default="migrate-v2v-nsg", required=True),
     "AZURE_NO_PUBLIC_IP": Field("Public IP", "boolean", "false"),
+    "AZURE_PUBLIC_IP_NAME": Field(
+        "Existing static Public IP",
+        help="Optional unused static Standard IPv4 resource. Leave blank to create a new Public IP for this VM."),
     "AZURE_SSH_SOURCE_PREFIX": Field("Allow SSH from", help="Required for a public IP. Enter a CIDR or service tag; * explicitly allows SSH from anywhere. Used only if the launch creates the network security group; an existing one keeps its own rules."),
     "AZURE_ADMIN_USERNAME": Field("Admin username", default="azureuser", required=True),
     "AZURE_SSH_KEY_NAME": Field("Azure SSH key resource", default="cloud", required=True),

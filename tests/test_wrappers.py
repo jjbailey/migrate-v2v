@@ -320,6 +320,17 @@ class LaunchWrapperTests(WrapperTestCase):
         self.assertEqual(extra["azure_ssh_key_name"], "cloud")
         self.assertNotIn("azure_admin_username", extra)
 
+    def test_azure_existing_public_ip(self):
+        self.run_wrapper("launch-azure-instance.sh", {
+            "VM_NAME": "vm", "AZURE_PUBLIC_IP_NAME": "operator-pip"})
+        self.assertEqual(self.extra_vars()["azure_public_ip_name"], "operator-pip")
+
+    def test_azure_existing_public_ip_conflicts_with_no_public_ip(self):
+        result = self.run_wrapper("launch-azure-instance.sh", {
+            "VM_NAME": "vm", "AZURE_PUBLIC_IP_NAME": "operator-pip",
+            "AZURE_NO_PUBLIC_IP": "true"}, expect_success=False)
+        self.assertIn("cannot be used", result.stderr)
+
     def test_azure_defaults_to_the_cloud_key_resource(self):
         self.run_wrapper("launch-azure-instance.sh", {"VM_NAME": "vm"})
         extra = self.extra_vars()

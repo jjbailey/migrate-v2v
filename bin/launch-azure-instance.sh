@@ -21,6 +21,7 @@ AZURE_VNET_NAME=${AZURE_VNET_NAME:-}
 AZURE_SUBNET_NAME=${AZURE_SUBNET_NAME:-}
 AZURE_NSG_NAME=${AZURE_NSG_NAME:-}
 AZURE_NO_PUBLIC_IP=${AZURE_NO_PUBLIC_IP:-false}
+AZURE_PUBLIC_IP_NAME=${AZURE_PUBLIC_IP_NAME:-}
 # Source the NSG SSH rule admits when this launch creates the NSG. A public-IP
 # launch must explicitly supply this; use * only when world-wide SSH is intended.
 AZURE_SSH_SOURCE_PREFIX=${AZURE_SSH_SOURCE_PREFIX:-}
@@ -34,6 +35,10 @@ AZURE_SSH_KEY_FILE=${AZURE_SSH_KEY_FILE:-}
 
 wrapper_require_bool AZURE_NO_PUBLIC_IP "$AZURE_NO_PUBLIC_IP"
 wrapper_require_bool GUEST_PROBE "$GUEST_PROBE"
+if [ "$AZURE_NO_PUBLIC_IP" = true ] && [ -n "$AZURE_PUBLIC_IP_NAME" ] ; then
+    echo "${wrapper_name}: AZURE_PUBLIC_IP_NAME cannot be used with AZURE_NO_PUBLIC_IP=true" >&2
+    exit 1
+fi
 
 if [ -n "$AZURE_SSH_KEY_FILE" ] && [ ! -r "$AZURE_SSH_KEY_FILE" ] ; then
     echo "${wrapper_name}: AZURE_SSH_KEY_FILE is not readable: $AZURE_SSH_KEY_FILE" >&2
@@ -51,6 +56,7 @@ args+=(-e "$(wrapper_var guest_probe_enabled "$GUEST_PROBE")")
 [ -n "$AZURE_SUBNET_NAME" ] && args+=(-e "$(wrapper_var azure_subnet_name "$AZURE_SUBNET_NAME")")
 [ -n "$AZURE_NSG_NAME" ] && args+=(-e "$(wrapper_var azure_nsg_name "$AZURE_NSG_NAME")")
 [ "$AZURE_NO_PUBLIC_IP" = true ] && args+=(-e "$(wrapper_var azure_no_public_ip "true")")
+[ -n "$AZURE_PUBLIC_IP_NAME" ] && args+=(-e "$(wrapper_var azure_public_ip_name "$AZURE_PUBLIC_IP_NAME")")
 [ -n "$AZURE_SSH_SOURCE_PREFIX" ] && args+=(-e "$(wrapper_var azure_ssh_source_prefix "$AZURE_SSH_SOURCE_PREFIX")")
 [ -n "$AZURE_ADMIN_USERNAME" ] && args+=(-e "$(wrapper_var azure_admin_username "$AZURE_ADMIN_USERNAME")")
 [ -n "$AZURE_SSH_KEY_NAME" ] && args+=(-e "$(wrapper_var azure_ssh_key_name "$AZURE_SSH_KEY_NAME")")

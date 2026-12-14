@@ -450,6 +450,7 @@ the AWS bootstrap is a one-time administrative step.
   security groups, public IPs, NICs, managed disks, and VMs. Contributor
   on the resource group covers all of it. The resource group must already
   exist, and an existing storage account is used exactly as it is configured.
+  The Public IP picker reads Public IP resources in the resource group.
   Listing VM sizes in the launch forms also uses subscription-level
   `Microsoft.Compute/skus/read`. Without it, the forms accept a size manually.
   [Azure Compute permissions](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/compute#microsoftcompute)
@@ -939,8 +940,13 @@ VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub ./bin/launch-azure-instance.sh
   choose the SSH source. Supply a CIDR or service tag;
   `*` explicitly allows SSH from anywhere. An existing NSG keeps its own
   rules, so the prefix is required only when a public-IP launch has to
-  create the NSG. Each VM gets its
-  own NIC and, unless `AZURE_NO_PUBLIC_IP=true`, a static Standard public IP.
+  create the NSG. Each VM gets its own NIC and, unless
+  `AZURE_NO_PUBLIC_IP=true`, a static Standard Public IP. Set
+  `AZURE_PUBLIC_IP_NAME` to attach an existing unattached static Standard IPv4
+  resource in the configured resource group and region. The launch forms list
+  compatible addresses and display the numeric IP while submitting the Azure
+  resource name. Leave it blank to create `<vm>-pip`. A selected existing
+  Public IP is never deleted by failed-launch cleanup.
 
 - The launch dialog and web form suggest VM sizes for the chosen subscription
   and its configured region, with vCPU and memory details. You can also enter

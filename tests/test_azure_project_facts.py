@@ -36,6 +36,18 @@ def key(name, public_key=ED25519, location="westus2"):
     return SimpleNamespace(name=name, public_key=public_key,
                            location=location, id=f"/x/sshPublicKeys/{name}")
 
+def public_ip(name, ip="203.0.113.10", *, location="westus2", allocation="Static",
+              version="IPv4", sku="Standard", attached=False, zones=()):
+    return SimpleNamespace(
+        name=name, ip_address=ip, location=location,
+        public_ip_allocation_method=allocation,
+        public_ip_address_version=version,
+        sku=SimpleNamespace(name=sku),
+        zones=list(zones),
+        ip_configuration=SimpleNamespace(id="/x/nics/n/ipConfigurations/one") if attached else None,
+        id=f"/x/publicIPAddresses/{name}",
+    )
+
 class FakeClient:
     def __init__(self, keys=(), skus=()):
         self.keys = keys
@@ -52,6 +64,16 @@ class FakeClient:
     def list(self, *, filter):
         self.filters.append(filter)
         return iter(self.skus)
+
+class FakeNetworkClient:
+    def __init__(self, addresses=()):
+        self.addresses = addresses
+        self.groups = []
+        self.public_ip_addresses = self
+
+    def list(self, resource_group):
+        self.groups.append(resource_group)
+        return iter(self.addresses)
 
 class FingerprintTests(unittest.TestCase):
     def test_matches_ssh_keygen(self):
@@ -159,6 +181,27 @@ class KeypairTests(unittest.TestCase):
         self.assertEqual(data["vm_sizes"], [
             {"name": name, "vcpus": "4", "memory_gib": "16"} for name in ("Standard_B", "Standard_Z")
         ])
+
+    def test_public_ips_are_unused_static_standard_ipv4_in_the_location(self):
+        client = FakeNetworkClient([
+            public_ip("available"),
+            public_ip("attached", attached=True),
+            public_ip("dynamic", allocation="Dynamic"),
+            public_ip("v6", version="IPv6"),
+            public_ip("basic", sku="Basic"),
+            public_ip("zonal", zones=("1",)),
+            public_ip("elsewhere", location="eastus"),
+        ])
+        with mock.patch.object(facts, "make_network_client", return_value=client):
+            data = json.loads(self.run_main(["--public-ips", "--json"], FakeClient()))
+        self.assertEqual(client.groups, ["rg-a"])
+        self.assertEqual(data["public_ips"], [{
+            "name": "available", "ip_address": "203.0.113.10",
+            "location": "westus2", "sku": "Standard", "version": "IPv4",
+            "allocation_method": "Static",
+            "zones": [],
+            "id": "/x/publicIPAddresses/available",
+        }])
 
 if __name__ == "__main__":
     unittest.main()

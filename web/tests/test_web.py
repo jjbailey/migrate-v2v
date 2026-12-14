@@ -100,6 +100,7 @@ class HttpTests(unittest.TestCase):
                                  posted={"AZURE_TARGET_PROJECT": "site"}, user="operator")
         self.assertIn('<label for="AZURE_NO_PUBLIC_IP">Public IP</label>', form)
         self.assertIn('<option value="false" selected>Yes</option><option value="true">No</option>', form)
+        self.assertIn('name="_refresh" value="1"', form)
 
     def test_aws_choices_follow_selected_subnet(self):
         calls = []
@@ -162,6 +163,11 @@ class HttpTests(unittest.TestCase):
                 return {"keypairs": [{"name": "cloud"}]}
             if flags == ("--vm-sizes",):
                 return {"vm_sizes": [{"name": "Standard_D4s_v5", "vcpus": "4", "memory_gib": "16"}]}
+            if flags == ("--public-ips",):
+                return {"public_ips": [{
+                    "name": "operator-pip", "ip_address": "203.0.113.30",
+                    "sku": "Standard", "version": "IPv4",
+                }]}
             self.fail(f"Unexpected lookup {flags}")
 
         with patch.object(app, "targets", return_value=["site"]), \
@@ -171,11 +177,17 @@ class HttpTests(unittest.TestCase):
             form = app.form_html("launch", "azure", "standard", "token", posted=posted)
             self.assertIn('list="choices_AZURE_VM_SIZE"', form)
             self.assertIn('value="Standard_D4s_v5" label="Standard_D4s_v5 · 4 vCPU, 16 GiB"', form)
+            self.assertIn(
+                '<option value="operator-pip">203.0.113.30 · operator-pip, Standard, IPv4</option>',
+                form,
+            )
             form = app.form_html("launch", "azure", "standard", "token",
                                  posted={**posted, "AZURE_VM_SIZE": "Standard_D8s_v5"})
             self.assertIn('name="AZURE_VM_SIZE" type="text" value="Standard_D8s_v5"', form)
 
-            lookup.side_effect = lambda cloud, project, *flags: query(cloud, project, *flags) if flags == ("--keypairs",) else None
+            lookup.side_effect = lambda cloud, project, *flags: (
+                query(cloud, project, *flags) if flags == ("--keypairs",)
+                else {"public_ips": []} if flags == ("--public-ips",) else None)
             fallback = app.form_html("launch", "azure", "standard", "token", posted=posted)
             self.assertNotIn('list="choices_AZURE_VM_SIZE"', fallback)
             self.assertIn("Could not load VM sizes. Enter known values manually.", fallback)

@@ -562,6 +562,7 @@ def validate(mode, cloud, method, posted, *, catalog=None):
                         f"Refresh {F[name].label} choices for the selected network.")
         if cloud == "azure" and values.get("AZURE_NO_PUBLIC_IP") == "true":
             values["AZURE_SSH_SOURCE_PREFIX"] = ""
+            values["AZURE_PUBLIC_IP_NAME"] = ""
         elif cloud == "azure" and not values.get("AZURE_SSH_SOURCE_PREFIX"):
             errors.append(
                 "Allow SSH from is required when assigning a public IP.")
@@ -1380,6 +1381,8 @@ def form_html(mode, cloud, method, token, posted=None, errors=(), user=None, *, 
         suggested = choices.get(name, [])
         if name == "AWS_ELASTIC_IP_ALLOCATION_ID" and suggested:
             options = [("", "Automatically assigned public IP"), *suggested]
+        elif name == "AZURE_PUBLIC_IP_NAME" and suggested:
+            options = [("", "Create a new static Public IP"), *suggested]
         elif name == "GCP_STATIC_ADDRESS" and suggested:
             options = [("", "Automatically assigned external IP"), *suggested]
         if mode == "launch" and name in ("AWS_SECURITY_GROUPS_JSON", "OS_SECURITY_GROUPS_JSON", "OS_SECURITY_GROUP_IDS_JSON"):
@@ -1436,7 +1439,7 @@ def form_html(mode, cloud, method, token, posted=None, errors=(), user=None, *, 
     action = f'/new/{mode}/{cloud}/{method}'
     project_banner = f'<div class="project-banner panel"><span><small>{esc(F[target_key(cloud)].label)}</small><strong>{esc(project)}</strong></span><a href="{action}">Change project</a></div>'
     refresh = '<button class="text-button" type="submit" name="_refresh" value="1" formnovalidate>Update choices</button>' if mode == "launch" and cloud in (
-        "aws", "gcp", "openstack") else ''
+        "aws", "azure", "gcp", "openstack") else ''
     return page(f'{mode.title()} to {cloud_name(cloud)}', f'''<div class="eyebrow">{esc(mode)} / {esc(cloud)} / {esc(method)}</div>
 <div class="page-heading"><div><h1>{esc(mode.title())} · {esc(cloud_name(cloud))}</h1><p>Review the values before adding this operation to the queue.</p></div><a class="back" href="/">← All environments</a></div>
 {project_banner}{error_html}<form class="panel form-panel" method="post" action="{action}">{csrf_input(token)}<div class="fields">{''.join(sections)}</div>

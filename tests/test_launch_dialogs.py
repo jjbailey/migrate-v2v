@@ -88,6 +88,7 @@ elif '--radiolist' in args:
         return answers[min(asked, len(answers) - 1)]
     choices = {
         'Which VM size': os.environ.get('TEST_PICK_VM_SIZE', '_other'),
+        'Which Public IP': os.environ.get('TEST_PICK_PUBLIC_IP', '_new'),
         'Which VM': '_other',
         'Which completed': '_other',
         'Which security groups': security_group_mode() if 'Which security groups' in prompt else None,
@@ -142,6 +143,12 @@ class LaunchDialogTests(unittest.TestCase):
         timeout = stub_bin / "timeout"
         timeout.write_text('''#!/bin/sh
 case "$*" in
+    *azure-project-facts.py*--public-ips*)
+        if [ -n "${TEST_PUBLIC_IPS:-}" ]; then
+            printf '%s\\n' "$TEST_PUBLIC_IPS"
+            exit 0
+        fi
+        ;;
     *azure-project-facts.py*--vm-sizes*)
         if [ -n "${TEST_VM_SIZES:-}" ]; then
             printf '%s\\n' "$TEST_VM_SIZES"
@@ -383,6 +390,18 @@ exit 1
         command = files[0].read_text()
         self.assertIn("export AZURE_NO_PUBLIC_IP='true'", command)
         self.assertIn("export AZURE_SSH_SOURCE_PREFIX=''", command)
+
+    def test_azure_public_ip_picker_passes_the_resource_name(self):
+        addresses = json.dumps({"public_ips": [{
+            "name": "operator-pip", "ip_address": "203.0.113.30",
+            "sku": "Standard", "version": "IPv4",
+        }]})
+        files = self.run_dialog(
+            "azure", TEST_PUBLIC_IPS=addresses,
+            TEST_PICK_PUBLIC_IP="operator-pip")
+        command = files[0].read_text()
+        self.assertIn("export AZURE_PUBLIC_IP_NAME='operator-pip'", command)
+        files[0].unlink()
 
     def test_cancel_stops_before_command_generation(self):
         self.assertEqual(self.run_dialog("gcp", TEST_CANCEL="1"), [])
