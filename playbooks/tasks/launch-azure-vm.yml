@@ -9,8 +9,13 @@
 #
 # Expects: azure_vm_name, azure_boot_image_id_effective,
 # azure_data_snapshot_ids_effective, azure_migration_id_effective,
-# azure_ssh_key_name, and azure_ssh_public_key_raw when
-# azure_ssh_public_key_file is set.
+# azure_os_type_effective, and for Linux azure_ssh_key_name, plus
+# azure_ssh_public_key_raw when azure_ssh_public_key_file is set; for Windows
+# azure_hyper_v_generation_effective.
+#
+# Linux: the VM is created from the boot image and Azure provisions it.
+# Windows: the boot snapshot is copied into <vm>-osdisk, which the VM attaches
+# as it is (see launch-azure-instance.yml).
 
 # The key is resolved first so a missing one stops the launch before any
 # network or disk is created. The resource group is listed and filtered
@@ -19,7 +24,9 @@
   azure.azcollection.azure_rm_sshpublickey_info:
     resource_group: "{{ azure_resource_group }}"
   register: azure_ssh_key_lookup
-  when: azure_ssh_public_key_file | length == 0
+  when:
+    - azure_os_type_effective == 'Linux'
+    - azure_ssh_public_key_file | length == 0
 
 - name: Fail when the Azure SSH public key does not exist
   ansible.builtin.fail:
@@ -31,6 +38,7 @@
       --name {{ azure_ssh_key_name }} --public-key @<path to .pub file>,
       or pass AZURE_SSH_KEY_FILE.
   when:
+    - azure_os_type_effective == 'Linux'
     - azure_ssh_public_key_file | length == 0
     - >-
       azure_ssh_key_lookup.ssh_keys | default([])
@@ -99,6 +107,7 @@
           else (azure_ssh_key_lookup.ssh_keys
                 | selectattr('name', 'equalto', azure_ssh_key_name)
                 | first).public_key) | trim }}
+  when: azure_os_type_effective == 'Linux'
 
 # The VNet listing returns its subnets as well; the subnet info module fails
 # outright on a subnet that does not exist.
@@ -135,9 +144,27 @@
     name: "{{ azure_nsg_name }}"
   register: azure_nsg_info
 
-# The prefix only matters here, where the play writes the SSH rule. An
-# existing NSG keeps its own rules, so a launch into it (or a reused VM)
-# needs no prefix.
+# A Windows guest is reached over RDP. Its source defaults to the SSH one, so
+# the dialog's and web form's single source field covers both.
+- name: Choose the RDP source for a Windows guest
+  ansible.builtin.set_fact:
+    azure_rdp_source_effective: "{{ azure_rdp_source_prefix or azure_ssh_source_prefix }}"
+    # Any inbound Allow rule for 3389 (or every port) counts, whatever its
+    # name or source: the play does not second-guess a rule someone wrote.
+    azure_nsg_has_rdp_rule: >-
+      {{ azure_nsg_info.securitygroups | default([]) | map(attribute='rules') | flatten
+         | selectattr('access', 'equalto', 'Allow') | selectattr('direction', 'equalto', 'Inbound')
+         | selectattr('protocol', 'in', ['Tcp', '*'])
+         | selectattr('destination_port_range', 'in', ['3389', '*'])
+         | list | length > 0
+         or azure_nsg_info.securitygroups | default([]) | map(attribute='rules') | flatten
+         | selectattr('access', 'equalto', 'Allow') | selectattr('direction', 'equalto', 'Inbound')
+         | map(attribute='destination_port_ranges') | select | flatten
+         | select('in', ['3389', '*']) | list | length > 0 }}
+
+# The prefix only matters here, where the play writes the SSH (or RDP) rule.
+# An existing NSG keeps its own rules, so a Linux launch into it (or a reused
+# VM) needs no prefix.
 - name: Require an explicit SSH source before creating the NSG for a public-IP launch
   ansible.builtin.assert:
     that: (azure_no_public_ip | bool) or (azure_ssh_source_prefix | length > 0)
@@ -146,24 +173,72 @@
       this launch would create it with an SSH rule. Set azure_ssh_source_prefix
       (wrapper: AZURE_SSH_SOURCE_PREFIX) to a CIDR or service tag. Use '*' only
       if SSH from anywhere is intended.
-  when: azure_nsg_info.securitygroups | default([]) | length == 0
+  when:
+    - azure_nsg_info.securitygroups | default([]) | length == 0
+    - azure_os_type_effective == 'Linux'
+
+- name: Require an explicit RDP source before creating the NSG for a Windows public-IP launch
+  ansible.builtin.assert:
+    that: (azure_no_public_ip | bool) or (azure_rdp_source_effective | length > 0)
+    fail_msg: >-
+      The network security group {{ azure_nsg_name }} does not exist yet, and
+      this launch would create it with an RDP rule. Set azure_rdp_source_prefix
+      (wrapper: AZURE_RDP_SOURCE_PREFIX) or azure_ssh_source_prefix to a CIDR
+      or service tag. Use '*' only if RDP from anywhere is intended.
+  when:
+    - azure_nsg_info.securitygroups | default([]) | length == 0
+    - azure_os_type_effective == 'Windows'
 
 - name: Create the launch network security group when it is missing
   azure.azcollection.azure_rm_securitygroup:
     resource_group: "{{ azure_resource_group }}"
     name: "{{ azure_nsg_name }}"
     location: "{{ azure_location }}"
-    rules:
-      - name: allow-ssh
-        protocol: Tcp
-        destination_port_range: 22
-        source_address_prefix: "{{ azure_ssh_source_prefix or 'VirtualNetwork' }}"
-        access: Allow
-        priority: 1000
-        direction: Inbound
+    rules: >-
+      {{ [{'name': 'allow-ssh', 'protocol': 'Tcp', 'destination_port_range': 22,
+           'source_address_prefix': azure_ssh_source_prefix or 'VirtualNetwork',
+           'access': 'Allow', 'priority': 1000, 'direction': 'Inbound'}]
+         + ([{'name': 'allow-rdp', 'protocol': 'Tcp', 'destination_port_range': 3389,
+              'source_address_prefix': azure_rdp_source_effective or 'VirtualNetwork',
+              'access': 'Allow', 'priority': 1010, 'direction': 'Inbound'}]
+            if azure_os_type_effective == 'Windows' else []) }}
     tags:
       managed_by: migrate-v2v
   when: azure_nsg_info.securitygroups | default([]) | length == 0
+
+# The NSG is shared by every launch, so its rules are otherwise left alone. A
+# Windows launch that was given an RDP source adds the one rule it needs;
+# purge_rules false keeps every other rule as it is.
+- name: Add an RDP rule to the existing NSG for a Windows guest
+  azure.azcollection.azure_rm_securitygroup:
+    resource_group: "{{ azure_resource_group }}"
+    name: "{{ azure_nsg_name }}"
+    purge_rules: false
+    rules:
+      - name: allow-rdp
+        protocol: Tcp
+        destination_port_range: 3389
+        source_address_prefix: "{{ azure_rdp_source_effective }}"
+        access: Allow
+        priority: 1010
+        direction: Inbound
+  when:
+    - azure_nsg_info.securitygroups | default([]) | length > 0
+    - azure_os_type_effective == 'Windows'
+    - not (azure_nsg_has_rdp_rule | bool)
+    - azure_rdp_source_effective | length > 0
+
+- name: Warn that the existing NSG does not admit RDP
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: network security group {{ azure_nsg_name }} has no inbound
+      rule allowing TCP 3389 and no RDP source was given, so RDP (TCP 3389) to this Windows VM
+      may be blocked. Set AZURE_RDP_SOURCE_PREFIX or add the rule yourself.
+  when:
+    - azure_nsg_info.securitygroups | default([]) | length > 0
+    - azure_os_type_effective == 'Windows'
+    - not (azure_nsg_has_rdp_rule | bool)
+    - azure_rdp_source_effective | length == 0
 
 # Everything from here on is created by this run: the stale-disk checks above
 # stop the launch (or delete the old disks) first, so any <vm>-osdisk and
@@ -269,6 +344,47 @@
         label: "LUN {{ azure_lun }} from {{ azure_snapshot_id | regex_replace('^.*/', '') }}"
       register: azure_data_disks_created
 
+    # azure_rm_manageddisk cannot set the Hyper-V generation, and a Gen2 (UEFI)
+    # VM needs it on its OS disk, so the disk is written through ARM directly.
+    - name: Copy the Windows boot snapshot into the VM's OS disk
+      azure.azcollection.azure_rm_resource:
+        resource_group: "{{ azure_resource_group }}"
+        provider: Compute
+        resource_type: disks
+        resource_name: "{{ azure_vm_name }}-osdisk"
+        api_version: "2024-03-02"
+        idempotency: true
+        body:
+          location: "{{ azure_location }}"
+          sku:
+            name: "{{ azure_os_disk_type }}"
+          tags:
+            MigratedFrom: "{{ vm_name }}"
+            SourceSnapshot: "{{ azure_boot_image_id_effective | regex_replace('^.*/', '') }}"
+          properties:
+            osType: Windows
+            hyperVGeneration: "{{ azure_hyper_v_generation_effective }}"
+            creationData:
+              createOption: Copy
+              sourceResourceId: "{{ azure_boot_image_id_effective }}"
+      register: azure_os_disk_created
+      when: azure_os_type_effective == 'Windows'
+
+    - name: Wait for the Windows OS disk to finish provisioning
+      azure.azcollection.azure_rm_resource_info:
+        resource_group: "{{ azure_resource_group }}"
+        provider: Compute
+        resource_type: disks
+        resource_name: "{{ azure_vm_name }}-osdisk"
+        api_version: "2024-03-02"
+      register: azure_os_disk_info
+      until: >-
+        (azure_os_disk_info.response | default([]) | first | default({})).properties.provisioningState
+        | default('') == 'Succeeded'
+      retries: 60
+      delay: 10
+      when: azure_os_type_effective == 'Windows'
+
     - name: Attach the data disks at LUN 0, 1, ... in manifest order
       ansible.builtin.set_fact:
         azure_data_disk_attachments: >-
@@ -286,16 +402,22 @@
         name: "{{ azure_vm_name }}"
         location: "{{ azure_location }}"
         vm_size: "{{ azure_vm_size }}"
-        image:
-          id: "{{ azure_boot_image_id_effective }}"
-        os_type: Linux
-        os_disk_name: "{{ azure_vm_name }}-osdisk"
-        managed_disk_type: "{{ azure_os_disk_type }}"
-        admin_username: "{{ azure_admin_username }}"
-        ssh_password_enabled: false
-        ssh_public_keys:
-          - path: "/home/{{ azure_admin_username }}/.ssh/authorized_keys"
-            key_data: "{{ azure_ssh_public_key_data }}"
+        os_type: "{{ azure_os_type_effective }}"
+        # Linux: provisioned from the image with the admin user's key.
+        image: "{{ {'id': azure_boot_image_id_effective} if (azure_linux | bool) else omit }}"
+        os_disk_name: "{{ (azure_vm_name ~ '-osdisk') if (azure_linux | bool) else omit }}"
+        managed_disk_type: "{{ azure_os_disk_type if (azure_linux | bool) else omit }}"
+        admin_username: "{{ azure_admin_username if (azure_linux | bool) else omit }}"
+        ssh_password_enabled: "{{ false if (azure_linux | bool) else omit }}"
+        ssh_public_keys: >-
+          {{ [{'path': '/home/' ~ azure_admin_username ~ '/.ssh/authorized_keys',
+               'key_data': azure_ssh_public_key_data}] if (azure_linux | bool) else omit }}
+        # Windows: the specialized OS disk is attached; nothing is provisioned.
+        swap_os_disk: >-
+          {{ omit if (azure_linux | bool) else
+             {'os_disk_id': (azure_os_disk_info.response | first).id} }}
+        license_type: >-
+          {{ azure_license_type if (not (azure_linux | bool) and azure_license_type | length > 0) else omit }}
         network_interface_names:
           - "{{ azure_vm_name }}-nic"
         data_disks: "{{ azure_data_disk_attachments | default([]) }}"
@@ -309,6 +431,8 @@
           MigratedFrom: "{{ vm_name }}"
           SourceMigrationId: "{{ azure_migration_id_effective | default('manual', true) }}"
       register: azure_vm_created
+      vars:
+        azure_linux: "{{ azure_os_type_effective == 'Linux' }}"
 
   rescue:
     - name: Remove the VM this run failed to create
@@ -348,14 +472,15 @@
         {%- endfor -%}
         {{ names }}
       register: azure_failed_launch_disk_cleanup
-      # Azure can report a disk as attached briefly after rejecting the VM
-      # deployment. Retry that transient state before leaving a stale disk
-      # for the next launch; other cleanup errors are reported below.
+      # Azure can report a disk as attached for a while after rejecting the
+      # VM deployment (over a minute after a quota rejection was seen). Retry
+      # that transient state for up to five minutes before leaving a stale
+      # disk for the next launch; other cleanup errors are reported below.
       until: >-
         'being attached to VM' not in
         (azure_failed_launch_disk_cleanup.msg | default(''))
-      retries: 12
-      delay: 5
+      retries: 30
+      delay: 10
       ignore_errors: true
 
     - name: Report managed disks the failed launch could not remove

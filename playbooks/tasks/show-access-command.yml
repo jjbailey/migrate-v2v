@@ -6,7 +6,8 @@
 #
 # Inputs:
 #   ssh_host  public address, or the private one when there is none
-#   ssh_user  SSH login user; empty derives it from ssh_guest_id
+#   ssh_user  SSH login user; empty derives it from ssh_guest_id. Not
+#             shown for a Windows guest, which keeps its own accounts.
 #   ssh_guest_id  source VM's vSphere guest ID (e.g. debian12_64Guest)
 #   ssh_key_name  cloud key pair the instance was launched with, if any
 #   ssh_public_key_file  local .pub file the instance was given, if any
@@ -49,7 +50,9 @@
       {%- if ssh_host | default('', true) | length == 0 -%}
       No IP address was reported for the instance; look it up in the console.
       {%- elif ssh_guest is match('^win') -%}
-      RDP: mstsc /v:{{ ssh_host }} (Windows) or xfreerdp /v:{{ ssh_host }} (Linux)
+      RDP: mstsc /v:{{ ssh_host }} (Windows) or xfreerdp /v:{{ ssh_host }} (Linux).
+      Sign in with an account from the source VM: a migrated Windows guest
+      keeps its own accounts and the launch creates none.
       {%- else -%}
       {%- set key = launch_ssh_private_key | default(ssh_derived_key) -%}
       {%- set login = namespace(user=(ssh_user | default('', true) | string)) -%}

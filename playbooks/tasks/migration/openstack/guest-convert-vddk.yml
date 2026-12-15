@@ -9,7 +9,9 @@
 #
 #   1. stream and convert every pending disk to a staged QCOW2 (uncompressed:
 #      the in-place pass rewrites clusters, so compression waits until after it)
-#   2. run virt-v2v-in-place over the whole disk set, in boot order
+#   2. run virt-v2v-in-place over the whole disk set, in boot order, then
+#      for Windows enable RDP in the boot disk's registry
+#      (bin/prepare-windows-guest.sh; openstack_windows_prepare=false skips it)
 #   3. optionally compress each disk (openstack_convert_compress)
 #
 # The upload loop in import-vddk.yml then runs as usual. Peak staging is the
@@ -86,6 +88,25 @@
       full log {{ migration_run_dir }}/virt-v2v-in-place.log):
       {{ (guest_convert_result.stderr_lines | default([]))[-15:] | join(' | ') }}
   when: guest_convert_result.rc | default(1) != 0
+
+# virt-v2v-in-place leaves Remote Desktop as the guest had it, and the new
+# network lands in Windows's Public profile, where the RDP firewall rules are
+# usually off: the same registry preparation as Azure's makes RDP answer. Like
+# the conversion, it runs before the marker, so a resume redoes both.
+- name: Prepare the converted Windows boot disk for remote access
+  ansible.builtin.command:
+    argv:
+      # Overridable so tests can stand in a fake.
+      - "{{ openstack_windows_prepare_script | default(playbook_dir ~ '/../bin/prepare-windows-guest.sh') }}"
+      - "{{ openstack_staging_dir }}/disk-{{ (openstack_pending_disks | first).index }}.qcow2"
+      - qcow2
+  environment:
+    LIBGUESTFS_BACKEND: direct
+    LIBGUESTFS_PATH: "{{ openstack_libguestfs_path | default(artifact_root ~ '/libguestfs-appliance') }}"
+  changed_when: true
+  when:
+    - openstack_guest_is_windows | bool
+    - openstack_windows_prepare | default(true) | bool
 
 - name: Record that this run's disks are guest-converted
   ansible.builtin.copy:

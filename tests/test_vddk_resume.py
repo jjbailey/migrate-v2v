@@ -362,6 +362,82 @@ class ImportResumeOpenStack(ResumeTestCase):
         self.assertIn(["delete", f"{PREFIX}-disk-0"], self.glance()["calls"])
         self.assertEqual(self.glance()["images"], {})
 
+# Stands in for virt-v2v-in-place and bin/prepare-windows-guest.sh: each
+# appends its argv to the file FAKE_GUEST_CALLS names.
+GUEST_CALL_STUB = r"""#!/bin/sh
+printf '%s\n' "$(basename "$0") $*" >> "$FAKE_GUEST_CALLS"
+"""
+
+@unittest.skipUnless(shutil.which("nbdkit") and shutil.which("qemu-img"),
+                     "needs nbdkit and qemu-img")
+class GuestConvertOpenStack(ResumeTestCase):
+    """guest-convert-vddk.yml: what runs after virt-v2v-in-place."""
+
+    # ImportResumeOpenStack's scaffolding, without running its tests again.
+    import_disks = ImportResumeOpenStack.import_disks
+
+    def setUp(self):
+        super().setUp()
+        self.disks = []
+        for index in (0, 1):
+            raw = self.tmp / f"disk{index}.raw"
+            raw.write_bytes(bytes([0xA0 + index]) * 1024 * 1024)
+            self.disks.append({"index": index, "path": str(raw)})
+        (self.sockets / "run").mkdir()
+        self.calls = self.tmp / "guest-calls"
+        # Their own directory: self.bin also holds the nbdkit stub, which
+        # must not shadow the real one these conversions use.
+        self.guest_bin = self.tmp / "guest-bin"
+        self.guest_bin.mkdir()
+        for name, text in (("virt-v2v-in-place", GUEST_CALL_STUB),
+                           ("prepare-windows-guest", GUEST_CALL_STUB),
+                           # rhsrvany counts as installed: nothing needs sudo.
+                           ("dpkg-query", "#!/bin/sh\nprintf 'install ok installed'\n")):
+            (self.guest_bin / name).write_text(text)
+            (self.guest_bin / name).chmod(0o755)
+        self.preparer = self.guest_bin / "prepare-windows-guest"
+        self.virtio_win = self.tmp / "virtio-win.iso"
+        self.virtio_win.write_bytes(b"")
+
+    def environment(self, **extra):
+        return super().environment(
+            PATH=f"{self.guest_bin}:{os.environ['PATH']}", FAKE_GUEST_CALLS=str(self.calls),
+            **extra)
+
+    def convert(self, guest_id, **overrides):
+        self.disks_manifest = {"disks": self.disks, "source_firmware": "bios",
+                               "source_guest_id": guest_id}
+        return self.import_disks(
+            resume=False, artifact_manifest=self.disks_manifest,
+            openstack_guest_convert=True, openstack_guest_convert_args=[],
+            openstack_virtio_win=str(self.virtio_win),
+            openstack_virtio_win_default_path=str(self.tmp / "default-virtio-win.iso"),
+            openstack_libguestfs_path=str(self.tmp / "appliance"), artifact_root=str(self.tmp),
+            openstack_windows_prepare_script=str(self.preparer),
+            vm_name="my-vm", **overrides)
+
+    def guest_calls(self):
+        return self.calls.read_text().splitlines() if self.calls.exists() else []
+
+    def test_a_windows_boot_disk_is_prepared_after_conversion(self):
+        played = self.convert("windows9_64Guest")
+        self.assertEqual(played.returncode, 0, played.stdout + played.stderr)
+        calls = self.guest_calls()
+        self.assertEqual(len(calls), 2, calls)
+        self.assertTrue(calls[0].startswith("virt-v2v-in-place -i disk "), calls)
+        self.assertEqual(calls[1], f"prepare-windows-guest {self.staging}/disk-0.qcow2 qcow2")
+        self.assertEqual(len(self.uploads(f"{PREFIX}-disk-0")), 1)
+
+    def test_windows_preparation_can_be_turned_off(self):
+        played = self.convert("windows9_64Guest", openstack_windows_prepare=False)
+        self.assertEqual(played.returncode, 0, played.stdout + played.stderr)
+        self.assertEqual([call.split()[0] for call in self.guest_calls()], ["virt-v2v-in-place"])
+
+    def test_a_linux_guest_is_not_prepared(self):
+        played = self.convert("debian12_64Guest")
+        self.assertEqual(played.returncode, 0, played.stdout + played.stderr)
+        self.assertEqual([call.split()[0] for call in self.guest_calls()], ["virt-v2v-in-place"])
+
 class ResumeChecks:
     """resume-vddk.yml: what a resume needs from the manifest and the VM.
 

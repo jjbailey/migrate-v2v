@@ -3,8 +3,9 @@
 # vim: set tabstop=2 shiftwidth=2 expandtab:
 
 # Collect one disk's conversion, start the next disk's conversion, then stage
-# this disk's VHD as a page blob and register it: a managed image for the boot
-# disk, a managed snapshot for a data disk (see import.yml). Conversions read
+# this disk's VHD as a page blob and register it: a managed image for a Linux
+# boot disk, a managed snapshot for a Windows boot disk or a data disk
+# (azure_disk.kind; see import.yml). Conversions read
 # the exported VMDK (convert-disk.yml) or, for the datastore-direct method,
 # stream the disk from the source VM (convert-disk-vddk.yml). Starting the
 # next conversion before this upload is what overlaps the two; see import.yml
@@ -48,21 +49,88 @@
 
 - name: Stage and register this disk
   block:
-    - name: Upload this disk's VHD to Azure Blob Storage
-      # Page-blob upload skips all-zero pages, so only the used blocks travel,
-      # and force replaces any partial blob an earlier attempt left behind.
-      # A named page blob can contain incomplete data after an interrupted
-      # upload, so every disk still needing import is uploaded again. The
-      # module creates the container when missing.
+    # Before the upload, on the local VHD: a specialized Windows guest on
+    # Azure is unreachable unless RDP is already on and its firewall rules
+    # cover the Public profile (see bin/prepare-windows-guest.sh). Inside the
+    # block so a failure still removes the VHD; a resume converts it again.
+    - name: Prepare the Windows boot disk for Azure
+      ansible.builtin.command:
+        argv:
+          # Overridable so tests can stand in a fake.
+          - "{{ azure_windows_prepare_script | default(playbook_dir ~ '/../bin/prepare-windows-guest.sh') }}"
+          - "{{ azure_staging_dir }}/{{ azure_disk.vhd }}"
+          - raw
+      # Direct backend: no libvirtd. The fixed appliance comes from
+      # windows-prepare-setup.yml.
+      environment:
+        LIBGUESTFS_BACKEND: direct
+        LIBGUESTFS_PATH: "{{ azure_libguestfs_path }}"
+      register: azure_windows_prepared
+      changed_when: true
+      when:
+        - azure_disk.is_boot
+        - azure_os_type == 'Windows'
+        - azure_windows_prepare | default(true) | bool
+
+    # bin/upload-page-blob.py, not azure_rm_storageblob: the module chains
+    # every page write on the previous write's ETag, so one retried write on a
+    # long upload fails the whole disk with ConditionNotMet (see the script).
+    # The script reads the service principal from a 0600 file, so the secret
+    # stays out of ps and out of this task's logged arguments.
+    - name: Create a private file for the upload credentials
+      ansible.builtin.tempfile:
+        state: file
+        prefix: .azure-upload.
+        suffix: .json
+      register: azure_upload_credentials
+
+    - name: Write the upload credentials
+      ansible.builtin.copy:
+        content: >-
+          {{ {'tenant': azure_module_defaults.tenant | default(''),
+              'client_id': azure_module_defaults.client_id | default(''),
+              'secret': azure_module_defaults.secret | default(''),
+              'subscription_id': azure_module_defaults.subscription_id | default('')} | to_json }}
+        dest: "{{ azure_upload_credentials.path }}"
+        mode: "0600"
+      no_log: true
+
+    # The module created the container when missing; this keeps that.
+    - name: Ensure the staging container exists
       azure.azcollection.azure_rm_storageblob:
         resource_group: "{{ azure_resource_group }}"
         storage_account_name: "{{ azure_storage_account }}"
         container: "{{ azure_storage_container }}"
-        blob: "{{ azure_disk.blob }}"
-        blob_type: page
-        src: "{{ azure_staging_dir }}/{{ azure_disk.vhd }}"
-        force: true
+        state: present
+
+    - name: Upload this disk's VHD to Azure Blob Storage
+      # Only pages holding data travel, and the blob is created afresh, which
+      # replaces any partial blob an earlier attempt left behind. A named page
+      # blob can contain incomplete data after an interrupted upload, so every
+      # disk still needing import is uploaded again.
+      ansible.builtin.command:
+        argv:
+          - python3
+          # Overridable so tests can stand in a fake uploader.
+          - "{{ azure_page_blob_uploader | default(playbook_dir ~ '/../bin/upload-page-blob.py') }}"
+          - --credentials
+          - "{{ azure_upload_credentials.path }}"
+          - --resource-group
+          - "{{ azure_resource_group }}"
+          - --account
+          - "{{ azure_storage_account }}"
+          - --account-url
+          - "{{ azure_blob_endpoint }}"
+          - --container
+          - "{{ azure_storage_container }}"
+          - --blob
+          - "{{ azure_disk.blob }}"
+          - --src
+          - "{{ azure_staging_dir }}/{{ azure_disk.vhd }}"
+          - --workers
+          - "{{ azure_upload_workers | default(8) | string }}"
       register: azure_vhd_upload
+      changed_when: true
 
     - name: Delete an existing image of this name on a resume or when replacement is enabled
       # The name carries the run ID, so on a resume this is the run's own
@@ -72,7 +140,7 @@
         name: "{{ azure_disk.resource }}"
         state: absent
       when:
-        - azure_disk.is_boot
+        - azure_disk.kind == 'image'
         - azure_disk.resource in azure_existing_image_names
         - azure_disk.resource not in azure_reused_image_names
         # A resume's names are its own run's (see import.yml).
@@ -84,7 +152,7 @@
         name: "{{ azure_disk.resource }}"
         state: absent
       when:
-        - not azure_disk.is_boot
+        - azure_disk.kind == 'snapshot'
         - azure_disk.resource in azure_existing_snapshot_names
         - azure_disk.resource not in azure_reused_snapshot_names
         # A resume's names are its own run's (see import.yml).
@@ -96,9 +164,9 @@
     - name: Track the image or snapshot this import will create
       ansible.builtin.set_fact:
         azure_created_image_names: >-
-          {{ azure_created_image_names + ([azure_disk.resource] if azure_disk.is_boot else []) }}
+          {{ azure_created_image_names + ([azure_disk.resource] if azure_disk.kind == 'image' else []) }}
         azure_created_snapshot_names: >-
-          {{ azure_created_snapshot_names + ([] if azure_disk.is_boot else [azure_disk.resource]) }}
+          {{ azure_created_snapshot_names + ([azure_disk.resource] if azure_disk.kind == 'snapshot' else []) }}
 
     - name: Create the boot disk's managed image from the staged VHD
       azure.azcollection.azure_rm_image:
@@ -112,7 +180,7 @@
           name: "{{ azure_disk.resource }}"
           migration-run: "{{ migration_run_id }}"
         state: present
-      when: azure_disk.is_boot
+      when: azure_disk.kind == 'image'
 
     - name: Wait for the managed image to finish provisioning
       azure.azcollection.azure_rm_image_info:
@@ -128,15 +196,18 @@
         azure_created_entry | length > 0 and
         (azure_created_entry | first).provisioning_state == 'Succeeded'
       changed_when: false
-      when: azure_disk.is_boot
+      when: azure_disk.kind == 'image'
 
     # The snapshot holds its own copy of the data once its import succeeds,
-    # so the staged blob can go like the boot disk's.
-    - name: Import a data disk's staged VHD as a managed snapshot
+    # so the staged blob can go like a boot image's. A Windows boot snapshot
+    # records its OS type; launch-azure-vm.yml sets it on the OS disk again,
+    # with the Hyper-V generation, which this module cannot set.
+    - name: Import a staged VHD as a managed snapshot
       azure.azcollection.azure_rm_snapshot:
         resource_group: "{{ azure_resource_group }}"
         name: "{{ azure_disk.resource }}"
         location: "{{ azure_location }}"
+        os_type: "{{ azure_os_type if azure_disk.is_boot else omit }}"
         sku:
           name: Standard_LRS
         creation_data:
@@ -146,9 +217,9 @@
           name: "{{ azure_disk.resource }}"
           migration-run: "{{ migration_run_id }}"
         state: present
-      when: not azure_disk.is_boot
+      when: azure_disk.kind == 'snapshot'
 
-    - name: Wait for the data snapshot to finish provisioning
+    - name: Wait for the snapshot to finish provisioning
       azure.azcollection.azure_rm_snapshot_info:
         resource_group: "{{ azure_resource_group }}"
         name: "{{ azure_disk.resource }}"
@@ -159,9 +230,16 @@
         azure_created_snapshot_info.state | default([]) | length > 0 and
         (azure_created_snapshot_info.state | first).properties.provisioningState | default('') == 'Succeeded'
       changed_when: false
-      when: not azure_disk.is_boot
+      when: azure_disk.kind == 'snapshot'
 
   always:
+    - name: Remove the upload credentials file
+      ansible.builtin.file:
+        path: "{{ azure_upload_credentials.path }}"
+        state: absent
+      when: azure_upload_credentials.path is defined
+      failed_when: false
+
     # Only this disk's files: the disk converted by the lookahead above is
     # still needed by the next iteration. A resume re-converts any disk whose
     # VHD was removed here, so nothing durable is lost.

@@ -149,7 +149,7 @@ fi
 if [ "$AZURE_NO_PUBLIC_IP" = true ] ; then
     AZURE_SSH_SOURCE_PREFIX=""
 else
-    AZURE_SSH_SOURCE_PREFIX=$(input_required "Allow SSH from (CIDR, IP, service tag, or * for anywhere).\nOnly used if the NSG is created now; an existing NSG keeps its own rules. * allows SSH from anywhere:" "${AZURE_SSH_SOURCE_PREFIX:-}" "Enter a restricted source or explicitly enter * to allow SSH from anywhere.") || abort
+    AZURE_SSH_SOURCE_PREFIX=$(input_required "Allow SSH from (CIDR, IP, service tag, or * for anywhere).\nOnly used if the NSG is created now; an existing NSG keeps its own rules.\nFor a Windows guest it also admits RDP, even into an existing NSG that has no RDP rule. * allows anywhere:" "${AZURE_SSH_SOURCE_PREFIX:-}" "Enter a restricted source or explicitly enter * to allow SSH from anywhere.") || abort
 fi
 
 AZURE_ADMIN_USERNAME=$(input_required "Admin user cloud-init creates:" "${AZURE_ADMIN_USERNAME:-azureuser}" "The admin user cannot be empty.") || abort

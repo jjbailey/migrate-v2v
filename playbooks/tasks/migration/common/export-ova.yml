@@ -126,8 +126,8 @@
   ansible.builtin.include_tasks: ../openstack/guest-convert-required-vddk.yml
   when: migration_target == 'openstack'
 
-- name: Refuse a Windows guest for Azure
-  ansible.builtin.include_tasks: ../azure/refuse-windows.yml
+- name: Set up the Windows guest preparation for Azure
+  ansible.builtin.include_tasks: ../azure/windows-prepare-setup.yml
   when: migration_target == 'azure'
 
 - name: Mark the snapshot for best-effort cleanup

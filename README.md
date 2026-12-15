@@ -133,8 +133,9 @@ the same path so artifacts remain available for resume.
   `qemu-img`, and the Python AWS/vSphere libraries. The `gcloud` and `aws`
   CLIs stage the large disk artifacts because both upload in parallel chunks
   and resume a failed part, which the collections' upload modules do not.
-  Azure stages through the collection's page-blob upload, which skips
-  all-zero pages, so it needs no CLI. The control host also needs the Python
+  Azure stages through `bin/upload-page-blob.py` (the Azure Python SDK),
+  which writes only pages holding data, in parallel, and retries each page
+  write on its own, so it needs no CLI. The control host also needs the Python
   dependencies used by the installed collections, including `boto3`,
   `pyVmomi`, `openstacksdk`, `google-auth`, `requests`, `PyYAML`, and - for
   Azure - the `azure.azcollection` SDK requirements listed in its own
@@ -386,12 +387,12 @@ Before a full migration, run the same source and destination checks without
 creating a snapshot or exporting disks by setting `PREFLIGHT_ONLY=true` on a
 wrapper, choosing **Preflight only** in a dialog or web form, or passing
 `-e preflight_only=true` to a playbook. For a new run (not a resume or
-discard, which may run after the source VM is gone) the check also estimates local artifact
-space from the source disks' provisioned capacity (see `bin/check-artifact-space.py`)
-and warns when that estimate
-is larger than the available space. Thin disks can make this estimate high;
-review it as guidance. Preflight can still install missing command-line tools
-that the selected workflow requires.
+discard, which may run after the source VM is gone) the check also estimates
+local artifact space from the source disks' provisioned capacity (see
+`bin/check-artifact-space.py`) and warns when that estimate is larger than
+the available space. Thin disks can make this estimate high; review it as
+guidance. Preflight can still install missing command-line tools that the
+selected workflow requires.
 
 ```bash
 PREFLIGHT_ONLY=true ./bin/migrate-openstack-vm.sh \
@@ -412,11 +413,11 @@ those accounts must be allowed to do.
 
 These playbooks do not create accounts or grant access. Credentials in the
 vaults under `/work/migrate-v2v/vaults/` by default must already be allowed to
-do what that stage needs. The lists below describe the operations the
-playbooks perform, as a starting point for your
-administrator; they are not a tested minimal policy, so tighten or adjust them
-for your environment. Migration and launch can use different credentials, and
-the AWS bootstrap is a one-time administrative step.
+do what that stage needs. The lists below describe the operations the playbooks
+perform, as a starting point for your administrator; they are not a tested
+minimal policy, so tighten or adjust them for your environment. Migration
+and launch can use different credentials, and the AWS bootstrap is a one-time
+administrative step.
 
 - **vCenter** (`vcenter_username`): read access to the inventory and the
   source VM's datastore; permission to create and remove a snapshot on the VM
@@ -827,12 +828,12 @@ temporary automatic public address, revalidates that the Elastic IP is still
 available, and associates it after the instance starts. Leave the field blank
 for the original automatic-public-IP behavior.
 
-`bin/launch-aws-instance.sh` passes `AWS_KEY_NAME` as the EC2
-key pair and defaults it to `cloud`, which must exist in the region. Set it to
-the key pair you use, or set `AWS_KEY_NAME=` to omit one. The playbook's
-`key_name` has no default. The wrapper also reads `AWS_TARGET_PROJECT` (vault
-project or account), `AWS_INSTANCE_TYPE`, `AWS_SUBNET_ID`, and
-`AWS_SECURITY_GROUPS_JSON` (default `["default"]`). Launch also accepts `extra_tags`.
+`bin/launch-aws-instance.sh` passes `AWS_KEY_NAME` as the EC2 key pair and
+defaults it to `cloud`, which must exist in the region. Set it to the key
+pair you use, or set `AWS_KEY_NAME=` to omit one. The playbook's `key_name`
+has no default. The wrapper also reads `AWS_TARGET_PROJECT` (vault project or
+account), `AWS_INSTANCE_TYPE`, `AWS_SUBNET_ID`, and `AWS_SECURITY_GROUPS_JSON`
+(default `["default"]`). Launch also accepts `extra_tags`.
 
 ### Azure
 
@@ -858,8 +859,12 @@ images and snapshots:
    it is, after a region check, because Azure only creates an image from a
    VHD in the same region. The blob container (`azure_storage_container`,
    default `migrate-v2v-images`, overridable per vault entry) is created by
-   the first upload. The VHD uploads as a page blob, which skips all-zero
-   pages, so only the used blocks travel.
+   the first upload. The VHD uploads as a page blob through
+   `bin/upload-page-blob.py`, which skips all-zero pages, so only the used
+   blocks travel. It sends 8 page writes at a time (`-e
+azure_upload_workers=N`) and retries each one on its own; the
+   collection's upload chained every write on the last one's ETag, so a single
+   retried write on a long upload failed the disk with `ConditionNotMet`.
 4. Each disk is registered as `<vm>-migration-<run id>-disk-<n>`: the first
    as a managed image (the boot image), the rest as managed snapshots,
    imported from the staged blob. Azure cannot create a managed disk from a
@@ -913,13 +918,24 @@ VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub ./bin/launch-azure-instance.sh
   attached at LUN `n-1`, so several launches of one migration never share a
   disk.
 
-- The images are generalized, so Azure provisions the VM: cloud-init with the
-  Azure datasource creates `AZURE_ADMIN_USERNAME` (default `azureuser`) with
-  an SSH key, which every launch needs. A guest without it fails with
+- A Linux boot image is generalized, so Azure provisions the VM: cloud-init
+  with the Azure datasource creates `AZURE_ADMIN_USERNAME` (default
+  `azureuser`) with an SSH key, which every Linux launch needs. A guest without it fails with
   `OSProvisioningTimedOut`. The VM can reach `PowerState/running` while Azure
   still reports `provisioningState=Creating`; the launch task waits for Azure's
   provisioning state before it records the deployment. Migration does not
   install or configure cloud-init in the source guest.
+
+- A Windows guest's boot disk is migrated as a snapshot of the specialized
+  (not sysprepped) OS disk. The launch copies it into `<vm>-osdisk` and
+  attaches it, so nothing is provisioned and no SSH key is needed: sign in
+  over RDP with the guest's own accounts. The source prefix below also admits
+  RDP (`AZURE_RDP_SOURCE_PREFIX` overrides it), and `AZURE_LICENSE_TYPE`
+  (`Windows_Server` or `Windows_Client`) sets the licence benefit. Before
+  upload the migration enables Remote Desktop and its firewall rules for
+  every profile and disables VMware Tools in the disk's registry (libguestfs,
+  as for OpenStack); see
+  [doc/windows.md](doc/windows.md#azure).
 
 - Like the AWS and OpenStack key pairs, the key is an Azure SSH public key
   resource, `AZURE_SSH_KEY_NAME` (default `cloud`), in the vault's resource
@@ -969,18 +985,18 @@ VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub ./bin/launch-azure-instance.sh
 
 #### GCP Migration
 
-`playbooks/migrate-gcp-vm.yml` exports the VM as an OVF package, uploads its
-VMDKs to Cloud Storage, and imports each disk through Migrate to Virtual
-Machines. The boot disk receives guest OS adaptation; data disks skip it.
-Before creating a snapshot or exporting, preflight verifies that the configured
-Cloud Storage staging bucket is accessible. The bucket must already exist; the
-workflow does not create it.
-Check the [supported guest OS list](https://docs.cloud.google.com/migrate/virtual-machines/docs/5.0/discover/supported-os-versions)
-before migrating. GCP starts imports for all disks before waiting for them, so
-total import time is the slowest disk instead of the sum of all of them. The guest must be
-on Google's supported list because M2VM adapts the boot disk for Compute
-Engine. Image names embed the run ID and are truncated to Compute Engine's
-63-character limit. The staged VMDKs live at
+`playbooks/migrate-gcp-vm.yml` exports the VM as an OVF package, uploads
+its VMDKs to Cloud Storage, and imports each disk through Migrate to
+Virtual Machines. The boot disk receives guest OS adaptation; data disks
+skip it. Before creating a snapshot or exporting, preflight verifies that
+the configured Cloud Storage staging bucket is accessible. The bucket must
+already exist; the workflow does not create it. Check the [supported guest OS
+list](https://docs.cloud.google.com/migrate/virtual-machines/docs/5.0/discover/supported-os-versions)
+before migrating. GCP starts imports for all disks before waiting for
+them, so total import time is the slowest disk instead of the sum of all
+of them. The guest must be on Google's supported list because M2VM adapts
+the boot disk for Compute Engine. Image names embed the run ID and are
+truncated to Compute Engine's 63-character limit. The staged VMDKs live at
 `gs://<gcs_bucket>/migrate-v2v/<run-id>/` and are deleted after success or
 retained for debugging after failure. Existing same-named images are replaced
 by default (`gcp_replace_existing_image=true`).
@@ -1014,26 +1030,26 @@ the data images.
 GCP uses the selected VPC network and subnet. It has no named key-pair
 resource: project or instance `ssh-keys` metadata supplies access. Migrated
 images do not have `google-guest-agent`, so use ordinary `ssh` with an
-inherited key; `gcloud compute ssh` and the Console's temporary-key flow
-depend on that agent. A failed launch deletes the data disks it created
-(disks an earlier attempt left and this one reused are kept, so a retry can use
-them again). A launch retry reuses an instance only when its metadata
-identifies the same VM and migration and its disks come from the selected
-images. Launch accepts `gcp_disk_type` and network and tag options.
-The wrapper reads `GCP_TARGET_PROJECT`, `GCP_ZONE`, `GCP_MACHINE_TYPE`,
-`GCP_NETWORK` (default `default`), `GCP_SUBNETWORK`, `GCP_STATIC_ADDRESS`, and
-`GCP_TAGS_JSON` (a JSON array of network tags). The launch forms list unused
-regional static external IPv4 addresses for the selected zone. They display
-the IP address but pass the address resource name to GCP. Leave
-`GCP_STATIC_ADDRESS` blank to receive an ephemeral external address.
-Set `GCP_NO_ADDRESS=true` to create an instance without an external IP. With an
-external IP, the launch warns when a firewall rule on the network admits SSH
-from `0.0.0.0/0` to the instance (the `default` network's `default-allow-ssh`
-does): the migrated guest keeps its source credentials. The
-clean-controller test launched `gcp-controller-test-ubuntu26041` as an
-`e2-standard-2` in `us-central1-a` this way; its private IP was `10.128.0.17`,
-and the serial console reached the Ubuntu login prompt. SSH was not tested from
-the controller because the instance has no external IP.
+inherited key; `gcloud compute ssh` and the Console's temporary-key flow depend
+on that agent. A failed launch deletes the data disks it created (disks an
+earlier attempt left and this one reused are kept, so a retry can use them
+again). A launch retry reuses an instance only when its metadata identifies
+the same VM and migration and its disks come from the selected images. Launch
+accepts `gcp_disk_type` and network and tag options. The wrapper reads
+`GCP_TARGET_PROJECT`, `GCP_ZONE`, `GCP_MACHINE_TYPE`, `GCP_NETWORK` (default
+`default`), `GCP_SUBNETWORK`, `GCP_STATIC_ADDRESS`, and `GCP_TAGS_JSON`
+(a JSON array of network tags). The launch forms list unused regional
+static external IPv4 addresses for the selected zone. They display the IP
+address but pass the address resource name to GCP. Leave `GCP_STATIC_ADDRESS`
+blank to receive an ephemeral external address. Set `GCP_NO_ADDRESS=true`
+to create an instance without an external IP. With an external IP, the launch
+warns when a firewall rule on the network admits SSH from `0.0.0.0/0` to the
+instance (the `default` network's `default-allow-ssh` does): the migrated
+guest keeps its source credentials. The clean-controller test launched
+`gcp-controller-test-ubuntu26041` as an `e2-standard-2` in `us-central1-a`
+this way; its private IP was `10.128.0.17`, and the serial console reached
+the Ubuntu login prompt. SSH was not tested from the controller because the
+instance has no external IP.
 
 #### GCP SSH Access
 
@@ -1056,33 +1072,32 @@ gcloud compute project-info add-metadata --project=my-project \
 rm -f "$keys"
 ```
 
-Keep `.flatten()`: without it `value()` prints the key list as one
-Python-style `['...\n...']` string, and writing that back replaces every
-project key, including the `cloudinit:` entry, with an unusable value. The
-`grep -q .` guard stops when no existing keys were read (a failed or
-mistyped `describe`). Only if the project genuinely has no `ssh-keys` yet,
-write the new `cloudinit:` line to the file yourself and run just the
-`add-metadata` step.
+Keep `.flatten()`: without it `value()` prints the key list as one Python-style
+`['...\n...']` string, and writing that back replaces every project key,
+including the `cloudinit:` entry, with an unusable value. The `grep -q .` guard
+stops when no existing keys were read (a failed or mistyped `describe`). Only
+if the project genuinely has no `ssh-keys` yet, write the new `cloudinit:`
+line to the file yourself and run just the `add-metadata` step.
 
-The `cloudinit:` prefix is required. cloud-init's GCE datasource accepts only
-`cloudinit` or the image's own default user (`debian`, `ubuntu`) and **silently
-discards every other prefix**, including `root`, leaving an empty
-`authorized_keys` with no error anywhere but the serial console. Entries for
-real usernames are honored only by `google-guest-agent`, which migrated images
-do not have. Where the image sets `disable_root: false`, cloud-init applies the
-key to both the image's default user and `root`.
+The `cloudinit:` prefix is required. cloud-init's GCE datasource accepts
+only `cloudinit` or the image's own default user (`debian`, `ubuntu`) and
+**silently discards every other prefix**, including `root`, leaving an empty
+`authorized_keys` with no error anywhere but the serial console. Entries
+for real usernames are honored only by `google-guest-agent`, which migrated
+images do not have. Where the image sets `disable_root: false`, cloud-init
+applies the key to both the image's default user and `root`.
 
 To add an extra key for a single launch, set `gcp_ssh_public_key_file`
 (wrapper: `GCP_SSH_KEY_FILE`) to a public key file. It is injected as instance
-`ssh-keys` metadata and cloud-init merges it with the inherited project keys
-rather than replacing them. `gcp_ssh_user` (wrapper: `GCP_SSH_USER`) sets its
-prefix and defaults to `cloudinit`.
+`ssh-keys` metadata and cloud-init merges it with the inherited project
+keys rather than replacing them. `gcp_ssh_user` (wrapper: `GCP_SSH_USER`)
+sets its prefix and defaults to `cloudinit`.
 
 Keys are applied by cloud-init's `cc_ssh` module, whose frequency is
 `PER_INSTANCE`. Changing project or instance metadata therefore has no effect
-on an already-launched instance, and neither does a reboot or `instances reset`:
-the instance ID is unchanged, so the module does not re-run. To change an
-instance's keys, delete and relaunch it.
+on an already-launched instance, and neither does a reboot or `instances
+reset`: the instance ID is unchanged, so the module does not re-run. To
+change an instance's keys, delete and relaunch it.
 
 ### OpenStack
 
@@ -1135,8 +1150,8 @@ flat disks with no existing snapshots, and cannot read a powered-on VM on VMFS,
 whose disks ESXi locks. On a slow upload
 link, `COMPRESS=true` compresses the QCOW2 images as they are written, which
 cut the upload by more than half in testing. `GUEST_CONVERT=true` runs
-`virt-v2v-in-place` on the disks first (virtio drivers, VMware tools removal),
-which Windows guests need (`VIRTIO_WIN=<virtio-win ISO or directory>`; see
+`virt-v2v-in-place` on the disks first (virtio drivers, VMware tools removal,
+and for Windows RDP enabled for every firewall profile), which Windows guests need (`VIRTIO_WIN=<virtio-win ISO or directory>`; see
 [doc/windows.md](doc/windows.md)); it
 converts every disk before uploading any. See
 [doc/datastore-direct.md](doc/datastore-direct.md#guest-conversion-virt-v2v-in-place).
@@ -1165,9 +1180,9 @@ Linux: the stream bookkeeping reads `/proc` and relies on POSIX signals. See
 [doc/datastore-direct.md](doc/datastore-direct.md) for how it works, installing
 the `vddk` backend, the limits, and what was tested.
 
-Datastore-direct resume has been exercised against a real vCenter for an
-OpenStack target with the `vddk` backend; the `curl` backend, Azure, and
-multi-disk partial uploads have only stub-based tests. See
+Datastore-direct failure handling and resume have been tested against a real
+vCenter for both of its targets, OpenStack and Azure, with both backends and
+for a multi-disk run that failed part way through its uploads. See
 [Resume and Discard](#resume-and-discard) and the guide's tested section.
 
 #### Staging CentOS 7 Guests for OpenStack
@@ -1354,22 +1369,21 @@ The wrapper exposes the same user-data and config-drive knobs via
 `OS_USER_DATA`, and `OS_CONFIG_DRIVE`.
 
 MAC preservation is opt-in. Set `openstack_preserve_mac=true` to create
-Neutron ports using the source VMware MAC addresses recorded in the migration
-manifest. The source MAC must be free on the target network, and the launch
-must have permission to create ports with explicit MAC addresses. Supply
-security-group names through `openstack_security_groups` (or
-`OS_SECURITY_GROUPS_JSON`); the launcher resolves unambiguous names to
+Neutron ports using the source VMware MAC addresses recorded in the
+migration manifest. The source MAC must be free on the target network,
+and the launch must have permission to create ports with explicit MAC
+addresses. Supply security-group names through `openstack_security_groups`
+(or `OS_SECURITY_GROUPS_JSON`); the launcher resolves unambiguous names to
 IDs before creating the ports. UUIDs can also be supplied directly through
-`openstack_security_group_ids` or `OS_SECURITY_GROUP_IDS_JSON`. When
-MACs or fixed IPs are requested, at least one security group must be supplied
+`openstack_security_group_ids` or `OS_SECURITY_GROUP_IDS_JSON`. When MACs
+or fixed IPs are requested, at least one security group must be supplied
 because the group is applied while the port is created. The source VM should
 be powered off, or otherwise absent from the target L2 domain, before its MAC
-is reused.
-The wrapper exposes this as `OS_PRESERVE_MAC=true`. An optional
-`openstack_mac_addresses` list (or `OS_MAC_ADDRESSES_JSON`) can override
-the catalog MACs when an operator needs to provide replacement values. This is
-also useful for launches from older migration catalog entries that do not yet
-contain source MAC metadata; a new migration run is otherwise required.
+is reused. The wrapper exposes this as `OS_PRESERVE_MAC=true`. An optional
+`openstack_mac_addresses` list (or `OS_MAC_ADDRESSES_JSON`) can override the
+catalog MACs when an operator needs to provide replacement values. This is
+also useful for launches from older migration catalog entries that do not
+yet contain source MAC metadata; a new migration run is otherwise required.
 
 For example:
 
@@ -1381,14 +1395,12 @@ VM_NAME=my-vm \
   ./bin/launch-openstack-instance.sh
 ```
 
-Fixed IPs are independent of MAC preservation. Set
-`openstack_fixed_ips` to one IP per NIC to create ports with requested fixed
-addresses; Neutron will still choose the MAC unless
-`openstack_preserve_mac=true` is also set. The requested fixed IP must be
-available on the selected network and is not discovered automatically from the
-VMware guest. The wrapper accepts fixed IPs through
-`OS_FIXED_IPS_JSON`; set `OS_AUTO_IP=false` when no floating IP
-is wanted:
+Fixed IPs are independent of MAC preservation. Set `openstack_fixed_ips` to one
+IP per NIC to create ports with requested fixed addresses; Neutron will still
+choose the MAC unless `openstack_preserve_mac=true` is also set. The requested
+fixed IP must be available on the selected network and is not discovered
+automatically from the VMware guest. The wrapper accepts fixed IPs through
+`OS_FIXED_IPS_JSON`; set `OS_AUTO_IP=false` when no floating IP is wanted:
 
 ```bash
 VM_NAME=my-vm \
@@ -1436,13 +1448,13 @@ artifact root to `/work/migrate-v2v`, the same as the playbooks, and accept
 wrappers are useful when you want the playbook runner, vault handling,
 and verbosity applied consistently.
 
-Every migrate and launch wrapper needs `VM_NAME` (playbooks: `vm_name`); there
-is no default VM name, and a launch without one stops before it reads the
-catalog. The interactive `bin/*-dialog.sh` front ends build these wrapper commands for
-you; see [Interactive Dialogs](#interactive-dialogs). Ready-to-run command
-examples (Docker Compose and host controller installs, OpenStack networking
-matrix, OpenStack standard and datastore-direct migrate, OpenStack reconcile,
-AWS, GCP, and Caddy; there are no Azure examples) are collected in
+Every migrate and launch wrapper needs `VM_NAME` (playbooks: `vm_name`);
+there is no default VM name, and a launch without one stops before it reads
+the catalog. The interactive `bin/*-dialog.sh` front ends build these wrapper
+commands for you; see [Interactive Dialogs](#interactive-dialogs). Ready-to-run
+command examples (Docker Compose and host controller installs, OpenStack
+networking matrix, OpenStack standard and datastore-direct migrate, OpenStack
+reconcile, AWS, GCP, and Caddy; there are no Azure examples) are collected in
 [examples/README.md](examples/README.md).
 
 ### Interactive Dialogs
@@ -1508,16 +1520,16 @@ What each kind asks:
 
 Target choices are read from the vault with `ansible-vault view`, using
 `VAULT_PASSWORD_FILE` or `~/.dib-vault-pass`. If the password file or
-`ansible-vault` is unavailable, the dialog falls back to typing the name; leave
-it blank to let the playbook auto-select a single-entry vault.
+`ansible-vault` is unavailable, the dialog falls back to typing the name;
+leave it blank to let the playbook auto-select a single-entry vault.
 
-At the end the dialog offers three steps: review the generated command, save it
-(default `./migrate-<vm>.sh` or `./launch-<vm>.sh`), and run it now. The
+At the end the dialog offers three steps: review the generated command, save
+it (default `./migrate-<vm>.sh` or `./launch-<vm>.sh`), and run it now. The
 generated script is a short shell file of `export` lines followed by the
 wrapper's absolute path, so a saved copy can be run from any directory. An
-unsaved command is left in `${TMPDIR:-/tmp}`. Saving asks for another path if
-the file already exists. Cancelling at any prompt, or pressing Esc, exits with
-"Nothing was run."
+unsaved command is left in `${TMPDIR:-/tmp}`. Saving asks for another path
+if the file already exists. Cancelling at any prompt, or pressing Esc,
+exits with "Nothing was run."
 
 The dialogs write `ARTIFACT_ROOT` and the effective vault and catalog paths
 into the generated script. By default, all three paths follow `ARTIFACT_ROOT`
@@ -1531,10 +1543,14 @@ examples are collected in
 
 ### Resume and Discard
 
-After an Azure, GCP, or OpenStack OVF run fails, the package, manifest,
-and referenced VMDKs are retained for resume. GCP also retains its GCS
-staging objects. Azure removes its staged VHD blobs, because a resume
-uploads every disk it still needs again.
+Failure handling has been tested against a real vCenter and the real clouds
+for every target, and resume for every target that has it (Azure, Google
+Cloud and OpenStack; AWS does not resume, see below).
+
+After an Azure, GCP, or OpenStack OVF run fails, the package, manifest, and
+referenced VMDKs are retained for resume. GCP also retains its GCS staging
+objects. Azure removes its staged VHD blobs, because a resume uploads every
+disk it still needs again.
 
 The OVF descriptor, checksum file, and large VMDKs stay in the
 run-directory root; `disks/` contains only transient QCOW2 conversion
@@ -1613,8 +1629,8 @@ created along with any it reused from an earlier attempt. An import that
 never stops is reported so its image can be removed by hand.
 
 The datastore-direct method retains its source snapshot after a failed run.
-Its resume path has been verified against a real vCenter for OpenStack with
-the `vddk` backend (see the tested section of
+Its resume path has been verified against a real vCenter for OpenStack and
+Azure (see the tested section of
 [doc/datastore-direct.md](doc/datastore-direct.md)); use `discard_run_id` or
 start a fresh run when appropriate.
 
@@ -1707,28 +1723,26 @@ source `artifact_type`, target-neutral `artifact_manifest`, target platform,
 `status`, and `migrated_at`. AWS records additionally contain the S3 location,
 `ami_id`, `import_task_id`, and the selected vault project key; they also record
 `aws_account_id` when it is known. Retries use the account ID when both rows
-have one, otherwise the project key when both rows have one. Older rows with
-neither field are not attributed to an account or project-scoped row.
-OpenStack records contain ordered Glance image IDs and names plus the
-OpenStack project (key, always recorded) and optional
-project ID and region; GCP records contain the
-project, import location, GCS staging bucket and prefix, the boot image name
-and selfLink, and ordered data-disk image names and selfLinks; Azure records
-contain the subscription ID, resource group, location, storage account,
-container and blob prefix, the Hyper-V generation, the boot managed image's
-name and resource ID, and the ordered data-disk snapshot names and resource
-IDs (older rows recorded data disks as
-managed images; they validate, but only their boot disk can be launched). GCP
-launches from its images; Azure launches from the boot image and data snapshots.
-Unlike a catalog that
-tracks only current state, this one accumulates - AWS never
-retires an AMI behind your back the way, say, an in-place vSphere template
-gets overwritten, so an older record for the same `vm_name` is still a valid,
+have one, otherwise the project key when both rows have one. Older rows
+with neither field are not attributed to an account or project-scoped row.
+OpenStack records contain ordered Glance image IDs and names plus the OpenStack
+project (key, always recorded) and optional project ID and region; GCP records
+contain the project, import location, GCS staging bucket and prefix, the boot
+image name and selfLink, and ordered data-disk image names and selfLinks;
+Azure records contain the subscription ID, resource group, location, storage
+account, container and blob prefix, the Hyper-V generation, the boot managed
+image's name and resource ID, and the ordered data-disk snapshot names and
+resource IDs (older rows recorded data disks as managed images; they validate,
+but only their boot disk can be launched). GCP launches from its images;
+Azure launches from the boot image and data snapshots. Unlike a catalog
+that tracks only current state, this one accumulates - AWS never retires
+an AMI behind your back the way, say, an in-place vSphere template gets
+overwritten, so an older record for the same `vm_name` is still a valid,
 independently deployable AMI and stays in the file. Only an exact rerun of
 the same `import_task_id` replaces its own prior entry. Such a rerun keeps
 the prior entry's retention flag, and it is refused when the controller is
-deleting or has deleted that entry's images. Look here rather than
-scrolling back through playbook output to find an AMI ID.
+deleting or has deleted that entry's images. Look here rather than scrolling
+back through playbook output to find an AMI ID.
 
 The web controller's image inventory
 ([web/README.md](web/README.md#manage-migration-images)) adds lifecycle fields

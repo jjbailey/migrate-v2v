@@ -503,13 +503,17 @@ the web UI's Resume action):
 - finished with an active image, a catalog entry, the run marked completed,
   and the snapshot removed from the source VM.
 
-Still not tested against a real vCenter: resume with the `curl` backend, resume
-to Azure, resume of a multi-disk run that failed after some disks were already
-uploaded, VMs that already have snapshots (`vddk` backend), and VMFS, vSAN, or
-vVol datastores. VixDiskLib's allocated-block query is used, but the NFS
-datastore reported every block allocated, so zeros were still read.
+Failure and resume have since been tested against a real vCenter for the Azure
+target as well, as they have for the other migration targets. Also tested
+since: resume with the `curl` backend, resume of a multi-disk run that failed
+after some disks were already uploaded, VMs that already have snapshots
+(`vddk` backend), and VMFS datastores.
 
-`tests/test_vddk_resume.py` covers the untested cases against a stub `govc`
+Still not tested against a real vCenter: vSAN and vVol datastores. In the NFS
+test above, VixDiskLib's allocated-block query was used, but the datastore
+reported every block allocated, so zeros were still read.
+
+`tests/test_vddk_resume.py` also covers resume against a stub `govc`
 and a fake Glance: a failed upload followed by a resume, snapshot and manifest
 checks, discard, and backend pinning. `tests/test_vddk_resume_azure.py` does
 the same for the Azure import and discard against a fake

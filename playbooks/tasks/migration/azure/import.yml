@@ -7,25 +7,42 @@
 # disk ahead of its upload (see openstack/import.yml for the rationale);
 # registering the staged blob is a server-side operation and runs per disk.
 #
-# The boot disk becomes a managed image, which is what a VM is created from.
-# Every data disk becomes a managed snapshot instead: Azure cannot create a
-# managed disk from a managed image, but it can from a snapshot, which is how
-# launch-azure-instance.yml attaches them. Both are billed by used size.
+# A Linux boot disk becomes a managed image, which is what a VM is created
+# from: Azure provisions it, and cloud-init in the guest takes the admin user
+# and SSH key. Every data disk becomes a managed snapshot instead: Azure cannot
+# create a managed disk from a managed image, but it can from a snapshot, which
+# is how launch-azure-instance.yml attaches them. Both are billed by used size.
+#
+# A Windows boot disk becomes a managed snapshot too. The migrated disk is not
+# sysprepped, so it is a specialized disk: Azure must not provision it (an
+# image's VM would wait for a Windows setup pass that never runs). A launch
+# copies the snapshot into an OS disk and attaches it. See doc/windows.md.
 #
 # Everything that talks to Azure runs inside one block so that only these
 # tasks carry the service principal. See select-project.yml for why this is
 # module_defaults rather than environment.
 
-# A resume skips the pre-snapshot refusal, so check the recorded guest again.
-- name: Refuse a Windows guest recorded in the manifest
-  ansible.builtin.include_tasks: refuse-windows.yml
+# vSphere guest IDs: windows9_64Guest, windows2019srv_64Guest,
+# winNetStandardGuest, ... The manifest records it for both methods, and a
+# resume reads the same manifest.
+- name: Record the guest's Azure OS type
+  ansible.builtin.set_fact:
+    azure_os_type: >-
+      {{ 'Windows' if ((artifact_manifest.source_guest_id | default('')) is match('(?i)^win'))
+         else 'Linux' }}
+
+# A fresh run set libguestfs up before its snapshot; a resume starts here.
+- name: Set up the Windows guest preparation on a resume
+  ansible.builtin.include_tasks: windows-prepare-setup.yml
   vars:
     source_guest_id: "{{ artifact_manifest.source_guest_id | default('') }}"
+  when: migration_resume_mode | bool
 
 - name: Plan the staging blob and Azure resource name for every disk
   # Deriving both names once removes the need for each phase to recompute them
   # from a loop position, so no phase depends on another phase's order. The
-  # resource is the boot image for disk 0 and a data snapshot for the rest.
+  # resource is the boot image for disk 0 (a snapshot for Windows) and a data
+  # snapshot for the rest; kind says which.
   ansible.builtin.set_fact:
     azure_disk_plan: >-
       {{ azure_disk_plan | default([]) + [{
@@ -36,6 +53,7 @@
         'blob': azure_blob_prefix ~ '/disk-' ~ item.index ~ '.vhd',
         'resource': azure_image_prefix ~ '-disk-' ~ item.index,
         'is_boot': azure_plan_position == 0,
+        'kind': 'image' if (azure_plan_position == 0 and azure_os_type == 'Linux') else 'snapshot',
       }] }}
   loop: "{{ artifact_manifest.disks }}"
   loop_control:
@@ -126,36 +144,36 @@
 
     - name: Record resources that already carry this run's names
       vars:
-        azure_boot_names: "{{ azure_disk_plan | selectattr('is_boot') | map(attribute='resource') | list }}"
-        azure_data_names: "{{ azure_disk_plan | rejectattr('is_boot') | map(attribute='resource') | list }}"
+        azure_planned_image_names: "{{ azure_disk_plan | selectattr('kind', 'equalto', 'image') | map(attribute='resource') | list }}"
+        azure_planned_snapshot_names: "{{ azure_disk_plan | selectattr('kind', 'equalto', 'snapshot') | map(attribute='resource') | list }}"
       ansible.builtin.set_fact:
         azure_existing_image_names: >-
           {{ azure_rg_images.images | default([]) | selectattr('name', 'defined')
-             | map(attribute='name') | intersect(azure_boot_names) }}
+             | map(attribute='name') | intersect(azure_planned_image_names) }}
         azure_completed_image_names: >-
           {{ azure_rg_images.images | default([]) | selectattr('name', 'defined')
              | selectattr('provisioning_state', 'defined')
              | selectattr('provisioning_state', 'equalto', 'Succeeded')
-             | map(attribute='name') | intersect(azure_boot_names) }}
+             | map(attribute='name') | intersect(azure_planned_image_names) }}
         azure_existing_snapshot_names: >-
           {{ azure_rg_snapshots.state | default([]) | selectattr('name', 'defined')
-             | map(attribute='name') | intersect(azure_data_names) }}
+             | map(attribute='name') | intersect(azure_planned_snapshot_names) }}
         # Only a snapshot whose import finished can stand in for the disk; a
         # failed or interrupted one is replaced.
         azure_completed_snapshot_names: >-
           {{ azure_rg_snapshots.state | default([]) | selectattr('name', 'defined')
              | selectattr('properties.provisioningState', 'defined')
              | selectattr('properties.provisioningState', 'equalto', 'Succeeded')
-             | map(attribute='name') | intersect(azure_data_names) }}
+             | map(attribute='name') | intersect(azure_planned_snapshot_names) }}
 
     - name: Record an existing completed image or snapshot as reusable during resume
       ansible.builtin.set_fact:
         azure_reused_image_names: >-
           {{ azure_reused_image_names
-             + ([azure_disk.resource] if (azure_disk.is_boot and azure_disk.resource in azure_completed_image_names) else []) }}
+             + ([azure_disk.resource] if (azure_disk.kind == 'image' and azure_disk.resource in azure_completed_image_names) else []) }}
         azure_reused_snapshot_names: >-
           {{ azure_reused_snapshot_names
-             + ([azure_disk.resource] if (not azure_disk.is_boot and azure_disk.resource in azure_completed_snapshot_names) else []) }}
+             + ([azure_disk.resource] if (azure_disk.kind == 'snapshot' and azure_disk.resource in azure_completed_snapshot_names) else []) }}
       loop: "{{ azure_disk_plan }}"
       loop_control:
         loop_var: azure_disk
@@ -236,12 +254,12 @@
         fail_msg: >-
           Azure image {{ azure_disk.resource }} for disk {{ azure_disk.index }} is
           missing or not in the Succeeded state; not recording a catalog entry.
-      loop: "{{ azure_disk_plan | selectattr('is_boot') | list }}"
+      loop: "{{ azure_disk_plan | selectattr('kind', 'equalto', 'image') | list }}"
       loop_control:
         loop_var: azure_disk
         label: "disk {{ azure_disk.index }} ({{ azure_disk.resource }})"
 
-    - name: Verify every data snapshot exists and succeeded
+    - name: Verify every snapshot exists and succeeded
       vars:
         azure_snapshot_entry: >-
           {{ azure_final_snapshots.state | default([])
@@ -254,18 +272,20 @@
           Azure snapshot {{ azure_disk.resource }} for disk {{ azure_disk.index }}
           is missing or not in the Succeeded state; not recording a catalog
           entry.
-      loop: "{{ azure_disk_plan | rejectattr('is_boot') | list }}"
+      loop: "{{ azure_disk_plan | selectattr('kind', 'equalto', 'snapshot') | list }}"
       loop_control:
         loop_var: azure_disk
         label: "disk {{ azure_disk.index }} ({{ azure_disk.resource }})"
 
-    - name: Record the boot image and the data snapshots in manifest order
-      # The catalog's boot image is disk 0 and its data snapshots are the
-      # rest, in order; a launch attaches them in that order.
+    - name: Record the boot resource and the data snapshots in manifest order
+      # The catalog's boot resource (an image, or a snapshot for Windows) is
+      # disk 0 and its data snapshots are the rest, in order; a launch
+      # attaches them in that order.
       ansible.builtin.set_fact:
-        azure_image_names: "{{ [azure_boot_disk.resource] }}"
-        azure_image_ids: >-
-          {{ [(azure_final_images.images | default([])
+        azure_boot_resource_names: "{{ [azure_boot_disk.resource] }}"
+        azure_boot_resource_ids: >-
+          {{ [(((azure_final_images.images | default([]))
+                if azure_boot_disk.kind == 'image' else (azure_final_snapshots.state | default([])))
                | selectattr('name', 'equalto', azure_boot_disk.resource) | first).id] }}
         azure_snapshot_names: "{{ azure_data_disks | map(attribute='resource') | list }}"
         azure_snapshot_ids: >-
@@ -280,6 +300,7 @@
       ansible.builtin.debug:
         msg: >-
           Imported {{ azure_disk_plan | length }} disk(s) into
-          {{ azure_resource_group }}: boot image {{ azure_image_names | first }}{{
+          {{ azure_resource_group }}: boot {{ 'image' if azure_os_type == 'Linux' else 'snapshot' }}
+          {{ azure_boot_resource_names | first }}{{
           (', data snapshot(s) ' ~ (azure_snapshot_names | join(', '))) if (azure_snapshot_names | length > 0) else '' }}.
 

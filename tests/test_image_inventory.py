@@ -49,6 +49,19 @@ class InventoryTests(unittest.TestCase):
     def delete(self):
         delete_image_set(self.path, self.key, self.select_provider)
 
+    def test_azure_boot_resource_kind_follows_the_os_type(self):
+        scope = "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/"
+        entry = {"target_platform": "azure", "azure_subscription_id": "sub",
+                 "azure_resource_group": "rg", "azure_location": "westus2",
+                 "azure_boot_image_id": scope + "images/vm-disk-0",
+                 "azure_data_snapshot_ids": [scope + "snapshots/vm-disk-1"]}
+        self.assertEqual(image_resources(entry)[0], scope + "images/vm-disk-0")
+        windows = {**entry, "azure_os_type": "Windows",
+                   "azure_boot_image_id": scope + "snapshots/vm-disk-0"}
+        self.assertEqual(image_resources(windows)[0], scope + "snapshots/vm-disk-0")
+        with self.assertRaisesRegex(ValueError, "azure_boot_image_id"):
+            image_resources({**entry, "azure_boot_image_id": scope + "snapshots/vm-disk-0"})
+
     def test_retention_blocks_deletion_before_cloud_lookup(self):
         set_retained(self.path, self.key, True)
         with self.assertRaisesRegex(ValueError, "unretained"):

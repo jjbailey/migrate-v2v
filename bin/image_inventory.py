@@ -66,7 +66,9 @@ def image_resources(entry):
         subscription = required(entry, "azure_subscription_id", r"[A-Za-z0-9-]+")
         group = required(entry, "azure_resource_group", r"[\w.()-]+")
         required(entry, "azure_location", r"[A-Za-z0-9 ]+")
-        boot = required(entry, "azure_boot_image_id", r"(?i:.+/images/[^/]+)")
+        # A Windows row's boot resource is a snapshot (see append-migration-catalog.py).
+        boot_kind = "snapshots" if entry.get("azure_os_type") == "Windows" else "images"
+        boot = required(entry, "azure_boot_image_id", rf"(?i:.+/{boot_kind}/[^/]+)")
         ids = [boot]
         for field in ("azure_data_snapshot_ids", "azure_data_image_ids"):
             if field in entry:
