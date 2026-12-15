@@ -455,6 +455,8 @@ administrative step.
   The Public IP picker reads Public IP resources in the resource group.
   Listing VM sizes in the launch forms also uses subscription-level
   `Microsoft.Compute/skus/read`. Without it, the forms accept a size manually.
+  Leaving out sizes the core quota cannot fit uses
+  `Microsoft.Compute/locations/usages/read`. Without it, every size is listed.
   [Azure Compute permissions](https://learn.microsoft.com/en-us/azure/role-based-access-control/permissions/compute#microsoftcompute)
 
 - **GCP** (`service_account_key`): in the project selected by `gcp_project`,
@@ -974,8 +976,11 @@ VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub ./bin/launch-azure-instance.sh
   Public IP is never deleted by failed-launch cleanup.
 
 - The launch dialog and web form suggest VM sizes for the chosen subscription
-  and its configured region, with vCPU and memory details. You can also enter
-  a size manually. Run `./bin/azure-project-facts.py <subscription> --vm-sizes`
+  and its configured region, with vCPU and memory details. Arm64 sizes are
+  left out, because migrated guests are x64. So is any size whose vCPUs do not
+  fit in the cores left in its family's quota (such as `standardBsv2Family`)
+  or in the region's total. A stopped VM that is not deallocated still holds
+  its cores. You can also enter a size manually. Run `./bin/azure-project-facts.py <subscription> --vm-sizes`
   to see the list. When `AZURE_VM_SIZE` is unset, the playbook uses `Standard_B2s_v2`.
   The VM name follows
   `INSTANCE_NAME` or `VM_NAME`, lowercased to letters, digits, and hyphens.

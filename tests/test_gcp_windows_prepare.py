@@ -44,7 +44,6 @@ with open(disk, "r+b") as handle:
 print("prepare-windows-guest: done")
 '''
 
-
 @needs_ansible_playbook("qemu-img")
 class GcpWindowsPrepareTests(unittest.TestCase):
     def setUp(self):
@@ -182,7 +181,6 @@ class GcpWindowsPrepareTests(unittest.TestCase):
                 self.assertEqual(self.staged(calls), self.run_dir / "disk-0.vmdk")
                 self.assertEqual(self.prepare_calls(), [])
                 self.assertFalse((self.run_dir / PREPARED).exists())
-
 
 if __name__ == "__main__":
     unittest.main()

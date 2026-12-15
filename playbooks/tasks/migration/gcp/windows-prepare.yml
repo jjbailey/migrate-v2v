@@ -115,3 +115,4 @@
 - name: Stage the prepared boot disk instead of the exported VMDK
   ansible.builtin.set_fact:
     gcp_prepared_boot_disk_path: "{{ gcp_windows_prepared_name }}"
+

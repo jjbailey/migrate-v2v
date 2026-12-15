@@ -121,6 +121,10 @@ def gather_machine_types(session, project, zone):
             continue
         if (machine.get("deprecated") or {}).get("state"):
             continue
+        # Migrated VMware guests are x86-64; GCP labels only Arm types
+        # (ARM64), so a type without an architecture is x86-64.
+        if (machine.get("architecture") or "X86_64").upper() != "X86_64":
+            continue
         seen.add(name)
         types.append({"name": name,
                       "vcpus": machine.get("guestCpus", 0),

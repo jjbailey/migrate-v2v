@@ -64,8 +64,11 @@ read_dword()
         echo "$name: cannot read the Windows registry on $disk: $dump" >&2
         return 1
     fi
+    # sed reads all its input (no head, no q), so the pipeline never ends
+    # early: under pipefail an early exit fails it with SIGPIPE.
     hex=$(printf '%s\n' "$dump" | tr -d '\r' \
-        | sed -n "s/^\"$value\"=dword:\([0-9a-fA-F]\{8\}\)\$/\1/p" | head -n 1)
+        | sed -n "s/^\"$value\"=dword:\([0-9a-fA-F]\{8\}\)\$/\1/p")
+    hex=${hex%%$'\n'*}
     if [ -z "$hex" ] ; then
         echo "$name: $key has no DWORD value $value" >&2
         return 1
@@ -98,10 +101,15 @@ if ! virt-win-reg --format "$format" "$disk" "HKLM\\SYSTEM\\$control_set\\Servic
     echo "$name: cannot read the Windows services on $disk: $(cat "$workdir/services.err")" >&2
     exit 1
 fi
+# grep reads a file, not a pipe: on a real guest the export is megabytes, and
+# grep -q stops at its first match, so a writer feeding it through a pipe
+# gets SIGPIPE, and under pipefail the pipeline fails exactly when the
+# service is there. That reported "no VMware Tools services found" on guests
+# with VMTools, VGAuthService and VM3DService.
+tr -d '\r' < "$workdir/services.reg" > "$workdir/services.txt"
 present_services=()
 for service in $vmware_services ; do
-    if tr -d '\r' < "$workdir/services.reg" \
-            | grep -qixF "[$system\\Services\\$service]" ; then
+    if grep -qixF "[$system\\Services\\$service]" "$workdir/services.txt" ; then
         present_services+=("$service")
     fi
 done

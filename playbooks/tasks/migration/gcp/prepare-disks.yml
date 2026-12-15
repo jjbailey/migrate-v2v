@@ -36,3 +36,4 @@
   when:
     - gcp_windows_prepare | default(true) | bool
     - (artifact_manifest.source_guest_id | default('')) is match('(?i)^win')
+
