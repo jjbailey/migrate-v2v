@@ -50,7 +50,7 @@ F = {
     "AWS_SUBNET_ID": Field("Subnet ID", required=True),
     "AWS_SECURITY_GROUPS_JSON": Field("Security groups", "json", "[]", help="JSON array of names or IDs; [] uses the VPC default."),
     "AWS_INSTANCE_TYPE": Field("Instance type", default="t3.medium"),
-    "AWS_KEY_NAME": Field("EC2 key pair name", default="cloud"),
+    "AWS_KEY_NAME": Field("EC2 key pair name", default="cloud", help="Given to a Linux guest for SSH. Not given to a Windows guest, which keeps its own accounts: sign in over RDP with one of those."),
     "AWS_ELASTIC_IP_ALLOCATION_ID": Field(
         "Elastic IP address",
         help="Optional unassociated Elastic IP. Leave blank to use an automatically assigned public IP."),

@@ -14,16 +14,15 @@ Everything else about migrating a VM is covered in the
 
 | Target                                                | What this repository does                                                          | Validation status                                                                                     |
 | ----------------------------------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| AWS                                                   | Passes the OVA to EC2 VM Import/Export; the playbook does not inject `virtio-win`. | End-to-end Windows migration and launch have not been tested in this project.                         |
+| AWS                                                   | Passes the OVA to EC2 VM Import/Export; the playbook does not inject `virtio-win`. | Tested with **Windows 10 Pro** only, including RDP; the launch gives it no key pair.                  |
 | Azure                                                 | Enables RDP and disables VMware Tools offline; the launch attaches the snapshot.   | Tested with **Windows 10 Pro** only, including RDP; prepare the guest first (see [Azure](#azure)).    |
-| Google Cloud                                          | Uses Migrate to Virtual Machines image import; it does not inject `virtio-win`.    | Migration and launch tested with **Windows 10 Pro**, checked from the console; RDP not tested.        |
+| Google Cloud                                          | Uses Migrate to Virtual Machines image import; it does not inject `virtio-win`.    | Tested with **Windows 10 Pro** only, including RDP.                                                   |
 | OpenStack, datastore-direct with `GUEST_CONVERT=true` | Injects virtio drivers, removes VMware tools and enables RDP (details below).      | Tested with **Windows 10 Pro** only, including RDP.                                                   |
 | OpenStack, standard (OVF) path                        | Refuses a Windows guest before taking a snapshot.                                  | Unsupported by this path because it cannot perform the required KVM driver conversion.                |
 | OpenStack, datastore-direct without `GUEST_CONVERT`   | Refuses a Windows guest before taking a snapshot.                                  | Unsupported without guest conversion because the resulting image would lack the required KVM drivers. |
 
 Only Windows 10 Pro has been tested by this project: end to end, RDP
-included, on OpenStack and Azure, and as far as a console sign-in on Google
-Cloud. Other Windows versions and the AWS path remain unverified here.
+included, on OpenStack, Azure, AWS and Google Cloud. Other Windows versions remain unverified here.
 “Unverified” does not mean those providers reject Windows; their own import
 requirements and guest adaptations still apply.
 
@@ -33,11 +32,16 @@ The OpenStack and Azure migrations enable Remote Desktop in the disk's
 registry before upload (`bin/prepare-windows-guest.sh`; see
 [Guest preparation](#guest-preparation-automatic)). The AWS and Google Cloud
 migrations hand the disks to the provider's own import service unchanged, so
-they do not. Every cloud gives the guest a network adapter it has never seen,
+they do not. That was enough in testing: the same Windows 10 Pro guest whose
+RDP timed out on OpenStack and Azure without the preparation answered RDP
+after EC2 VM Import and after Google's image import, with nothing changed in
+the guest first.
+
+Every cloud gives the guest a network adapter it has never seen,
 and Windows usually puts that network in the _Public_ profile, where the
 built-in Remote Desktop firewall rules are often off: RDP then times out even
-when the cloud's firewall admits it. Before migrating to AWS or Google Cloud,
-in the guest:
+when the cloud's firewall admits it. If RDP does not answer on AWS or
+Google Cloud, run in the guest before migrating:
 
 ```powershell
 Set-ItemProperty 'HKLM:\System\CurrentControlSet\Control\Terminal Server' fDenyTSConnections 0
@@ -47,8 +51,24 @@ Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
 `Enable-NetFirewallRule` turns on every rule in the group, including any that
 apply only to the Public profile; check with
 `Get-NetFirewallRule -DisplayGroup "Remote Desktop" | ft DisplayName,Enabled,Profile`.
-Google's import may make some of these changes itself; that has not been
-checked here.
+Google documents enabling RDP among its
+[Windows adaptations](https://docs.cloud.google.com/migrate/virtual-machines/docs/5.0/resources/vm-adaptations);
+what EC2 VM Import changes has not been checked here.
+
+Nor do the AWS and Google Cloud migrations disable VMware Tools themselves.
+Google's adaptations say they disable VMware Tools and try to uninstall it,
+but after a Google Cloud migration in testing, every sign-in still showed
+"VMware Tools unrecoverable error ... Exception 0xc0000096" (see
+[Guest preparation](#guest-preparation-automatic)): Tools was neither
+uninstalled nor fully stopped. The error is harmless. To get rid of it,
+uninstall VMware Tools from _Settings → Apps_, after launch or in the source
+VM before migrating.
+
+The AWS launch gives a Windows guest no key pair: EC2 uses a Windows key
+pair only to encrypt an administrator password it generates, a migrated
+guest keeps the accounts it had in vSphere instead, and EC2 refuses ED25519
+key pairs for Windows AMIs outright. Sign in with the source VM's
+credentials.
 
 ## Why OpenStack needs drivers
 

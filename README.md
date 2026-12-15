@@ -831,9 +831,14 @@ for the original automatic-public-IP behavior.
 `bin/launch-aws-instance.sh` passes `AWS_KEY_NAME` as the EC2 key pair and
 defaults it to `cloud`, which must exist in the region. Set it to the key
 pair you use, or set `AWS_KEY_NAME=` to omit one. The playbook's `key_name`
-has no default. The wrapper also reads `AWS_TARGET_PROJECT` (vault project or
-account), `AWS_INSTANCE_TYPE`, `AWS_SUBNET_ID`, and `AWS_SECURITY_GROUPS_JSON`
-(default `["default"]`). Launch also accepts `extra_tags`.
+has no default. A Windows guest (by the migration's recorded guest ID) is
+launched without a key pair: EC2 uses one only to encrypt a password it
+generates, which a migrated guest never does, and it refuses ED25519 key
+pairs for Windows AMIs. With an explicit `ami_id` there is no recorded guest,
+so leave the key pair empty for a Windows AMI. The wrapper also reads
+`AWS_TARGET_PROJECT` (vault project or account), `AWS_INSTANCE_TYPE`,
+`AWS_SUBNET_ID`, and `AWS_SECURITY_GROUPS_JSON` (default `["default"]`).
+Launch also accepts `extra_tags`.
 
 ### Azure
 
