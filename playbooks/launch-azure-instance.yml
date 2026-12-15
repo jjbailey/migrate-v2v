@@ -62,6 +62,10 @@
     # azure_ssh_source_prefix. Given one, a Windows launch adds an allow-rdp
     # rule to an existing NSG that lacks it, and a created NSG gets one.
     azure_rdp_source_prefix: ""
+    # Application security group every Windows VM's NIC joins. The NSG is
+    # shared by all launched VMs, so the allow-rdp rule admits 3389 only to
+    # members of this group, not to the Linux VMs.
+    azure_rdp_asg_name: "migrate-v2v-rdp-asg"
     # Windows guests: Azure Hybrid Benefit / multitenant rights, Windows_Server
     # or Windows_Client. Empty leaves it unset (pay-as-you-go for Server).
     azure_license_type: ""
@@ -304,6 +308,28 @@
                 resource_group: "{{ azure_resource_group }}"
                 name: "{{ azure_vm_name }}-nic"
               register: azure_nic_info
+
+            # tasks/launch-azure-vm.yml validates and attaches a chosen public
+            # IP, but only when it creates the VM. A reused VM keeps the
+            # address it was created with, so it must already have this one:
+            # otherwise the launch would succeed on another address.
+            - name: Require a reused VM to already have the chosen public IP
+              vars:
+                azure_nic_pip_id: >-
+                  {{ ((azure_nic_info.networkinterfaces | default([]) | first | default({})).ip_configurations
+                      | default([]) | first | default({})).public_ip_address | default('', true) }}
+              ansible.builtin.assert:
+                that:
+                  - (azure_nic_pip_id.split('/') | last | lower) == (azure_public_ip_name | lower)
+                fail_msg: >-
+                  VM {{ azure_vm_name }} already exists and would be reused, but
+                  Public IP {{ azure_public_ip_name }} is not attached to it
+                  ({{ (azure_nic_pip_id.split('/') | last) or 'it has none' }}),
+                  and a reused VM keeps the address it has. Launch without
+                  AZURE_PUBLIC_IP_NAME, or delete the VM and launch again.
+              when:
+                - azure_vm_check.vms | default([]) | length > 0
+                - azure_public_ip_name | length > 0
 
             # Follows the NIC rather than azure_no_public_ip: a reused VM keeps
             # whatever public IP it was created with, or none.

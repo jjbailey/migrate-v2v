@@ -243,6 +243,32 @@ class HttpTests(unittest.TestCase):
         )
         self.assertNotIn('list="choices_GCP_STATIC_ADDRESS"', form)
 
+    def test_unlisted_chosen_address_stays_selected(self):
+        cases = {
+            "aws": ("AWS_ELASTIC_IP_ALLOCATION_ID", "eipalloc-one", "eipalloc-gone"),
+            "azure": ("AZURE_PUBLIC_IP_NAME", "pip-one", "pip-gone"),
+            "gcp": ("GCP_STATIC_ADDRESS", "address-one", "address-gone"),
+        }
+        catalog = type("Catalog", (), {
+            "vm_names": [],
+            "migrations": lambda self, project: [],
+        })()
+        for cloud, (field, listed, chosen) in cases.items():
+            with self.subTest(cloud=cloud), \
+                 patch.object(app, "targets", return_value=["site"]), \
+                 patch.object(app, "launch_choices",
+                              return_value=({field: [(listed, listed + " label")]}, {}, [])), \
+                 patch.object(app, "LaunchCatalog", return_value=catalog), \
+                 patch.object(app, "catalog_vms", return_value=[]):
+                form = app.form_html(
+                    "launch", cloud, "standard", "token",
+                    posted={app.target_key(cloud): "site", field: chosen},
+                )
+                self.assertIn(
+                    f'<option value="{chosen}" selected>{chosen} (chosen earlier, no longer available)</option>',
+                    form)
+                self.assertIn(f'<option value="{listed}">', form)
+
     def test_openstack_project_choices(self):
         data = {"flavors": [{"name": "small"}], "networks": [{"name": "internal"}],
                 "keypairs": [{"name": "cloud"}],

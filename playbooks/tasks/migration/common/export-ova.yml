@@ -130,6 +130,15 @@
   ansible.builtin.include_tasks: ../azure/windows-prepare-setup.yml
   when: migration_target == 'azure'
 
+# GCP prepares a Windows boot disk too (gcp/windows-prepare.yml); the setup
+# is Azure's, given GCP's settings.
+- name: Set up the Windows guest preparation for GCP
+  ansible.builtin.include_tasks: ../azure/windows-prepare-setup.yml
+  vars:
+    azure_windows_prepare: "{{ gcp_windows_prepare | default(true) }}"
+    azure_libguestfs_path: "{{ gcp_libguestfs_path }}"
+  when: migration_target == 'gcp'
+
 - name: Mark the snapshot for best-effort cleanup
   ansible.builtin.set_fact:
     snapshot_cleanup_required: true

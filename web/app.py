@@ -31,10 +31,10 @@ from urllib.parse import parse_qs, urlsplit
 
 try:
     from .forms import CLOUDS, F, exported_fields, wrapper_path
-    from .facts import choices as launch_choices
+    from .facts import choices as launch_choices, forget as forget_facts
 except ImportError:  # direct python3 web/app.py invocation
     from forms import CLOUDS, F, exported_fields, wrapper_path
-    from facts import choices as launch_choices
+    from facts import choices as launch_choices, forget as forget_facts
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
@@ -1385,6 +1385,14 @@ def form_html(mode, cloud, method, token, posted=None, errors=(), user=None, *, 
             options = [("", "Create a new static Public IP"), *suggested]
         elif name == "GCP_STATIC_ADDRESS" and suggested:
             options = [("", "Automatically assigned external IP"), *suggested]
+        # A chosen address can drop out of the list (another zone or subnet,
+        # or someone else attached it). Without an option of its own the
+        # browser would select the automatic one and the next submit would
+        # quietly ask for that instead; keep it, marked, and let the launch's
+        # own validation report it if it is still unusable.
+        if (name in ("AWS_ELASTIC_IP_ALLOCATION_ID", "AZURE_PUBLIC_IP_NAME", "GCP_STATIC_ADDRESS")
+                and suggested and value and value not in (v for v, _ in options)):
+            options.append((value, f"{value} (chosen earlier, no longer available)"))
         if mode == "launch" and name in ("AWS_SECURITY_GROUPS_JSON", "OS_SECURITY_GROUPS_JSON", "OS_SECURITY_GROUP_IDS_JSON"):
             selected = posted.get(f"_pick_{name}", [])
             if fresh and not selected:
@@ -1796,6 +1804,7 @@ class Handler(BaseHTTPRequestHandler):
             mode, cloud, method = match.groups()
             try:
                 if mode == "launch" and posted.get("_refresh") == "1":
+                    forget_facts(cloud, posted.get(target_key(cloud), ""))
                     return self.send(200, form_html(mode, cloud, method, self.csrf(), posted, user=self.user()))
                 catalog = LaunchCatalog(cloud) if mode == "launch" else None
                 values, errors = validate(

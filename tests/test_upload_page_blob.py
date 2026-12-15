@@ -4,12 +4,14 @@
 
 """Tests for bin/upload-page-blob.py's chunk selection and upload."""
 
+import errno
 import importlib.util
 import os
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
@@ -95,6 +97,45 @@ class UploadPageBlobTests(unittest.TestCase):
         self.write_sparse(size, [(0, b"\x05" * size)])
         self.assertEqual(self.offsets(size), [0, CHUNK, 2 * CHUNK, 3 * CHUNK])
         self.upload(size)
+
+    def failing_lseek(self, error_number, fail_from):
+        """os.lseek whose SEEK_DATA calls fail from the fail_from'th on."""
+        real = os.lseek
+        calls = {"data": 0}
+
+        def lseek(fd, offset, whence):
+            if whence == os.SEEK_DATA:
+                calls["data"] += 1
+                if calls["data"] >= fail_from:
+                    raise OSError(error_number, os.strerror(error_number))
+            return real(fd, offset, whence)
+        return mock.patch.object(upload_page_blob.os, "lseek", lseek)
+
+    def sparse_disk(self):
+        size = 32 * MIB
+        self.write_sparse(size, [(0, b"\x01" * MIB), (5 * CHUNK, b"\x02" * MIB),
+                                 (size - 512, b"\x03" * 512)])
+        return size
+
+    def test_unsupported_extent_lookup_reads_the_whole_rest(self):
+        # Before the first extent and after one: the upload must still match.
+        for error_number in (errno.EINVAL, errno.EOPNOTSUPP):
+            for fail_from in (1, 2):
+                with self.subTest(error=errno.errorcode[error_number], fail_from=fail_from):
+                    size = self.sparse_disk()
+                    with self.failing_lseek(error_number, fail_from):
+                        client = self.upload(size)
+                    self.assertIn(size - CHUNK, client.offsets)
+
+    def test_other_extent_lookup_errors_fail_the_upload(self):
+        for fail_from in (1, 2):
+            with self.subTest(fail_from=fail_from):
+                self.sparse_disk()
+                with self.failing_lseek(errno.EIO, fail_from), \
+                        self.assertRaises(OSError) as raised:
+                    upload_page_blob.upload(FakePageBlob(), str(self.path), workers=2,
+                                            attempts=1, progress_seconds=3600)
+                self.assertEqual(raised.exception.errno, errno.EIO)
 
 if __name__ == "__main__":
     unittest.main()

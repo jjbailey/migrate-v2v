@@ -1,4 +1,4 @@
-![migrate-v2v — Snapshot safely. Export or stream. Land natively.](doc/migrate-v2v-splash.svg)
+![migrate-v2v — VMware migration without vendor lock-in. Move your workloads to the infrastructure that makes sense for you.](doc/migrate-v2v-splash.svg)
 
 <!-- markdownlint-disable MD013 -->
 
@@ -448,7 +448,8 @@ administrative step.
   missing, create blob containers, write and delete page blobs in them, and
   create, read, and delete managed images and snapshots in the resource
   group; for launches, also create virtual networks, subnets, network
-  security groups, public IPs, NICs, managed disks, and VMs. Contributor
+  security groups, application security groups (Windows), public IPs, NICs,
+  managed disks, and VMs. Contributor
   on the resource group covers all of it. The resource group must already
   exist, and an existing storage account is used exactly as it is configured.
   The Public IP picker reads Public IP resources in the resource group.
@@ -955,7 +956,10 @@ VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub ./bin/launch-azure-instance.sh
 - Networking lives in the vault's resource group: the VNet
   `migrate-v2v-vnet` (`10.80.0.0/16`), subnet `migrate-v2v-subnet`, and NSG
   `migrate-v2v-nsg` (SSH allowed from `azure_ssh_source_prefix`) are created
-  only when missing and otherwise used as they are
+  only when missing and otherwise used as they are. A Windows VM's NIC also
+  joins the application security group `migrate-v2v-rdp-asg`, the only
+  destination of the NSG's RDP rule
+  ([doc/windows.md](doc/windows.md#azure)). These names can be changed
   (`AZURE_VNET_NAME`, `AZURE_SUBNET_NAME`, `AZURE_NSG_NAME`). Set
   `AZURE_SSH_SOURCE_PREFIX` (the dialog asks when the VM gets a public IP) to
   choose the SSH source. Supply a CIDR or service tag;

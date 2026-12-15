@@ -269,25 +269,34 @@
           changed_when: false
           when: gcp_static_address | length > 0
 
+        # A new instance takes the address at creation. A reused one (left by
+        # an earlier run) is not recreated and never changes its address, so
+        # it must already have this one: otherwise the launch would succeed,
+        # and record the address, while the instance kept another.
         - name: Validate the selected static external IP address
           vars:
             selected_address: "{{ gcp_static_address_description.stdout | from_json }}"
             expected_instance_suffix: "/zones/{{ gcp_zone }}/instances/{{ gcp_instance_name }}"
             address_users: "{{ selected_address.users | default([]) }}"
+            gcp_reusing_instance: "{{ gcp_instance_check.rc == 0 }}"
           ansible.builtin.assert:
             that:
               - selected_address.addressType | default('') == 'EXTERNAL'
               - selected_address.ipVersion | default('IPV4') == 'IPV4'
               - selected_address.networkTier | default('PREMIUM') in ['PREMIUM', 'STANDARD']
               - >-
-                (selected_address.status | default('') == 'RESERVED' and address_users | length == 0)
-                or
-                (gcp_instance_check.rc == 0 and selected_address.status | default('') == 'IN_USE'
+                (selected_address.status | default('') == 'IN_USE'
                  and address_users | select('search', expected_instance_suffix ~ '$') | list | length == 1)
+                if gcp_reusing_instance | bool else
+                (selected_address.status | default('') == 'RESERVED' and address_users | length == 0)
             fail_msg: >-
-              Static address {{ gcp_static_address }} must be an unused regional
-              external IPv4 address in {{ gcp_region }}, or already attached to
-              the instance being reused.
+              {% if gcp_reusing_instance | bool %}Instance {{ gcp_instance_name }}
+              already exists and would be reused, but static address
+              {{ gcp_static_address }} is not attached to it, and a reused
+              instance keeps the address it has. Launch without
+              GCP_STATIC_ADDRESS, or delete the instance and launch again.{% else %}Static
+              address {{ gcp_static_address }} must be an unused regional external
+              IPv4 address in {{ gcp_region }}.{% endif %}
           when: gcp_static_address | length > 0
 
         - name: Refuse to reuse an instance from another migration

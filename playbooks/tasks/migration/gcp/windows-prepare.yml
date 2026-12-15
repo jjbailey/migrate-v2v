@@ -1,0 +1,117 @@
+---
+# playbooks/tasks/migration/gcp/windows-prepare.yml
+# vim: set tabstop=2 shiftwidth=2 expandtab:
+
+# Prepare a Windows boot disk offline before it is staged, the same edits the
+# Azure migration makes (bin/prepare-windows-guest.sh): above all VMware Tools
+# switched off. Google's OS adaptation says it disables and tries to uninstall
+# Tools, but after a Google Cloud migration of Windows 10 Pro every sign-in
+# still showed "VMware Tools unrecoverable error ... Exception 0xc0000096".
+# The RDP and SAN policy edits match what the adaptation already does.
+#
+# The OVF export's VMDK is streamOptimized, which libguestfs can read but not
+# write. So the disk is expanded to a sparse raw file (only its data takes
+# space), edited there, and compressed back to a streamOptimized VMDK: the
+# format the import already takes, and the gcloud image-import docs accept
+# only .vmdk and .tar.gz. The upload stays the size of the export's VMDK.
+#
+# The prepared VMDK is written under a temporary name and renamed when
+# complete, so a resume that finds it reuses it; the raw file never outlives
+# this file's tasks. Sets gcp_prepared_boot_disk_path (relative to the run
+# directory), which import.yml stages in place of the exported VMDK.
+
+- name: Name the Windows boot disk's working files
+  ansible.builtin.set_fact:
+    gcp_windows_source: "{{ migration_run_dir }}/{{ artifact_manifest.disks[0].path }}"
+    gcp_windows_raw: "{{ migration_run_dir }}/gcp-windows-boot.raw"
+    gcp_windows_prepared_name: gcp-windows-boot-prepared.vmdk
+
+# A fresh run set libguestfs up before its snapshot; a resume starts here.
+- name: Set up the Windows guest preparation on a resume
+  ansible.builtin.include_tasks: ../azure/windows-prepare-setup.yml
+  vars:
+    source_guest_id: "{{ artifact_manifest.source_guest_id | default('') }}"
+    azure_windows_prepare: true
+    azure_libguestfs_path: "{{ gcp_libguestfs_path }}"
+  when: migration_resume_mode | bool
+
+- name: Check for a Windows boot disk an earlier attempt prepared
+  ansible.builtin.stat:
+    path: "{{ migration_run_dir }}/{{ gcp_windows_prepared_name }}"
+  register: gcp_windows_prepared_stat
+
+- name: Prepare the Windows boot disk
+  when: not gcp_windows_prepared_stat.stat.exists
+  block:
+    - name: Expand the boot disk to a sparse raw image
+      ansible.builtin.command:
+        argv:
+          - qemu-img
+          - convert
+          - -f
+          - vmdk
+          - -O
+          - raw
+          - "{{ gcp_windows_source }}"
+          - "{{ gcp_windows_raw }}"
+      changed_when: true
+
+    - name: Enable RDP and disable VMware Tools in the boot disk's registry
+      ansible.builtin.command:
+        argv:
+          # Overridable so tests can stand in a fake.
+          - "{{ gcp_windows_prepare_script | default(playbook_dir ~ '/../bin/prepare-windows-guest.sh') }}"
+          - "{{ gcp_windows_raw }}"
+          - raw
+      # Direct backend: no libvirtd. The fixed appliance comes from
+      # azure/windows-prepare-setup.yml.
+      environment:
+        LIBGUESTFS_BACKEND: direct
+        LIBGUESTFS_PATH: "{{ gcp_libguestfs_path }}"
+      register: gcp_windows_prepared
+      changed_when: true
+
+    - name: Compress the prepared boot disk back to a streamOptimized VMDK
+      ansible.builtin.command:
+        argv:
+          - qemu-img
+          - convert
+          - -f
+          - raw
+          - -O
+          - vmdk
+          - -o
+          - subformat=streamOptimized
+          - "{{ gcp_windows_raw }}"
+          - "{{ migration_run_dir }}/{{ gcp_windows_prepared_name }}.tmp"
+      changed_when: true
+
+    - name: Keep the prepared boot disk under its final name
+      ansible.builtin.command:
+        argv:
+          - mv
+          - -f
+          - "{{ migration_run_dir }}/{{ gcp_windows_prepared_name }}.tmp"
+          - "{{ migration_run_dir }}/{{ gcp_windows_prepared_name }}"
+      changed_when: true
+
+  always:
+    - name: Remove the boot disk's raw working copy
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ gcp_windows_raw }}"
+        - "{{ migration_run_dir }}/{{ gcp_windows_prepared_name }}.tmp"
+
+- name: Report the Windows boot disk preparation
+  ansible.builtin.debug:
+    msg: >-
+      {{ 'Reusing the Windows boot disk an earlier attempt prepared'
+         if gcp_windows_prepared_stat.stat.exists
+         else (gcp_windows_prepared.stdout | default('Prepared the Windows boot disk')) }}
+      ({{ gcp_windows_prepared_name }}).
+
+- name: Stage the prepared boot disk instead of the exported VMDK
+  ansible.builtin.set_fact:
+    gcp_prepared_boot_disk_path: "{{ gcp_windows_prepared_name }}"

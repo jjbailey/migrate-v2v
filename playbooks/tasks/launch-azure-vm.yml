@@ -149,18 +149,33 @@
 - name: Choose the RDP source for a Windows guest
   ansible.builtin.set_fact:
     azure_rdp_source_effective: "{{ azure_rdp_source_prefix or azure_ssh_source_prefix }}"
-    # Any inbound Allow rule for 3389 (or every port) counts, whatever its
-    # name or source: the play does not second-guess a rule someone wrote.
+    # Any inbound Allow rule for 3389 (or every port) that the play did not
+    # write counts, whatever its name or source: the play does not
+    # second-guess a rule someone wrote.
     azure_nsg_has_rdp_rule: >-
       {{ azure_nsg_info.securitygroups | default([]) | map(attribute='rules') | flatten
+         | rejectattr('name', 'equalto', 'allow-rdp')
          | selectattr('access', 'equalto', 'Allow') | selectattr('direction', 'equalto', 'Inbound')
          | selectattr('protocol', 'in', ['Tcp', '*'])
          | selectattr('destination_port_range', 'in', ['3389', '*'])
          | list | length > 0
          or azure_nsg_info.securitygroups | default([]) | map(attribute='rules') | flatten
+         | rejectattr('name', 'equalto', 'allow-rdp')
          | selectattr('access', 'equalto', 'Allow') | selectattr('direction', 'equalto', 'Inbound')
          | map(attribute='destination_port_ranges') | select | flatten
          | select('in', ['3389', '*']) | list | length > 0 }}
+    # The play's own allow-rdp rule, if an earlier launch wrote one. Before
+    # the RDP group existed it admitted 3389 to every NIC on the NSG.
+    azure_nsg_own_rdp_rule: >-
+      {{ azure_nsg_info.securitygroups | default([]) | map(attribute='rules') | flatten
+         | selectattr('name', 'equalto', 'allow-rdp') | first | default({}) }}
+
+- name: Decide whether the play's allow-rdp rule must be written
+  ansible.builtin.set_fact:
+    azure_own_rdp_rule_targets_group: >-
+      {{ azure_nsg_own_rdp_rule.destination_application_security_groups | default([], true)
+         | map('lower') | select('search', '/applicationsecuritygroups/' ~ (azure_rdp_asg_name | lower) ~ '$')
+         | list | length > 0 }}
 
 # The prefix only matters here, where the play writes the SSH (or RDP) rule.
 # An existing NSG keeps its own rules, so a Linux launch into it (or a reused
@@ -189,6 +204,17 @@
     - azure_nsg_info.securitygroups | default([]) | length == 0
     - azure_os_type_effective == 'Windows'
 
+# Every Windows VM's NIC joins this group, and the allow-rdp rule admits
+# 3389 only to its members, so the Linux VMs sharing the NSG are not opened.
+- name: Create the application security group for RDP
+  azure.azcollection.azure_rm_applicationsecuritygroup:
+    resource_group: "{{ azure_resource_group }}"
+    name: "{{ azure_rdp_asg_name }}"
+    location: "{{ azure_location }}"
+    tags:
+      managed_by: migrate-v2v
+  when: azure_os_type_effective == 'Windows'
+
 - name: Create the launch network security group when it is missing
   azure.azcollection.azure_rm_securitygroup:
     resource_group: "{{ azure_resource_group }}"
@@ -200,6 +226,7 @@
            'access': 'Allow', 'priority': 1000, 'direction': 'Inbound'}]
          + ([{'name': 'allow-rdp', 'protocol': 'Tcp', 'destination_port_range': 3389,
               'source_address_prefix': azure_rdp_source_effective or 'VirtualNetwork',
+              'destination_application_security_groups': [azure_rdp_asg_name],
               'access': 'Allow', 'priority': 1010, 'direction': 'Inbound'}]
             if azure_os_type_effective == 'Windows' else []) }}
     tags:
@@ -207,9 +234,11 @@
   when: azure_nsg_info.securitygroups | default([]) | length == 0
 
 # The NSG is shared by every launch, so its rules are otherwise left alone. A
-# Windows launch that was given an RDP source adds the one rule it needs;
-# purge_rules false keeps every other rule as it is.
-- name: Add an RDP rule to the existing NSG for a Windows guest
+# Windows launch that was given an RDP source adds the one rule it needs, and
+# narrows an allow-rdp rule an earlier launch wrote for every NIC to the RDP
+# group, keeping that rule's source. purge_rules false keeps every other rule
+# as it is.
+- name: Add or narrow the RDP rule on the existing NSG for a Windows guest
   azure.azcollection.azure_rm_securitygroup:
     resource_group: "{{ azure_resource_group }}"
     name: "{{ azure_nsg_name }}"
@@ -218,15 +247,35 @@
       - name: allow-rdp
         protocol: Tcp
         destination_port_range: 3389
-        source_address_prefix: "{{ azure_rdp_source_effective }}"
+        source_address_prefix: >-
+          {{ azure_nsg_own_rdp_rule.source_address_prefix
+             | default(azure_rdp_source_effective, true) }}
+        destination_application_security_groups:
+          - "{{ azure_rdp_asg_name }}"
         access: Allow
         priority: 1010
         direction: Inbound
+  register: azure_rdp_rule_written
   when:
     - azure_nsg_info.securitygroups | default([]) | length > 0
     - azure_os_type_effective == 'Windows'
     - not (azure_nsg_has_rdp_rule | bool)
-    - azure_rdp_source_effective | length > 0
+    - not (azure_own_rdp_rule_targets_group | bool)
+    - (azure_nsg_own_rdp_rule | length > 0) or (azure_rdp_source_effective | length > 0)
+
+- name: Note that Windows VMs launched earlier lost RDP through the narrowed rule
+  ansible.builtin.debug:
+    msg: >-
+      NOTE: rule allow-rdp on {{ azure_nsg_name }} admitted TCP 3389 to every
+      VM on the NSG; it now admits it only to members of application security
+      group {{ azure_rdp_asg_name }}. A Windows VM launched before this change
+      is not a member: to keep RDP to it, run
+      az network nic ip-config update --resource-group {{ azure_resource_group }}
+      --nic-name <vm>-nic --name ipconfig1 --application-security-groups
+      {{ azure_rdp_asg_name }}
+  when:
+    - azure_rdp_rule_written is changed
+    - azure_nsg_own_rdp_rule | length > 0
 
 - name: Warn that the existing NSG does not admit RDP
   ansible.builtin.debug:
@@ -238,6 +287,7 @@
     - azure_nsg_info.securitygroups | default([]) | length > 0
     - azure_os_type_effective == 'Windows'
     - not (azure_nsg_has_rdp_rule | bool)
+    - azure_nsg_own_rdp_rule | length == 0
     - azure_rdp_source_effective | length == 0
 
 # Everything from here on is created by this run: the stale-disk checks above
@@ -318,6 +368,9 @@
             public_ip_address_name: >-
               {{ (azure_public_ip_name or (azure_vm_name ~ '-pip'))
                  if not (azure_no_public_ip | bool) else omit }}
+            # The NSG's allow-rdp rule admits 3389 only to this group.
+            application_security_groups: >-
+              {{ [azure_rdp_asg_name] if azure_os_type_effective == 'Windows' else [] }}
         tags:
           MigratedFrom: "{{ vm_name }}"
       register: azure_nic_created

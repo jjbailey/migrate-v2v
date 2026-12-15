@@ -89,6 +89,7 @@ elif '--radiolist' in args:
     choices = {
         'Which VM size': os.environ.get('TEST_PICK_VM_SIZE', '_other'),
         'Which Public IP': os.environ.get('TEST_PICK_PUBLIC_IP', '_new'),
+        'Which external IP': 'default' if 'Which external IP' in prompt else None,
         'Which VM': '_other',
         'Which completed': '_other',
         'Which security groups': security_group_mode() if 'Which security groups' in prompt else None,
@@ -99,6 +100,9 @@ elif '--radiolist' in args:
         'Should cloud-init': 'none',
     }
     value = next((value for name, value in choices.items() if name in prompt), None)
+    if value == 'default':
+        # Accept the dialog's preselected row, as pressing Enter would.
+        value = next(args[i - 2] for i, arg in enumerate(args) if arg == 'ON')
     if value is None:
         raise SystemExit(f'Unhandled radio: {prompt}')
     if 'Should cloud-init' in prompt and 'dhcp' in args:
@@ -111,6 +115,8 @@ elif '--yesno' in args:
     prompt = args[args.index('--yesno') + 1]
     if os.environ.get('TEST_CANCEL') and prompt == 'External IP?':
         sys.exit(255)
+    if prompt == 'External IP?' and os.environ.get('TEST_EXTERNAL_IP') == 'yes':
+        sys.exit(0)
     if prompt == 'Public IP?':
         if os.environ.get('TEST_PUBLIC_IP_LOG'):
             with open(os.environ['TEST_PUBLIC_IP_LOG'], 'w') as log:
@@ -146,6 +152,12 @@ case "$*" in
     *azure-project-facts.py*--public-ips*)
         if [ -n "${TEST_PUBLIC_IPS:-}" ]; then
             printf '%s\\n' "$TEST_PUBLIC_IPS"
+            exit 0
+        fi
+        ;;
+    *gcp-project-facts.py*--addresses*)
+        if [ -n "${TEST_GCP_ADDRESSES:-}" ]; then
+            printf '%s\\n' "$TEST_GCP_ADDRESSES"
             exit 0
         fi
         ;;
@@ -402,6 +414,24 @@ exit 1
         command = files[0].read_text()
         self.assertIn("export AZURE_PUBLIC_IP_NAME='operator-pip'", command)
         files[0].unlink()
+
+    def test_gcp_external_ip_defaults_to_automatic_with_static_addresses(self):
+        addresses = json.dumps({"addresses": [{
+            "name": "reserved-for-dns", "address": "203.0.113.40",
+            "network_tier": "PREMIUM",
+        }]})
+        files = self.run_dialog("gcp", TEST_EXTERNAL_IP="yes",
+                                TEST_GCP_ADDRESSES=addresses)
+        command = files[0].read_text()
+        self.assertIn("export GCP_NO_ADDRESS='false'", command)
+        self.assertIn("export GCP_STATIC_ADDRESS=''", command)
+        files[0].unlink()
+
+        files = self.run_dialog("gcp", TEST_EXTERNAL_IP="yes",
+                                TEST_GCP_ADDRESSES=addresses,
+                                GCP_STATIC_ADDRESS="reserved-for-dns")
+        self.assertIn("export GCP_STATIC_ADDRESS='reserved-for-dns'",
+                      files[0].read_text())
 
     def test_cancel_stops_before_command_generation(self):
         self.assertEqual(self.run_dialog("gcp", TEST_CANCEL="1"), [])

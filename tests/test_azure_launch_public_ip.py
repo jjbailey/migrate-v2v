@@ -2,12 +2,21 @@
 # tests/test_azure_launch_public_ip.py
 # vim: set tabstop=4 shiftwidth=4 expandtab:
 
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from playbook_support import needs_ansible_playbook  # noqa: E402
+
+LAUNCH_TASKS = yaml.safe_load(
+    (ROOT / "playbooks/launch-azure-instance.yml").read_text())[0]["tasks"]
 TASKS = yaml.safe_load(
     (ROOT / "playbooks/tasks/launch-azure-vm.yml").read_text())
 
@@ -20,6 +29,17 @@ def task_named(name):
                 if nested.get("name") == name:
                     return nested
     raise AssertionError(f"task not found: {name}")
+
+def launch_task_named(tasks, name):
+    for task in tasks:
+        if task.get("name") == name:
+            return task
+        for section in ("block", "rescue", "always"):
+            try:
+                return launch_task_named(task.get(section, []), name)
+            except LookupError:
+                pass
+    raise LookupError(name)
 
 class AzurePublicIPLaunchTests(unittest.TestCase):
     def test_existing_address_skips_creation_and_reaches_the_nic(self):
@@ -39,6 +59,48 @@ class AzurePublicIPLaunchTests(unittest.TestCase):
         conditions = " ".join(validate["ansible.builtin.assert"]["that"])
         for expected in ("standard", "static", "ipv4", "azure_location", "zones"):
             self.assertIn(expected, conditions)
+
+@needs_ansible_playbook()
+class AzureReusedVMPublicIPTests(unittest.TestCase):
+    PIP_ID = ("/subscriptions/s/resourceGroups/rg/providers/"
+              "Microsoft.Network/publicIPAddresses/{}")
+
+    def run_guard(self, exists, requested, attached):
+        guard = launch_task_named(
+            LAUNCH_TASKS, "Require a reused VM to already have the chosen public IP")
+        nic = {"ip_configurations": [
+            {"public_ip_address": self.PIP_ID.format(attached) if attached else None}]}
+        with tempfile.TemporaryDirectory() as directory:
+            playbook = Path(directory) / "guard.yml"
+            playbook.write_text(yaml.safe_dump([{
+                "hosts": "localhost", "connection": "local", "gather_facts": False,
+                "tasks": [{"ansible.builtin.set_fact": {
+                    "azure_vm_name": "web",
+                    "azure_public_ip_name": requested,
+                    "azure_vm_check": {"vms": [{"name": "web"}] if exists else []},
+                    "azure_nic_info": {"networkinterfaces": [nic]},
+                }}, guard],
+            }], sort_keys=False))
+            return subprocess.run(
+                ["ansible-playbook", "-i", "localhost,", str(playbook)],
+                text=True, capture_output=True, timeout=30)
+
+    def test_reused_vm_must_already_have_the_chosen_address(self):
+        cases = [
+            # (VM exists, requested, attached, should pass)
+            (True, "operator-pip", "operator-pip", True),
+            (True, "operator-pip", "Operator-PIP", True),
+            (True, "operator-pip", "web-pip", False),
+            (True, "operator-pip", None, False),
+            (True, "", "web-pip", True),
+            (False, "operator-pip", None, True),
+        ]
+        for exists, requested, attached, passes in cases:
+            with self.subTest(exists=exists, requested=requested, attached=attached):
+                result = self.run_guard(exists, requested, attached)
+                self.assertEqual(result.returncode == 0, passes, result.stdout)
+                if not passes:
+                    self.assertIn("keeps the address it has", result.stdout)
 
 if __name__ == "__main__":
     unittest.main()

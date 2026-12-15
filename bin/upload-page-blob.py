@@ -24,6 +24,7 @@ through the management API, as the module's key auth does.
 
 import argparse
 import concurrent.futures
+import errno
 import json
 import os
 import sys
@@ -33,8 +34,18 @@ import time
 PAGE_CHUNK = 4 * 1024 * 1024  # the largest single Put Page request
 ZERO_CHUNK = bytes(PAGE_CHUNK)
 
+# lseek errors that mean "this file system cannot answer", not "no data".
+SEEK_UNSUPPORTED = {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP}
+
 def data_ranges(fd, size):
-    """(start, end) extents that may hold data, from SEEK_DATA/SEEK_HOLE."""
+    """(start, end) extents that may hold data, from SEEK_DATA/SEEK_HOLE.
+
+    Only ENXIO from SEEK_DATA means no data after the offset. If the file
+    system cannot report extents, the rest of the file is one range: it is
+    read, and its all-zero pages are still skipped. Any other error is
+    raised: treating it as the end of the data would upload a disk with
+    zeros where its data should be, and report success.
+    """
     if not hasattr(os, "SEEK_DATA"):
         yield 0, size
         return
@@ -42,9 +53,14 @@ def data_ranges(fd, size):
     while offset < size:
         try:
             start = os.lseek(fd, offset, os.SEEK_DATA)
-        except OSError:  # ENXIO: no data after offset
-            return
-        end = min(os.lseek(fd, start, os.SEEK_HOLE), size)
+            end = min(os.lseek(fd, start, os.SEEK_HOLE), size)
+        except OSError as error:
+            if error.errno == errno.ENXIO:
+                return
+            if error.errno in SEEK_UNSUPPORTED:
+                yield offset, size
+                return
+            raise
         yield start, end
         offset = end
 

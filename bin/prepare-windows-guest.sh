@@ -4,8 +4,8 @@
 
 # Prepare a migrated Windows boot disk for its first boot in a cloud by
 # editing its registry offline with virt-win-reg, before the disk is uploaded.
-# The Azure migration runs it on every Windows boot disk, and the OpenStack
-# datastore-direct migration after virt-v2v-in-place:
+# The Azure and Google Cloud migrations run it on every Windows boot disk,
+# and the OpenStack datastore-direct migration after virt-v2v-in-place:
 #
 #   - Remote Desktop on (Terminal Server fDenyTSConnections=0) and the
 #     TermService service set to start automatically,

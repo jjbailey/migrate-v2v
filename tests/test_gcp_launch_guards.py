@@ -103,6 +103,36 @@ class GcpLaunchGuardTests(unittest.TestCase):
                 }, guard])
                 self.assertEqual(result.returncode == 0, should_pass, result.stdout + result.stderr)
 
+    def test_static_address_must_already_be_on_a_reused_instance(self):
+        guard = task_named(LAUNCH_TASKS, "Validate the selected static external IP address")
+        mine = "https://www.googleapis.com/compute/v1/projects/p/zones/us-central1-a/instances/web"
+        other = mine.replace("/web", "/db")
+        cases = [
+            # (instance exists, status, users, should pass)
+            (False, "RESERVED", [], True),
+            (False, "IN_USE", [other], False),
+            (True, "IN_USE", [mine], True),
+            (True, "RESERVED", [], False),
+            (True, "IN_USE", [other], False),
+        ]
+        for exists, status, users, passes in cases:
+            with self.subTest(exists=exists, status=status, users=users):
+                result = self.run_tasks([
+                    {"ansible.builtin.set_fact": {
+                        "gcp_static_address": "operator-address",
+                        "gcp_zone": "us-central1-a", "gcp_region": "us-central1",
+                        "gcp_instance_name": "web",
+                        "gcp_instance_check": {"rc": 0 if exists else 1},
+                        "gcp_static_address_description": {"stdout": json.dumps({
+                            "addressType": "EXTERNAL", "status": status, "users": users,
+                        })},
+                    }},
+                    guard,
+                ])
+                self.assertEqual(result.returncode == 0, passes, result.stdout)
+                if not passes and exists:
+                    self.assertIn("keeps the address it has", result.stdout)
+
     def test_existing_disk_must_match_source_image(self):
         guard = task_named(DISK_TASKS, "Refuse a data disk made from another image")
         for recorded_project, recorded_image, should_pass in (

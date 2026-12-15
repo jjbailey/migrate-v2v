@@ -16,7 +16,7 @@ Everything else about migrating a VM is covered in the
 | ----------------------------------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | AWS                                                   | Passes the OVA to EC2 VM Import/Export; the playbook does not inject `virtio-win`. | Tested with **Windows 10 Pro** only, including RDP; the launch gives it no key pair.                  |
 | Azure                                                 | Enables RDP and disables VMware Tools offline; the launch attaches the snapshot.   | Tested with **Windows 10 Pro** only, including RDP; prepare the guest first (see [Azure](#azure)).    |
-| Google Cloud                                          | Uses Migrate to Virtual Machines image import; it does not inject `virtio-win`.    | Tested with **Windows 10 Pro** only, including RDP.                                                   |
+| Google Cloud                                          | Disables VMware Tools and enables RDP offline, then uses M2VM image import.        | Tested with **Windows 10 Pro** only, including RDP.                                                   |
 | OpenStack, datastore-direct with `GUEST_CONVERT=true` | Injects virtio drivers, removes VMware tools and enables RDP (details below).      | Tested with **Windows 10 Pro** only, including RDP.                                                   |
 | OpenStack, standard (OVF) path                        | Refuses a Windows guest before taking a snapshot.                                  | Unsupported by this path because it cannot perform the required KVM driver conversion.                |
 | OpenStack, datastore-direct without `GUEST_CONVERT`   | Refuses a Windows guest before taking a snapshot.                                  | Unsupported without guest conversion because the resulting image would lack the required KVM drivers. |
@@ -28,14 +28,14 @@ requirements and guest adaptations still apply.
 
 ### Remote Desktop on AWS and Google Cloud
 
-The OpenStack and Azure migrations enable Remote Desktop in the disk's
-registry before upload (`bin/prepare-windows-guest.sh`; see
-[Guest preparation](#guest-preparation-automatic)). The AWS and Google Cloud
-migrations hand the disks to the provider's own import service unchanged, so
-they do not. That was enough in testing: the same Windows 10 Pro guest whose
-RDP timed out on OpenStack and Azure without the preparation answered RDP
-after EC2 VM Import and after Google's image import, with nothing changed in
-the guest first.
+The OpenStack, Azure and Google Cloud migrations enable Remote Desktop in the
+disk's registry before upload (`bin/prepare-windows-guest.sh`; see
+[Guest preparation](#guest-preparation-automatic)). The AWS migration hands
+the OVA to EC2 VM Import unchanged, so it does not. That was enough in
+testing: the same Windows 10 Pro guest whose RDP timed out on OpenStack and
+Azure without the preparation answered RDP after EC2 VM Import, and after
+Google's image import before this migration prepared the disk, with nothing
+changed in the guest first.
 
 Every cloud gives the guest a network adapter it has never seen,
 and Windows usually puts that network in the _Public_ profile, where the
@@ -55,14 +55,23 @@ Google documents enabling RDP among its
 [Windows adaptations](https://docs.cloud.google.com/migrate/virtual-machines/docs/5.0/resources/vm-adaptations);
 what EC2 VM Import changes has not been checked here.
 
-Nor do the AWS and Google Cloud migrations disable VMware Tools themselves.
 Google's adaptations say they disable VMware Tools and try to uninstall it,
 but after a Google Cloud migration in testing, every sign-in still showed
 "VMware Tools unrecoverable error ... Exception 0xc0000096" (see
 [Guest preparation](#guest-preparation-automatic)): Tools was neither
-uninstalled nor fully stopped. The error is harmless. To get rid of it,
-uninstall VMware Tools from _Settings → Apps_, after launch or in the source
-VM before migrating.
+uninstalled nor fully stopped. So the Google Cloud migration now prepares a
+Windows boot disk itself before staging it, as the Azure migration does: the
+OVF export's VMDK (streamOptimized, which libguestfs cannot write) is
+expanded to a sparse raw file in the run directory, `bin/prepare-windows-guest.sh`
+edits its registry, and it is compressed back to a streamOptimized VMDK,
+which is what is uploaded. The upload stays the size of the export; the run
+directory needs room for the disk's data once more while it runs. It needs
+libguestfs, set up as for Azure before the snapshot.
+`-e gcp_windows_prepare=false` uploads the exported VMDK unchanged.
+
+The AWS migration does not disable VMware Tools. The error is harmless. To
+get rid of it, uninstall VMware Tools from _Settings → Apps_, after launch or
+in the source VM before migrating.
 
 The AWS launch gives a Windows guest no key pair: EC2 uses a Windows key
 pair only to encrypt an administrator password it generates, a migrated
@@ -274,6 +283,14 @@ VM_NAME=my-win-vm AZURE_TARGET_PROJECT=my-sub \
   added when a source is given (no other rule changes); without a source the
   launch only warns. The launch log prints `mstsc /v:<address>` and
   `xfreerdp /v:<address>`; the SSH probe is skipped.
+- **Which VMs RDP reaches.** The NSG is shared by every launched VM, so
+  `allow-rdp` admits 3389 only to the members of the application security
+  group `migrate-v2v-rdp-asg` (`azure_rdp_asg_name`). Each Windows VM's NIC
+  joins it, and Linux VMs do not. Earlier launches wrote `allow-rdp` for every
+  NIC on the NSG. The next Windows launch narrows that rule to the group and
+  keeps its source, and its log prints the `az network nic ip-config update`
+  command that adds a Windows VM launched before the change to the group. A
+  rule you wrote yourself for 3389 is left as it is.
 - **Licensing.** `AZURE_LICENSE_TYPE=Windows_Client` declares the multitenant
   hosting rights Windows 10/11 needs on Azure (for example through Microsoft
   365 E3/E5); `Windows_Server` applies Azure Hybrid Benefit. Unset, a Windows

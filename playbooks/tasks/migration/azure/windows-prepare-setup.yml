@@ -7,7 +7,9 @@
 # (a host installs and builds them, a container already has them). Runs before
 # the snapshot from common/export-ova.yml and common/prepare-source-manifest.yml,
 # so a controller that cannot prepare the guest stops before anything is
-# created, and from import.yml, which a resume reaches.
+# created, and from import.yml, which a resume reaches. The GCP migration
+# uses it too (gcp/windows-prepare.yml), passing its own settings as
+# azure_windows_prepare and azure_libguestfs_path.
 #
 # Expects source_guest_id.
 

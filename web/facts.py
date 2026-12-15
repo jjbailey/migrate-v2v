@@ -31,6 +31,16 @@ def _cache_store(key, value, now):
     while len(_CACHE) > _CACHE_LIMIT:
         _CACHE.popitem(last=False)
 
+def forget(cloud, project):
+    """Drop every cached lookup for one project, so the next ones ask the cloud.
+
+    "Update choices" calls this: an operator who has just reserved or released
+    an address expects to see it, not the list from up to _TTL ago.
+    """
+    with _LOCK:
+        for key in [key for key in _CACHE if key[:2] == (cloud, project)]:
+            del _CACHE[key]
+
 def query(cloud, project, *flags):
     """Run one fixed facts command. Return None on failure, never credential data."""
     key = (cloud, project, flags)
