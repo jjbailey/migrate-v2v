@@ -144,8 +144,9 @@ recorded for each. **Retain** protects a set from deletion in the controller.
 operator reviews their destination and resource IDs and confirms deletion.
 
 A deletion job removes the cataloged boot image and associated data images
-or snapshots. On AWS it deregisters the AMI and asks EC2 to remove its backing
-snapshots. Shared snapshots are kept. The operation uses the destination's
+or snapshots. On AWS it deregisters the AMI, then deletes each backing snapshot
+the account owns. Snapshots shared with other accounts (create-volume
+permission) or used by another AMI are kept. The operation uses the destination's
 vault credentials and their cloud read and delete permissions; Azure needs
 exactly one vault project matching the recorded subscription and resource
 group. Existing

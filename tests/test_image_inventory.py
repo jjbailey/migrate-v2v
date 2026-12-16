@@ -109,18 +109,33 @@ class InventoryTests(unittest.TestCase):
                 guard_launch(self.path, 0)
 
 class ProviderTests(unittest.TestCase):
-    def test_aws_deregisters_with_snapshot_cleanup_and_preserves_skipped_snapshots(self):
+    def aws_client_with_two_snapshots(self, shared=(), in_use=()):
+        """A fake EC2 client whose AMI is backed by snap-01 and snap-02."""
         client = Mock()
         client.describe_images.return_value = {"Images": [{"OwnerId": AWS["aws_account_id"],
             "BlockDeviceMappings": [{"Ebs": {"SnapshotId": "snap-01"}},
                                     {"Ebs": {"SnapshotId": "snap-02"}}]}]}
-        client.deregister_image.return_value = {"Return": True, "DeleteSnapshotResults": [
-            {"SnapshotId": "snap-01", "ReturnCode": "success"},
-            {"SnapshotId": "snap-02", "ReturnCode": "skipped"},
-        ]}
+        client.deregister_image.return_value = {"Return": True}
+        client.describe_snapshots.return_value = {"Snapshots": [{"OwnerId": AWS["aws_account_id"]}]}
+        client.describe_snapshot_attribute.side_effect = lambda SnapshotId, Attribute: {
+            "CreateVolumePermissions": [{"UserId": "210987654321"}] if SnapshotId in shared else []}
+        client.get_paginator.return_value.paginate.side_effect = lambda **kwargs: [{"Images": [
+            {"ImageId": "ami-02"}] if kwargs["Filters"][0]["Values"][0] in in_use else []}]
+        return client
+
+    def test_aws_deregisters_then_deletes_each_unshared_snapshot(self):
+        client = self.aws_client_with_two_snapshots()
         backend = AwsImages(client, AWS["aws_account_id"], AWS["ami_id"])
         backend.delete(backend.prepare())
-        client.deregister_image.assert_called_once_with(ImageId=AWS["ami_id"], DeleteAssociatedSnapshots=True)
+        client.deregister_image.assert_called_once_with(ImageId=AWS["ami_id"])
+        self.assertEqual([call.kwargs for call in client.delete_snapshot.call_args_list],
+                         [{"SnapshotId": "snap-01"}, {"SnapshotId": "snap-02"}])
+
+    def test_aws_first_deletion_keeps_shared_and_in_use_snapshots(self):
+        client = self.aws_client_with_two_snapshots(shared={"snap-01"}, in_use={"snap-02"})
+        backend = AwsImages(client, AWS["aws_account_id"], AWS["ami_id"])
+        backend.delete(backend.prepare())
+        client.deregister_image.assert_called_once_with(ImageId=AWS["ami_id"])
         client.delete_snapshot.assert_not_called()
 
     def test_aws_snapshot_retry_keeps_snapshots_referenced_by_other_images(self):
