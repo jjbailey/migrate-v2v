@@ -30,7 +30,9 @@ requirements, Ansible collections, govc, AWS CLI, and Google Cloud CLI.
 - **CA trust and download tools:** `ca-certificates` and `curl`. GnuPG and
   `unzip` are used to verify and install AWS CLI during the image build, then
   removed from the final image.
-- **Disk conversion:** `qemu-utils` (`qemu-img`) for Azure and OpenStack.
+- **Disk conversion:** `qemu-utils` (`qemu-img`) for Azure and OpenStack
+  disk conversion and for unpacking and repacking the Google Cloud Windows
+  boot VMDK.
 - **Datastore-direct:** `nbdkit` for Azure and OpenStack direct workflows.
   `build-essential`, `pkg-config`, `perl`, and `nbdkit-plugin-dev` remain in
   the runtime image so preflight can
@@ -38,8 +40,10 @@ requirements, Ansible collections, govc, AWS CLI, and Google Cloud CLI.
 - **Guest conversion:** the image includes `virt-v2v`, `libguestfs-tools`, and
   `rhsrvany`. It stores the fixed appliance as a sparse-aware xz archive and
   unpacks it to `/tmp/libguestfs-appliance` at container startup. The build
-  removes supermin's duplicate appliance cache. Windows conversions download
-  the stable `virtio-win` ISO from the
+  removes supermin's duplicate appliance cache. Azure, Google Cloud, and
+  datastore-direct OpenStack use `virt-win-reg` from `libguestfs-tools` to
+  prepare Windows boot disks offline. OpenStack Windows guest conversion
+  also downloads the stable `virtio-win` ISO from the
   [Fedora virtio-win project](https://github.com/virtio-win/virtio-win-pkg-scripts#downloads)
   to `ARTIFACT_ROOT/web-inputs/virtio-win.iso` when it is missing.
   The image build temporarily installs Ubuntu's virtual kernel so supermin can

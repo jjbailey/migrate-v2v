@@ -1,12 +1,9 @@
 # Windows guests
 
-This page describes the Windows-specific handling implemented by this
-repository. Its only in-repository Windows conversion is for **OpenStack**,
-through datastore-direct migration with guest conversion. **Azure** needs no
-driver conversion; it attaches the migrated disk as a specialized OS disk
-instead (see [Azure](#azure)). The other migration playbooks do not run this
-conversion or inject the Fedora `virtio-win` drivers; their destination import
-workflows and Windows guest requirements differ.
+Azure, Google Cloud, and datastore-direct OpenStack prepare the Windows boot
+disk offline. OpenStack also injects the Fedora `virtio-win` drivers through
+guest conversion. Azure attaches a specialized Windows OS disk, while Google
+Cloud and AWS use their providers' Windows import workflows.
 Everything else about migrating a VM is covered in the
 [README](../README.md) and [datastore-direct.md](datastore-direct.md).
 
@@ -21,9 +18,8 @@ Everything else about migrating a VM is covered in the
 | OpenStack, standard (OVF) path                        | Refuses a Windows guest before taking a snapshot.                                  | Unsupported by this path because it cannot perform the required KVM driver conversion.                |
 | OpenStack, datastore-direct without `GUEST_CONVERT`   | Refuses a Windows guest before taking a snapshot.                                  | Unsupported without guest conversion because the resulting image would lack the required KVM drivers. |
 
-Only Windows 10 Pro has been tested by this project: end to end, RDP
-included, on OpenStack, Azure, AWS and Google Cloud. Other Windows versions remain unverified here.
-“Unverified” does not mean those providers reject Windows; their own import
+The project has tested Windows 10 Pro end to end, including RDP, on all four
+clouds. Other Windows versions remain unverified here. Each provider's import
 requirements and guest adaptations still apply.
 
 ### Remote Desktop on AWS and Google Cloud
@@ -64,9 +60,10 @@ Windows boot disk itself before staging it, as the Azure migration does: the
 OVF export's VMDK (streamOptimized, which libguestfs cannot write) is
 expanded to a sparse raw file in the run directory, `bin/prepare-windows-guest.sh`
 edits its registry, and it is compressed back to a streamOptimized VMDK,
-which is what is uploaded. The upload stays the size of the export; the run
-directory needs room for the disk's data once more while it runs. It needs
-libguestfs, set up as for Azure before the snapshot.
+which is what is uploaded. The run directory needs space for the sparse raw
+working copy and the recompressed VMDK alongside the original export. Resume
+reuses the prepared VMDK when it is already complete. The Windows path sets
+up libguestfs before the snapshot.
 `-e gcp_windows_prepare=false` uploads the exported VMDK unchanged.
 
 The AWS migration does not disable VMware Tools. The error is harmless. To
@@ -77,7 +74,8 @@ The AWS launch gives a Windows guest no key pair: EC2 uses a Windows key
 pair only to encrypt an administrator password it generates, a migrated
 guest keeps the accounts it had in vSphere instead, and EC2 refuses ED25519
 key pairs for Windows AMIs outright. Sign in with the source VM's
-credentials.
+credentials. When launching from an explicit Windows AMI outside the migration
+catalog, leave the key-pair field empty.
 
 ## Why OpenStack needs drivers
 
@@ -94,9 +92,8 @@ also maintains its own Windows storage and network drivers, including
 VirtIO-based drivers; these are distinct from the Fedora `virtio-win` ISO used
 by this project's OpenStack conversion. Azure runs on Hyper-V, whose storage
 and network drivers are built into Windows (7 / Server 2008 R2 and later), so
-the Azure path needs no driver injection; it does not run Azure Migrate's
-guest adaptation workflow either, so the guest preparation it would do is
-yours (see [Azure](#azure)).
+the Azure path uses Windows's built-in drivers and performs its own offline
+registry preparation (see [Azure](#azure)).
 
 ## OpenStack: how the conversion works
 
@@ -201,7 +198,8 @@ the flow, staging and resume behaviour.
 ## Azure
 
 Both Azure migrations (`migrate-azure-vm.sh` and `migrate-azure-vm-vddk.sh`)
-accept a Windows guest; nothing is converted. A Linux boot disk becomes a
+write fixed VHDs and prepare Windows boot disks offline before uploading them.
+A Linux boot disk becomes a
 generalized managed image that Azure provisions with cloud-init. A Windows
 disk has not been through sysprep, so it is a _specialized_ disk that Azure
 must not provision. Instead:
@@ -219,10 +217,10 @@ must not provision. Instead:
 
 ### Guest preparation (automatic)
 
-Azure Migrate would adapt the guest; this project makes the changes that
-decide whether you can reach it. Before the boot disk is uploaded, the
-migration edits its registry offline (`bin/prepare-windows-guest.sh`, with
-libguestfs's `virt-win-reg`):
+Before uploading the boot VHD, the migration edits the Windows registry
+offline with `bin/prepare-windows-guest.sh` and libguestfs's `virt-win-reg`.
+Google Cloud and datastore-direct OpenStack use the same preparation on
+their own boot disk formats:
 
 - **Remote Desktop on** (`fDenyTSConnections=0`), TermService automatic.
 - **The built-in Remote Desktop firewall rules** (TCP and UDP 3389) enabled
@@ -237,7 +235,9 @@ libguestfs's `virt-win-reg`):
   whichever the guest has) are set to _Disabled_ and its "VMware User
   Process" sign-in entry is removed. Tools stays installed, so you can
   uninstall it from _Settings → Apps_ later; its drivers load only for VMware
-  devices and are left alone.
+  devices and are left alone. If an earlier Azure or Google Cloud migration
+  missed installed VMware Tools services, re-migrate to build a boot artifact
+  with the corrected service detection.
 
 Other firewall rules and settings are left as they are. The tools are the ones
 the OpenStack conversion uses (`libguestfs-tools` and a fixed appliance under
@@ -277,8 +277,9 @@ VM_NAME=my-win-vm AZURE_TARGET_PROJECT=my-sub \
 
 - **RDP access.** For a Windows guest the source prefix admits RDP (TCP 3389).
   `AZURE_RDP_SOURCE_PREFIX` sets it separately; otherwise
-  `AZURE_SSH_SOURCE_PREFIX` (the dialog's and web form's _Allow SSH from_) is
-  used. A new NSG gets both the SSH and an `allow-rdp` rule (priority 1010).
+  `AZURE_SSH_SOURCE_PREFIX` is used. The web form labels this field _Allow
+  SSH (Windows: RDP) from_. A new NSG gets an SSH rule and an `allow-rdp`
+  rule (priority 1010).
   An **existing** NSG with no inbound rule for 3389 gets that `allow-rdp` rule
   added when a source is given (no other rule changes); without a source the
   launch only warns. The launch log prints `mstsc /v:<address>` and

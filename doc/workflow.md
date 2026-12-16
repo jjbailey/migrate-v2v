@@ -35,7 +35,7 @@ flowchart LR
 
     subgraph LANDINGS["Native Cloud Landings"]
         AWS["S3 → AMI"]
-        AZ["Fixed VHD → page blob<br/>managed image + snapshots"]
+        AZ["Fixed VHD → page blob<br/>Linux boot image or Windows boot snapshot<br/>+ data snapshots"]
         OS["QCOW2 → Glance / Cinder"]
         GCP["GCS → M2VM images"]
     end
@@ -46,8 +46,18 @@ flowchart LR
     VM --> GCPRUN --> GCP
 ```
 
-Azure uses the managed image for the boot disk and managed snapshots for data
-disks. Launch creates an OS disk and managed data disks from those artifacts.
+For a Windows guest, the target determines how the boot disk is prepared:
+
+| Target       | Windows path                                                                                                                                                                                              |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| AWS          | EC2 VM Import processes the OVA. A catalog-driven Windows launch omits the EC2 key pair.                                                                                                                  |
+| Azure        | Both source routes prepare the boot VHD offline. Launch attaches a disk copied from a specialized Windows boot snapshot. Linux boots from a managed image, and both use managed snapshots for data disks. |
+| Google Cloud | The controller prepares the boot VMDK offline before Migrate to Virtual Machines adapts the OS. Data disks skip Google OS adaptation.                                                                     |
+| OpenStack    | Datastore-direct requires guest conversion. It installs virtio drivers, then prepares the Windows boot disk before upload to Glance.                                                                      |
+
+The offline preparation enables Remote Desktop and disables any remaining
+VMware Tools services on the migrated disk. See [Windows guests](windows.md)
+for launch and RDP access by target.
 
 The migration catalog records each completed target artifact and its provenance.
 The launch playbooks select the newest completed migration for a VM unless an

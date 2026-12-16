@@ -112,8 +112,8 @@ azure_projects:
 ```
 
 Each entry holds one service principal and where its migration lands: the
-subscription the principal works in, the resource group the managed images
-are created in (it must already exist), the location for images and the
+subscription the principal works in, the existing resource group for
+managed images and snapshots, the location for those artifacts and the
 staging storage account, and the storage account VHDs are staged in (3-24
 lowercase letters and digits; created when missing, used as-is when it
 exists). Select a subscription with `-e
@@ -121,8 +121,9 @@ azure_target_project=<vault-key-or-subscription-id>`; a single-entry map is
 auto-selected. This is the same file and schema `dib7` uses, so the two
 repositories can share one vault.
 
-Credentials reach the `azure.azcollection` modules through `module_defaults`,
-not the environment, so the secret never appears in `ps` during an upload.
+Credentials reach the `azure.azcollection` modules through `module_defaults`.
+The page-blob uploader reads the service principal from a temporary
+owner-only file. Its command arguments carry the path to that file.
 `bin/reconcile-catalog-azure.py` and `bin/azure-project-facts.py` decrypt
 this vault and use the matching entry's service principal, so a personal
 `az login` (which Entra ID security defaults may block) is not needed.

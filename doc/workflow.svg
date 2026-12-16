@@ -59,20 +59,23 @@
   <text x="1591" y="370" class="label">Azure</text>
   <text x="1591" y="425" class="body">Fixed VHD</text>
   <text x="1591" y="465" class="small">Page blob</text>
-  <text x="1591" y="505" class="small">Image + snapshots</text>
-  <text x="1591" y="545" class="small">Launch VM</text>
+  <text x="1591" y="505" class="small">Linux boot image</text>
+  <text x="1591" y="540" class="small">Windows boot</text>
+  <text x="1591" y="568" class="small">snapshot</text>
 
   <rect x="1802" y="305" width="216" height="285" class="target" fill="#ffffff"/>
   <text x="1822" y="370" class="label">Google Cloud</text>
   <text x="1822" y="425" class="body">GCS → M2VM</text>
   <text x="1822" y="475" class="small">Compute images</text>
-  <text x="1822" y="515" class="small">Launch VM</text>
+  <text x="1822" y="515" class="small">Windows boot</text>
+  <text x="1822" y="545" class="small">disk prepared</text>
 
   <rect x="2033" y="305" width="216" height="285" class="target" fill="#ffffff"/>
   <text x="2053" y="370" class="label">OpenStack</text>
   <text x="2053" y="425" class="body">QCOW2</text>
   <text x="2053" y="475" class="small">Glance + Cinder</text>
-  <text x="2053" y="515" class="small">Launch server</text>
+  <text x="2053" y="515" class="small">Windows needs</text>
+  <text x="2053" y="545" class="small">guest conversion</text>
   <path d="M1795 245 V290" class="arrow"/>
   <text x="90" y="815" class="subtitle">Four targets share source checks; Azure and OpenStack also support datastore-direct streaming.</text>
 </svg>
