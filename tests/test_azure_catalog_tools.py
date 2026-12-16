@@ -69,6 +69,14 @@ def azure_migration(vm, subscription="sub-a", boot=None, data=(), status="comple
         f"azure_data_{data_kind}_ids": [resource_id(name, data_kind + "s") for name in data],
     }
 
+def windows_migration(vm, data=()):
+    """A Windows row: the boot resource is a snapshot of the specialized OS disk."""
+    entry = azure_migration(vm, data=data)
+    entry["azure_os_type"] = "Windows"
+    entry["azure_boot_image_id"] = entry["azure_boot_image_id"].replace("/images/", "/snapshots/")
+    entry["artifact_manifest"]["source_guest_id"] = "windows9_64Guest"
+    return entry
+
 class AzureValidatorTests(unittest.TestCase):
 
     def test_valid_entry_passes(self):
@@ -128,6 +136,27 @@ class AzureValidatorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "V1 or V2"):
             migration.validate(entry)
 
+    def test_windows_row_with_a_boot_snapshot_passes(self):
+        migration.validate(windows_migration("vm-a", data=["vm-a-migration-1-disk-1"]))
+
+    def test_windows_boot_must_be_a_snapshot(self):
+        entry = windows_migration("vm-a")
+        entry["azure_boot_image_id"] = entry["azure_boot_image_id"].replace("/snapshots/", "/images/")
+        with self.assertRaisesRegex(ValueError, "managed snapshot resource ID"):
+            migration.validate(entry)
+
+    def test_linux_boot_must_be_an_image(self):
+        entry = windows_migration("vm-a")
+        entry["azure_os_type"] = "Linux"
+        with self.assertRaisesRegex(ValueError, "managed image resource ID"):
+            migration.validate(entry)
+
+    def test_os_type_must_be_linux_or_windows(self):
+        entry = azure_migration("vm-a")
+        entry["azure_os_type"] = "windows"
+        with self.assertRaisesRegex(ValueError, "Linux or Windows"):
+            migration.validate(entry)
+
     def test_missing_fields_are_named(self):
         entry = azure_migration("vm-a")
         del entry["azure_location"]
@@ -154,6 +183,13 @@ class AzureLookupTests(unittest.TestCase):
         self.assertTrue(projected["azure_data_snapshot_ids"][0].endswith(
             "/snapshots/vm-a-migration-1-disk-1"))
         self.assertEqual(projected["migration_id"], "vm-a-azure-export-clone-1")
+
+    def test_projects_the_os_type(self):
+        self.assertEqual(lookup_azure.project(azure_migration("vm-a"))["azure_os_type"], "Linux")
+        projected = lookup_azure.project(windows_migration("vm-a"))
+        self.assertEqual(projected["azure_os_type"], "Windows")
+        self.assertIn("/snapshots/", projected["azure_boot_image_id"])
+        self.assertEqual(projected["source_guest_id"], "windows9_64Guest")
 
     def test_newest_row_for_the_subscription_wins(self):
         rows = [

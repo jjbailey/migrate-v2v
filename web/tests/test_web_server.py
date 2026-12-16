@@ -821,6 +821,16 @@ class ValidateTests(IsolatedState):
         read_catalog.assert_called_once_with()
         sort_migrations.assert_called_once()
 
+    def test_update_choices_forgets_the_project_facts(self):
+        with patch.object(app, "forget_facts") as forget, \
+             patch.object(app, "form_html", return_value="<p>form</p>"):
+            response = self.request(
+                "POST", "/new/launch/gcp/standard",
+                {"_csrf": "test-csrf", "GCP_TARGET_PROJECT": "site", "_refresh": "1"},
+                cookie=self.session())
+        self.assertEqual(response.status, 200)
+        forget.assert_called_once_with("gcp", "site")
+
     def test_unknown_project_and_vm_are_rejected(self):
         _, errors = self.launch("aws", AWS_TARGET_PROJECT="other", AWS_SUBNET_ID="subnet-1")
         self.assertIn("Select an environment from the vault.", errors)
@@ -1119,6 +1129,18 @@ class FactsQueryTests(unittest.TestCase):
             clock[0] += facts._TTL - 1
             facts.query("gcp", "site", "--zones")
             self.assertEqual(run.call_count, 2)
+
+    def test_forget_makes_the_next_lookup_ask_again(self):
+        ok = subprocess.CompletedProcess([], 0, stdout='{"addresses": []}')
+        with patch.object(facts.subprocess, "run", return_value=ok) as run:
+            facts.query("gcp", "site", "--addresses")
+            facts.query("gcp", "other", "--addresses")
+            facts.query("gcp", "site", "--addresses")
+            self.assertEqual(run.call_count, 2)
+            facts.forget("gcp", "site")
+            facts.query("gcp", "site", "--addresses")
+            facts.query("gcp", "other", "--addresses")
+            self.assertEqual(run.call_count, 3)
 
 if __name__ == "__main__":
     unittest.main()

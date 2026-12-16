@@ -1,0 +1,73 @@
+---
+# playbooks/tasks/migration/common/resolve-source-vm.yml
+# vim: set tabstop=2 shiftwidth=2 expandtab:
+
+# Resolve vm_name to exactly one inventory path in the datacenter. Shared by
+# export-ova.yml, prepare-source-manifest.yml, and resume-vddk.yml, so the
+# exact-name match and its safety checks cannot drift between them.
+#
+# Required inputs:
+#   datacenter, vm_name, govc_url, govc_username, govc_password,
+#   govc_insecure, govc_bin, stdin_env_bin
+# Optional input:
+#   source_vm_allow_missing (default false): accept no match at all, as a
+#   discard does for a VM that was deleted (which took its snapshots with it)
+#   or renamed or moved. A failed lookup or several matches still fail: a
+#   snapshot may then still exist and there is no telling where.
+# Outputs:
+#   source_vm_unresolved (true only when allowed and nothing matched), and
+#   otherwise source_vm_path and source_vm_folder
+
+- name: Resolve the source VM inventory path
+  environment:
+    GOVC_URL: "{{ govc_url }}"
+    GOVC_USERNAME: "{{ govc_username }}"
+    GOVC_INSECURE: "{{ govc_insecure }}"
+  ansible.builtin.command:
+    stdin: "{{ govc_password }}"
+    argv:
+      - "{{ stdin_env_bin }}"
+      - GOVC_PASSWORD
+      - "--"
+      - "{{ govc_bin }}"
+      - find
+      - "/{{ datacenter }}/vm"
+      - -type
+      - m
+  no_log: true
+  register: source_vm_find
+  changed_when: false
+  # no_log hides the whole result, so failure is judged by the assert below,
+  # which can show the (password-free) detail.
+  failed_when: false
+
+- name: Select exact source VM name matches
+  ansible.builtin.set_fact:
+    source_vm_exact_matches: >-
+      {{ (source_vm_find.stdout_lines | default([]))
+         | select('match', '.*/' ~ (vm_name | regex_escape) ~ '$') | list }}
+
+- name: Note whether a source VM allowed to be missing is gone
+  ansible.builtin.set_fact:
+    source_vm_unresolved: >-
+      {{ (source_vm_allow_missing | default(false) | bool)
+         and source_vm_find.rc == 0
+         and source_vm_exact_matches | length == 0 }}
+
+- name: Fail unless the source VM resolves to exactly one inventory path
+  ansible.builtin.assert:
+    that:
+      - source_vm_find.rc == 0
+      - source_vm_exact_matches | length == 1
+    fail_msg: >-
+      Could not resolve '{{ vm_name }}' in datacenter '{{ datacenter }}' (govc
+      exit {{ source_vm_find.rc }}, {{ source_vm_exact_matches | length }}
+      match(es)). {{ source_vm_find.stderr | default('') | trim }}
+  when: not (source_vm_unresolved | bool)
+
+- name: Record the source inventory path
+  ansible.builtin.set_fact:
+    source_vm_path: "{{ source_vm_exact_matches | first }}"
+    source_vm_folder: "{{ (source_vm_exact_matches | first) | regex_replace('/[^/]+$', '') }}"
+  when: not (source_vm_unresolved | bool)
+

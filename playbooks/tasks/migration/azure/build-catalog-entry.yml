@@ -6,19 +6,19 @@
 # The source provenance and migrated_at are added by
 # common/build-migration-entry.yml; only the Azure fields are listed here.
 
-- name: Verify the boot image and data snapshots are in manifest disk order
-  # The catalog's boot image is disk 0 and its data snapshots are the rest, in
-  # order, and a launch attaches them in that order. Refuse to record a row
-  # whose resources do not line up one-to-one with the manifest's disks.
+- name: Verify the boot resource and data snapshots are in manifest disk order
+  # The catalog's boot resource is disk 0 and its data snapshots are the
+  # rest, in order, and a launch attaches them in that order. Refuse to record
+  # a row whose resources do not line up one-to-one with the manifest's disks.
   ansible.builtin.assert:
     that:
-      - (azure_image_names + azure_snapshot_names) == azure_expected_names
+      - (azure_boot_resource_names + azure_snapshot_names) == azure_expected_names
       - >-
-        (azure_image_ids + azure_snapshot_ids) | map('regex_replace', '^.*/', '') | list
+        (azure_boot_resource_ids + azure_snapshot_ids) | map('regex_replace', '^.*/', '') | list
         == azure_expected_names
     fail_msg: >-
-      Imported Azure resources {{ azure_image_names + azure_snapshot_names }}
-      (IDs {{ azure_image_ids + azure_snapshot_ids }}) do not match the
+      Imported Azure resources {{ azure_boot_resource_names + azure_snapshot_names }}
+      (IDs {{ azure_boot_resource_ids + azure_snapshot_ids }}) do not match the
       manifest disk order {{ azure_expected_names }}; not recording a catalog
       entry.
   vars:
@@ -40,8 +40,11 @@
       azure_storage_container: "{{ azure_storage_container }}"
       azure_blob_prefix: "{{ azure_blob_prefix }}"
       azure_hyper_v_generation: "{{ azure_hyper_v_generation_effective }}"
-      azure_boot_image_name: "{{ azure_image_names[0] }}"
-      azure_boot_image_id: "{{ azure_image_ids[0] }}"
+      # Linux: azure_boot_image_* name a managed image. Windows: they name a
+      # managed snapshot of the specialized OS disk (see import.yml).
+      azure_os_type: "{{ azure_os_type }}"
+      azure_boot_image_name: "{{ azure_boot_resource_names[0] }}"
+      azure_boot_image_id: "{{ azure_boot_resource_ids[0] }}"
       azure_data_snapshot_names: "{{ azure_snapshot_names }}"
       azure_data_snapshot_ids: "{{ azure_snapshot_ids }}"
       status: completed

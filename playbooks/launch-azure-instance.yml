@@ -6,14 +6,21 @@
 # becomes the VM's OS disk; each migrated data snapshot is copied into a new
 # managed disk and attached at LUN 0, 1, ... in manifest order.
 #
-# The images are generalized, so Azure provisions the VM: cloud-init (Azure
-# datasource) in the guest creates azure_admin_username with an SSH key and
-# reports ready. A guest without it fails with OSProvisioningTimedOut.
+# A Linux migration's boot image is generalized, so Azure provisions the VM:
+# cloud-init (Azure datasource) in the guest creates azure_admin_username with
+# an SSH key and reports ready. A guest without it fails with
+# OSProvisioningTimedOut.
 #
 # The key is an Azure SSH public key resource named azure_ssh_key_name (default
 # cloud) in the project's resource group, the way the AWS and OpenStack
 # launches use a registered key pair. azure_ssh_public_key_file, when set,
 # supplies the key from a local .pub file instead.
+#
+# A Windows migration's boot disk is a snapshot of the specialized (not
+# sysprepped) OS disk. The launch copies it into <vm>-osdisk and attaches it,
+# so Azure provisions nothing: no admin user, no SSH key, and the guest keeps
+# the accounts, host name and settings it had in vSphere. Sign in over RDP.
+# See doc/windows.md.
 #
 # Azure has no default network, so the play uses a named VNet, subnet, and
 # network security group in the project's resource group, creating each only
@@ -51,6 +58,17 @@
     # the NSG must provide a value (tasks/launch-azure-vm.yml asserts it);
     # "*" is an explicit choice to allow SSH from anywhere.
     azure_ssh_source_prefix: ""
+    # Windows guests: source the NSG's RDP rule (TCP 3389) admits; empty uses
+    # azure_ssh_source_prefix. Given one, a Windows launch adds an allow-rdp
+    # rule to an existing NSG that lacks it, and a created NSG gets one.
+    azure_rdp_source_prefix: ""
+    # Application security group every Windows VM's NIC joins. The NSG is
+    # shared by all launched VMs, so the allow-rdp rule admits 3389 only to
+    # members of this group, not to the Linux VMs.
+    azure_rdp_asg_name: "migrate-v2v-rdp-asg"
+    # Windows guests: Azure Hybrid Benefit / multitenant rights, Windows_Server
+    # or Windows_Client. Empty leaves it unset (pay-as-you-go for Server).
+    azure_license_type: ""
     azure_no_public_ip: false
     azure_public_ip_name: ""
     # Delete unattached <vm>-osdisk / <vm>-data-N disks a deleted VM of the
@@ -64,6 +82,11 @@
     azure_boot_image_id: ""
     azure_data_snapshot_ids: []
     azure_migration_id: ""
+    # Only with azure_boot_image_id (no catalog lookup): Linux or Windows, and
+    # for Windows the snapshot's Hyper-V generation. Empty infers the OS type
+    # from the ID: a snapshot is Windows, an image Linux.
+    azure_os_type: ""
+    azure_hyper_v_generation: ""
     guest_probe_enabled: false
     guest_probe_timeout: 300
     # select-project.yml falls back to this when the vault entry has no
@@ -110,21 +133,6 @@
         fail_msg: >-
           azure_data_snapshot_ids must be a list. Pass it as JSON, for example
           -e '{"azure_data_snapshot_ids": ["/subscriptions/.../snapshots/x"]}'.
-
-    - name: Require an SSH key for the admin user
-      ansible.builtin.assert:
-        that: (azure_ssh_key_name | length > 0) or (azure_ssh_public_key_file | length > 0)
-        fail_msg: >-
-          Pass -e azure_ssh_key_name=<Azure SSH public key resource> (wrapper:
-          AZURE_SSH_KEY_NAME, default cloud) or -e azure_ssh_public_key_file=<path
-          to a .pub file> (wrapper: AZURE_SSH_KEY_FILE); Azure provisions the
-          admin user with that key.
-
-    - name: Read the SSH public key file for the admin user
-      ansible.builtin.slurp:
-        src: "{{ azure_ssh_public_key_file }}"
-      register: azure_ssh_public_key_raw
-      when: azure_ssh_public_key_file | length > 0
 
     - block:
         - name: Select the Azure project for this run
@@ -193,18 +201,68 @@
                 azure_boot_image_id_effective: "{{ azure_lookup.azure_boot_image_id }}"
                 azure_data_snapshot_ids_effective: "{{ azure_lookup.azure_data_snapshot_ids }}"
                 azure_migration_id_effective: "{{ azure_lookup.migration_id }}"
+                azure_os_type_effective: "{{ azure_lookup.azure_os_type | default('Linux', true) }}"
+                azure_hyper_v_generation_effective: "{{ azure_lookup.azure_hyper_v_generation | default('', true) }}"
 
         - name: Use the boot image and data snapshots given on the command line
           ansible.builtin.set_fact:
             azure_boot_image_id_effective: "{{ azure_boot_image_id }}"
             azure_data_snapshot_ids_effective: "{{ azure.data_snapshot_ids }}"
             azure_migration_id_effective: "{{ azure_migration_id }}"
+            azure_os_type_effective: >-
+              {{ azure_os_type if (azure_os_type | length > 0)
+                 else ('Windows' if ('/snapshots/' in (azure_boot_image_id | lower)) else 'Linux') }}
+            azure_hyper_v_generation_effective: "{{ azure_hyper_v_generation }}"
           when: azure_boot_image_id | length > 0
 
         - name: Require a boot image
           ansible.builtin.assert:
             that: azure_boot_image_id_effective | length > 0
             fail_msg: "Provide azure_boot_image_id or run migrate-azure-vm*.yml first."
+
+        # A Linux image is provisioned with the admin user's key; a Windows OS
+        # disk is attached as it is, so neither applies to it.
+        - name: Require a boot resource that matches the OS type
+          ansible.builtin.assert:
+            that:
+              - azure_os_type_effective in ['Linux', 'Windows']
+              - >-
+                ('/snapshots/' if azure_os_type_effective == 'Windows' else '/images/')
+                in (azure_boot_image_id_effective | lower)
+              - >-
+                azure_os_type_effective == 'Linux'
+                or azure_hyper_v_generation_effective in ['V1', 'V2']
+            fail_msg: >-
+              A {{ azure_os_type_effective }} launch needs a
+              {{ 'managed snapshot' if azure_os_type_effective == 'Windows' else 'managed image' }}
+              boot resource{{ ' and azure_hyper_v_generation V1 or V2' if azure_os_type_effective == 'Windows' else '' }};
+              got {{ azure_boot_image_id_effective }}.
+
+        - name: Require an SSH key for the admin user
+          ansible.builtin.assert:
+            that: (azure_ssh_key_name | length > 0) or (azure_ssh_public_key_file | length > 0)
+            fail_msg: >-
+              Pass -e azure_ssh_key_name=<Azure SSH public key resource> (wrapper:
+              AZURE_SSH_KEY_NAME, default cloud) or -e azure_ssh_public_key_file=<path
+              to a .pub file> (wrapper: AZURE_SSH_KEY_FILE); Azure provisions the
+              admin user with that key.
+          when: azure_os_type_effective == 'Linux'
+
+        - name: Read the SSH public key file for the admin user
+          ansible.builtin.slurp:
+            src: "{{ azure_ssh_public_key_file }}"
+          register: azure_ssh_public_key_raw
+          when:
+            - azure_os_type_effective == 'Linux'
+            - azure_ssh_public_key_file | length > 0
+
+        # A manual launch has no catalog guest ID; the RDP command and the
+        # probe skip only need to know it is Windows.
+        - name: Record the guest ID for the access command and probe
+          ansible.builtin.set_fact:
+            azure_guest_id: >-
+              {{ (azure_lookup | default({})).source_guest_id | default('', true)
+                 or ('windows' if azure_os_type_effective == 'Windows' else '') }}
 
         - name: Launch the VM
           module_defaults:
@@ -251,6 +309,28 @@
                 name: "{{ azure_vm_name }}-nic"
               register: azure_nic_info
 
+            # tasks/launch-azure-vm.yml validates and attaches a chosen public
+            # IP, but only when it creates the VM. A reused VM keeps the
+            # address it was created with, so it must already have this one:
+            # otherwise the launch would succeed on another address.
+            - name: Require a reused VM to already have the chosen public IP
+              vars:
+                azure_nic_pip_id: >-
+                  {{ ((azure_nic_info.networkinterfaces | default([]) | first | default({})).ip_configurations
+                      | default([]) | first | default({})).public_ip_address | default('', true) }}
+              ansible.builtin.assert:
+                that:
+                  - (azure_nic_pip_id.split('/') | last | lower) == (azure_public_ip_name | lower)
+                fail_msg: >-
+                  VM {{ azure_vm_name }} already exists and would be reused, but
+                  Public IP {{ azure_public_ip_name }} is not attached to it
+                  ({{ (azure_nic_pip_id.split('/') | last) or 'it has none' }}),
+                  and a reused VM keeps the address it has. Launch without
+                  AZURE_PUBLIC_IP_NAME, or delete the VM and launch again.
+              when:
+                - azure_vm_check.vms | default([]) | length > 0
+                - azure_public_ip_name | length > 0
+
             # Follows the NIC rather than azure_no_public_ip: a reused VM keeps
             # whatever public IP it was created with, or none.
             - name: Read the VM's public IP address
@@ -291,8 +371,7 @@
               ansible.builtin.include_tasks: tasks/probe-guest-ssh.yml
               vars:
                 guest_probe_host: "{{ azure_public_ip or azure_private_ip }}"
-                guest_probe_guest_id: >-
-                  {{ (azure_lookup | default({})).source_guest_id | default('') }}
+                guest_probe_guest_id: "{{ azure_guest_id }}"
 
         - name: Display the Azure VM
           ansible.builtin.debug:
@@ -313,6 +392,7 @@
               azure_location: "{{ azure_location }}"
               azure_vm_size: "{{ azure_vm_size }}"
               azure_boot_image_id: "{{ azure_boot_image_id_effective }}"
+              azure_os_type: "{{ azure_os_type_effective }}"
               azure_data_disk_names: "{{ azure_data_disk_names }}"
               azure_private_ip: "{{ azure_private_ip }}"
               azure_public_ip: "{{ azure_public_ip }}"
@@ -352,7 +432,7 @@
           vars:
             ssh_host: "{{ azure_public_ip or azure_private_ip }}"
             ssh_user: "{{ azure_admin_username }}"
-            ssh_guest_id: "{{ (azure_lookup | default({})).source_guest_id | default('') }}"
+            ssh_guest_id: "{{ azure_guest_id }}"
             ssh_key_name: "{{ azure_ssh_key_name }}"
             ssh_public_key_file: "{{ azure_ssh_public_key_file }}"
 

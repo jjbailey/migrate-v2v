@@ -8,6 +8,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,14 +49,30 @@ def public_ip(name, ip="203.0.113.10", *, location="westus2", allocation="Static
         id=f"/x/publicIPAddresses/{name}",
     )
 
+class FakeUsage:
+    """client.usage: the quota list, or an AzureError when usages is None."""
+    def __init__(self, usages):
+        self.usages = usages
+        self.locations = []
+
+    def list(self, location):
+        self.locations.append(location)
+        if self.usages is None:
+            raise sys.modules["azure.core.exceptions"].AzureError("AuthorizationFailed")
+        return iter(self.usages)
+
+def usage(name, used, limit):
+    return SimpleNamespace(name=SimpleNamespace(value=name), current_value=used, limit=limit)
+
 class FakeClient:
-    def __init__(self, keys=(), skus=()):
+    def __init__(self, keys=(), skus=(), usages=()):
         self.keys = keys
         self.groups = []
         self.ssh_public_keys = self
         self.skus = skus
         self.resource_skus = self
         self.filters = []
+        self.usage = FakeUsage(usages)
 
     def list_by_resource_group(self, resource_group):
         self.groups.append(resource_group)
@@ -155,19 +172,25 @@ class KeypairTests(unittest.TestCase):
         self.assertIn("resource group rg-other): 0", text)
 
     def test_vm_sizes_exclude_other_regions_and_region_wide_restrictions(self):
-        def sku(name, *, resource_type="virtualMachines", locations=("westus2",), restrictions=()):
+        def sku(name, *, resource_type="virtualMachines", locations=("westus2",), restrictions=(),
+                arch=None):
+            capabilities = [
+                SimpleNamespace(name="vCPUs", value="4"),
+                SimpleNamespace(name="MemoryGB", value="16"),
+            ]
+            if arch:
+                capabilities.append(SimpleNamespace(name="CpuArchitectureType", value=arch))
             return SimpleNamespace(
                 name=name, resource_type=resource_type, locations=locations,
-                restrictions=restrictions, capabilities=[
-                    SimpleNamespace(name="vCPUs", value="4"),
-                    SimpleNamespace(name="MemoryGB", value="16"),
-                ])
+                restrictions=restrictions, capabilities=capabilities)
 
         client = FakeClient(skus=[
             sku("Standard_Z", restrictions=[
                 SimpleNamespace(type="Zone", restriction_info=None, values=["1"])]),
             sku("Standard_B"),
             sku("Standard_B"),
+            sku("Standard_B2s_v2", arch="x64"),
+            sku("Standard_B2ps_v2", arch="Arm64"),
             sku("Standard_Disk", resource_type="disks"),
             sku("Standard_Other", locations=("eastus",)),
             sku("Standard_Restricted", restrictions=[
@@ -179,8 +202,50 @@ class KeypairTests(unittest.TestCase):
         self.assertEqual(client.groups, [])
         self.assertEqual(data["location"], "westus2")
         self.assertEqual(data["vm_sizes"], [
-            {"name": name, "vcpus": "4", "memory_gib": "16"} for name in ("Standard_B", "Standard_Z")
+            {"name": name, "vcpus": "4", "memory_gib": "16"} for name in ("Standard_B", "Standard_B2s_v2", "Standard_Z")
         ])
+
+    @staticmethod
+    def sized_sku(name, vcpus, family):
+        return SimpleNamespace(
+            name=name, resource_type="virtualMachines", locations=("westus2",),
+            restrictions=(), family=family, capabilities=[
+                SimpleNamespace(name="vCPUs", value=str(vcpus)),
+                SimpleNamespace(name="MemoryGB", value="8"),
+                SimpleNamespace(name="CpuArchitectureType", value="x64"),
+            ])
+
+    def quota_skus(self):
+        return [
+            self.sized_sku("Standard_B2s_v2", 2, "standardBsv2Family"),
+            self.sized_sku("Standard_D2s_v5", 2, "standardDSv5Family"),
+            self.sized_sku("Standard_D2s_v6", 2, "StandardDsv6Family"),
+            self.sized_sku("Standard_D4s_v6", 4, "StandardDsv6Family"),
+            self.sized_sku("Standard_X2", 2, "standardXFamily"),
+        ]
+
+    def test_vm_sizes_leave_out_sizes_their_quota_cannot_fit(self):
+        client = FakeClient(skus=self.quota_skus(), usages=[
+            usage("cores", 4, 7),                 # 3 cores left in the region
+            usage("standardBsv2Family", 4, 4),    # full: a stopped VM holds it
+            usage("standardDSv5Family", 0, 0),    # never granted
+            usage("StandardDsv6Family", 0, 10),
+            usage("availabilitySets", 0, 2500),   # not a core quota
+        ])
+        data = json.loads(self.run_main(["--vm-sizes", "--json"], client))
+        self.assertEqual(client.usage.locations, ["westus2"])
+        # D4s_v6 fits its family but not the 3 regional cores left; a family
+        # missing from the usage list (X) is not judged.
+        self.assertEqual([size["name"] for size in data["vm_sizes"]],
+                         ["Standard_D2s_v6", "Standard_X2"])
+
+    def test_vm_sizes_are_all_listed_when_quota_cannot_be_read(self):
+        client = FakeClient(skus=self.quota_skus(), usages=None)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            data = json.loads(self.run_main(["--vm-sizes", "--json"], client))
+        self.assertEqual(len(data["vm_sizes"]), 5)
+        self.assertIn("not checked against quota", err.getvalue())
 
     def test_public_ips_are_unused_static_standard_ipv4_in_the_location(self):
         client = FakeNetworkClient([

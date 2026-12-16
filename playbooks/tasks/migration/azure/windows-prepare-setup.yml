@@ -1,0 +1,24 @@
+---
+# playbooks/tasks/migration/azure/windows-prepare-setup.yml
+# vim: set tabstop=2 shiftwidth=2 expandtab:
+
+# Make libguestfs ready for bin/prepare-windows-guest.sh: the packages and the
+# fixed appliance the OpenStack guest conversion uses, set up the same way
+# (a host installs and builds them, a container already has them). Runs before
+# the snapshot from common/export-ova.yml and common/prepare-source-manifest.yml,
+# so a controller that cannot prepare the guest stops before anything is
+# created, and from import.yml, which a resume reaches. The GCP migration
+# uses it too (gcp/windows-prepare.yml), passing its own settings as
+# azure_windows_prepare and azure_libguestfs_path.
+#
+# Expects source_guest_id.
+
+- name: Set up libguestfs to prepare the Windows guest
+  ansible.builtin.include_tasks: ../openstack/guest-convert-setup-vddk.yml
+  vars:
+    openstack_guest_convert: true
+    openstack_libguestfs_path: "{{ azure_libguestfs_path }}"
+  when:
+    - azure_windows_prepare | default(true) | bool
+    - (source_guest_id | default('')) is match('(?i)^win')
+

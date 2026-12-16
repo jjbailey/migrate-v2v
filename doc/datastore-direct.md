@@ -9,8 +9,7 @@ VM and streams each frozen disk straight from the datastore. For Azure,
 `playbooks/migrate-azure-vm-vddk.yml` converts each disk to a fixed VHD and
 uploads it as a page blob. For OpenStack,
 `playbooks/migrate-openstack-vm-vddk.yml` converts each disk to QCOW2 and
-uploads it to Glance. The existing `migrate-azure-vm.yml` and
-`migrate-openstack-vm.yml` are unchanged; the two methods share the catalog
+uploads it to Glance. Standard OVF and datastore-direct runs share a catalog
 format, so launch, lookup, and reconcile work on either. Everything in this
 document applies to both targets unless a section says otherwise.
 
@@ -110,6 +109,12 @@ compression runs after the in-place pass, because the pass rewrites clusters.
   Launch the instance with a Windows-capable flavor; the images carry
   `os_type=windows`.
 
+  After `virt-v2v-in-place` and before upload, the play prepares the Windows
+  boot QCOW2 offline. This enables Remote Desktop for every Windows firewall
+  profile, brings data disks online, and disables any remaining VMware Tools
+  services. Use `-e openstack_windows_prepare=false` to skip the registry
+  preparation. Windows still requires guest conversion.
+
 - The boot disk's Glance image gets `hw_disk_bus=virtio`, `hw_vif_model=virtio`,
   `os_type` (`windows` or `linux`), and `migrate_v2v_guest_converted=true`, so
   Nova presents the hardware the conversion assumed.
@@ -153,16 +158,20 @@ compression runs after the in-place pass, because the pass rewrites clusters.
 
 `playbooks/migrate-azure-vm-vddk.yml` (wrapper `bin/migrate-azure-vm-vddk.sh`)
 uses the same snapshot, manifest, backends, resume, and discard as
-the OpenStack playbook ([OpenStack Usage](#openstack-usage)). Only the per-disk output differs: `qemu-img`
+the OpenStack playbook ([OpenStack Usage](#openstack-usage)). `qemu-img`
 writes each stream as the fixed-format VHD Azure requires (`-O vpc -o
-subformat=fixed,force_size=on`, so the virtual size stays exact), which
-is uploaded as a page blob. The boot disk becomes a managed image and data
-disks become managed snapshots, as in `migrate-azure-vm.yml`.
+subformat=fixed,force_size=on`, so the virtual size stays exact).
+Before upload, the Windows boot VHD gets the offline registry preparation
+described in [Windows guests](windows.md#guest-preparation-automatic).
+Then `bin/upload-page-blob.py` uploads each VHD as a page blob. The boot
+disk becomes a Linux managed image or a specialized Windows snapshot. Data
+disks become managed snapshots on either OS, as in `migrate-azure-vm.yml`.
 
 ```text
 nbdkit -r  vddk | curl   → read-only NBD export on a Unix socket
   → qemu-img convert -f raw -O vpc (fixed)  disks/disk-N.vhd
-  → page blob in the staging container → boot image or data snapshot
+  → Windows boot disk only: offline registry preparation
+  → page blob → Linux boot image, Windows boot snapshot, or data snapshot
 ```
 
 ```bash
@@ -176,9 +185,9 @@ The wrapper takes the same environment variables as `bin/migrate-azure-vm.sh`
 (including `PREFLIGHT_ONLY`) plus `BACKEND`, `REQUIRE_CBT`, `DISCARD_RUN_ID`,
 and `VCENTER_CA_BUNDLE`, which the standard wrapper refuses;
 there is no `COMPRESS` (Azure needs an uncompressed fixed VHD). The manifest
-records the source firmware, so the image's Hyper-V generation (V1 for BIOS,
+records the source firmware, so the boot artifact's Hyper-V generation (V1 for BIOS,
 V2 for UEFI) follows the VM as with the OVF method. A discard removes the run's
-snapshot, run directory, staged blobs, managed image, and data snapshots, found
+snapshot, run directory, staged blobs, and the Azure image or snapshots, found
 by the run-ID-derived names. A fixed VHD is staged at the disk's full virtual
 size, written sparse, so it costs only the used blocks on the controller.
 
@@ -186,9 +195,9 @@ The Azure path shares `initialize`, `prepare-disks`, `import`, and
 `import-disk` with the OVF method; `export_format: datastore` selects
 `azure/convert-disk-vddk.yml` instead of `convert-disk.yml` and skips the OVF
 VMDK checks. That file and its OpenStack counterpart only set the output
-format and path; the nbdkit stream itself is `common/convert-disk-vddk.yml`. Tested end to end with the `vddk` backend on the same two-disk
-Debian VM (UEFI, so a V2 image); resume, discard, and the `curl` backend have
-not been exercised against Azure.
+format and path. The nbdkit stream itself is shared. Azure migration has
+been tested with the `vddk` backend on a two-disk Debian VM (UEFI, so a V2
+image). See [Tested](#tested) for the later recovery tests.
 
 A clean Ubuntu 24.04.5 controller also migrated a one-disk, 40 GiB UEFI Ubuntu
 26.04.1 VM with VDDK to a V2 Azure image. The snapshot and controller staging
@@ -503,13 +512,17 @@ the web UI's Resume action):
 - finished with an active image, a catalog entry, the run marked completed,
   and the snapshot removed from the source VM.
 
-Still not tested against a real vCenter: resume with the `curl` backend, resume
-to Azure, resume of a multi-disk run that failed after some disks were already
-uploaded, VMs that already have snapshots (`vddk` backend), and VMFS, vSAN, or
-vVol datastores. VixDiskLib's allocated-block query is used, but the NFS
-datastore reported every block allocated, so zeros were still read.
+Failure and resume have since been tested against a real vCenter for the Azure
+target as well, as they have for the other migration targets. Also tested
+since: resume with the `curl` backend, resume of a multi-disk run that failed
+after some disks were already uploaded, VMs that already have snapshots
+(`vddk` backend), and VMFS datastores.
 
-`tests/test_vddk_resume.py` covers the untested cases against a stub `govc`
+Still not tested against a real vCenter: vSAN and vVol datastores. In the NFS
+test above, VixDiskLib's allocated-block query was used, but the datastore
+reported every block allocated, so zeros were still read.
+
+`tests/test_vddk_resume.py` also covers resume against a stub `govc`
 and a fake Glance: a failed upload followed by a resume, snapshot and manifest
 checks, discard, and backend pinning. `tests/test_vddk_resume_azure.py` does
 the same for the Azure import and discard against a fake

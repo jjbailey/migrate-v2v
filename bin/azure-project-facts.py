@@ -16,7 +16,10 @@ are what launch-azure-instance.yml resolves AZURE_SSH_KEY_NAME against, the
 way the AWS and OpenStack launches use a registered key pair.
 --resource-group lists another group instead.
 --vm-sizes lists VM sizes offered to the subscription in the vault entry's
-location, excluding region-wide restrictions reported by Azure.
+location, excluding region-wide restrictions reported by Azure, Arm64 sizes
+(migrated guests are x64), and sizes whose vCPUs do not fit in the cores
+left in their family's quota or the region's total. When the quota cannot
+be read, no size is left out for quota.
 --public-ips lists unattached static Standard IPv4 Public IP resources in the
 vault entry's resource group and location.
 
@@ -106,7 +109,41 @@ def print_keypairs_table(pairs, resource_group):
         print("\n".join(format_table(
             pairs, ["name", "type", "fingerprint", "location"])))
 
+def free_cores(client, location):
+    """Return ({family: free cores}, regional free cores) for the location.
+
+    Keys are casefolded quota names such as "standardbsv2family". Azure
+    counts a VM's cores against its family and against the region total
+    ("cores") until the VM is deallocated or deleted.
+    Returns (None, None) when the usage cannot be read, for example when
+    the service principal lacks Microsoft.Compute/locations/usages/read.
+    """
+    from azure.core.exceptions import AzureError
+    families, regional = {}, None
+    try:
+        for usage in client.usage.list(location):
+            name = str(getattr(usage.name, "value", "") or "").casefold()
+            if not name or usage.limit is None:
+                continue
+            left = int(usage.limit) - int(usage.current_value or 0)
+            if name == "cores":
+                regional = left
+            elif name.endswith("family"):
+                families[name] = left
+    except AzureError as error:
+        print(f"azure-project-facts: VM sizes are not checked against quota: {error}",
+              file=sys.stderr)
+        return None, None
+    return families, regional
+
+def size_vcpus(capabilities):
+    try:
+        return int(capabilities.get("vCPUs") or 0)
+    except ValueError:
+        return 0
+
 def gather_vm_sizes(client, location):
+    families, regional = free_cores(client, location)
     sizes = {}
     for sku in client.resource_skus.list(filter=f"location eq '{location}'"):
         if (sku.resource_type != "virtualMachines" or not sku.name
@@ -125,6 +162,17 @@ def gather_vm_sizes(client, location):
         if restricted:
             continue
         capabilities = {cap.name: cap.value for cap in sku.capabilities or []}
+        # Migrated VMware guests are x64; an Arm64 size cannot boot their disks.
+        if (capabilities.get("CpuArchitectureType") or "x64").casefold() != "x64":
+            continue
+        # Leave out a size Azure would refuse for quota right now. A family
+        # missing from the usage list is not judged.
+        vcpus = size_vcpus(capabilities)
+        family = str(getattr(sku, "family", "") or "").casefold()
+        if families is not None and vcpus and (
+                (family in families and families[family] < vcpus)
+                or (regional is not None and regional < vcpus)):
+            continue
         sizes[sku.name] = {
             "name": sku.name,
             "vcpus": capabilities.get("vCPUsAvailable") or capabilities.get("vCPUs", ""),

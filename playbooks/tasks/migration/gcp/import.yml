@@ -36,11 +36,15 @@
 - name: Plan the staging object and image name for every disk
   # Deriving both names once removes the need for each phase to recompute them
   # from a loop position, so no phase depends on another phase's iteration order.
+  # A prepared Windows boot disk (windows-prepare.yml) is staged in place of
+  # the exported VMDK, under the same object name.
   ansible.builtin.set_fact:
     gcp_disk_plan: >-
       {{ gcp_disk_plan | default([]) + [{
         'index': item.index,
-        'path': item.path,
+        'path': (gcp_prepared_boot_disk_path
+                 if gcp_plan_position == 0 and (gcp_prepared_boot_disk_path | default('') | length > 0)
+                 else item.path),
         'object': gcs_prefix ~ '/disk-' ~ item.index ~ '.vmdk',
         'image': gcp_image_prefix ~ '-disk-' ~ item.index,
         'is_boot': gcp_plan_position == 0,

@@ -57,6 +57,9 @@ host migration tools listed in the top-level README. Encrypted vaults must
 already be in `$ARTIFACT_ROOT/vaults`.
 
 The script runs as the account that should own the artifacts and web state.
+To add or remove web accounts later, run the account commands as that same
+account; see
+[Manage web accounts](../web/README.md#manage-web-accounts).
 The systemd services point to this checkout, so keep it at its current path.
 It prompts for the vault password and the `operator` sign-in password. If the
 password file or either generated systemd unit already exists, remove it or

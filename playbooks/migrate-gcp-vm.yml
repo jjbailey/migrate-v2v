@@ -41,6 +41,16 @@
     gcp_image_lookup_retries: 20
     gcp_image_lookup_delay: 3
     gcp_replace_existing_image: true
+    # Windows guests: before staging, switch VMware Tools off, enable Remote
+    # Desktop for every firewall profile and set SAN policy OnlineAll in the
+    # boot disk's registry (bin/prepare-windows-guest.sh). Google's own
+    # adaptation leaves Tools faulting at every sign-in. Needs libguestfs and
+    # scratch space for the disk's data; see doc/windows.md.
+    gcp_windows_prepare: true
+    # A fixed libguestfs appliance, as for the Azure and OpenStack migrations.
+    gcp_libguestfs_path: >-
+      {{ lookup('ansible.builtin.env', 'LIBGUESTFS_PATH')
+         | default(artifact_root ~ '/libguestfs-appliance', true) }}
 
   tasks:
     - name: Run shared VMware preflight checks

@@ -287,6 +287,11 @@ print("converted", sys.argv[1:])
         dpkg_query = bin_dir / "dpkg-query"
         dpkg_query.write_text("#!/bin/sh\nprintf 'install ok installed'\n")
         dpkg_query.chmod(0o755)
+        # bin/prepare-windows-guest.sh stand-in, which a Windows conversion
+        # runs afterwards on the boot disk: records its arguments.
+        preparer = bin_dir / "prepare-windows-guest"
+        preparer.write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" > "$(dirname "$0")/prepare-call"\n')
+        preparer.chmod(0o755)
         if fail:
             (bin_dir / "v2v-fail").write_text("")
         pending = []
@@ -303,6 +308,7 @@ print("converted", sys.argv[1:])
             # Registered by guest-convert-setup-vddk.yml in preflight.
             "guest_convert_uid": {"stdout": "0"},
             "openstack_guest_convert_args": ["--firstboot", "/tmp/first boot.sh"],
+            "openstack_windows_prepare_script": str(preparer),
             "openstack_virtio_win_default_path": str(self.tmp / "default-virtio-win.iso"),
             "openstack_virtio_win": virtio_win or str(self.tmp / "no-virtio-win.iso"),
             "openstack_convert_args": [],
@@ -379,6 +385,8 @@ print("converted", sys.argv[1:])
         self.assertEqual(call["virtio_win"], str(iso))
         marker = json.loads((self.run_dir / "guest-converted.json").read_text())
         self.assertTrue(marker["windows"])
+        self.assertEqual((self.tmp / "fakebin" / "prepare-call").read_text().strip(),
+                         f"{self.run_dir}/disks/disk-0.qcow2 qcow2")
 
     def test_guest_convert_refuses_windows_without_virtio_win(self):
         played, call, _ = self.guest_convert(guest_id="windows9_64Guest", disks=1)

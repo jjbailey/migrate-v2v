@@ -65,6 +65,9 @@ m = module("resource_group", "storage_account_name", "container", "blob", "blob_
            "src", "force", "state")
 state = load()
 blob = m.params["blob"]
+if blob is None:
+    # Container only: import-disk.yml ensures it before the script uploads.
+    m.exit_json(changed=False)
 if m.params["state"] == "absent":
     state["calls"].append(["delete-blob", blob])
     state["blobs"].pop(blob, None)
@@ -120,9 +123,11 @@ m.exit_json(changed=False, images=[
     for name, status in sorted(state["images"].items())])
 ''',
     "azure_rm_snapshot": '''
-m = module("resource_group", "name", "location", "sku", "creation_data", "tags", "state")
+m = module("resource_group", "name", "location", "os_type", "sku", "creation_data", "tags",
+           "state")
 state = load()
 name = m.params["name"]
+state.setdefault("os_types", {})[name] = m.params["os_type"]
 if m.params["state"] == "absent":
     state["calls"].append(["delete-snapshot", name])
     state["snapshots"].pop(name, None)
@@ -152,6 +157,36 @@ m.exit_json(changed=False, state=[
 ''',
 }
 
+# Stands in for bin/upload-page-blob.py, with the fake module's upload
+# behaviour: a listed blob fails once and is left partial.
+UPLOADER = r'''import json, os, sys
+args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
+json.load(open(args["--credentials"]))
+path = os.environ["FAKE_AZURE_STATE"]
+state = json.load(open(path))
+blob = args["--blob"]
+state["calls"].append(["upload", blob])
+if blob in state["fail"]["blob"]:
+    state["fail"]["blob"].remove(blob)
+    state["blobs"][blob] = False
+    json.dump(state, open(path, "w"))
+    sys.exit("fake upload failure for " + blob)
+if not os.path.exists(args["--src"]):
+    sys.exit("no staged VHD " + args["--src"])
+state["blobs"][blob] = True
+json.dump(state, open(path, "w"))
+'''
+
+# Stands in for bin/prepare-windows-guest.sh: records the disk it was given.
+PREPARER = r'''import json, os, sys
+path = os.environ["FAKE_AZURE_STATE"]
+state = json.load(open(path))
+if not os.path.exists(sys.argv[1]):
+    sys.exit("no staged VHD " + sys.argv[1])
+state["calls"].append(["prepare-windows", os.path.basename(sys.argv[1]), sys.argv[2]])
+json.dump(state, open(path, "w"))
+'''
+
 @unittest.skipUnless(shutil.which("nbdkit") and shutil.which("qemu-img"),
                      "needs nbdkit and qemu-img")
 class ImportResumeAzure(ResumeTestCase):
@@ -167,6 +202,11 @@ class ImportResumeAzure(ResumeTestCase):
         for name, body in MODULES.items():
             (collection / "plugins/modules" / f"{name}.py").write_text(PRELUDE + body)
         self.azure_state = self.tmp / "azure.json"
+        self.uploader = self.tmp / "fake-upload-page-blob.py"
+        self.uploader.write_text(UPLOADER)
+        self.preparer = self.tmp / "fake-prepare-windows-guest"
+        self.preparer.write_text(f"#!{sys.executable}\n" + PREPARER)
+        self.preparer.chmod(0o755)
         self.set_azure()
         self.staging = self.run_dir / "disks"
         self.disks = []
@@ -200,6 +240,9 @@ class ImportResumeAzure(ResumeTestCase):
             "azure_resource_group": "rg", "azure_storage_account": "acct",
             "azure_storage_container": "images", "azure_location": "eastus",
             "azure_module_defaults": {}, "azure_replace_existing_image": True,
+            "azure_page_blob_uploader": str(self.uploader),
+            "azure_windows_prepare_script": str(self.preparer),
+            "azure_libguestfs_path": str(self.tmp / "appliance"),
             "azure_blob_prefix": BLOBS, "azure_image_prefix": IMAGE,
             "azure_staging_dir": str(self.staging),
             "azure_hyper_v_generation_effective": "V2",
@@ -230,6 +273,35 @@ class ImportResumeAzure(ResumeTestCase):
         self.assertEqual(self.azure()["images"], {f"{IMAGE}-disk-0": "Succeeded"})
         self.assertEqual(self.azure()["snapshots"], {f"{IMAGE}-disk-1": "Succeeded"})
         self.assertEqual(self.leftovers(), [])
+
+    def test_windows_boot_disk_becomes_a_snapshot(self):
+        manifest = {"disks": self.disks, "source_guest_id": "windows9_64Guest"}
+        played = self.import_disks(resume=False, artifact_manifest=manifest)
+        self.assertEqual(played.returncode, 0, played.stdout + played.stderr)
+        self.assertEqual(self.azure()["images"], {})
+        self.assertEqual(self.azure()["snapshots"], {f"{IMAGE}-disk-0": "Succeeded",
+                                                    f"{IMAGE}-disk-1": "Succeeded"})
+        self.assertEqual(self.azure()["os_types"], {f"{IMAGE}-disk-0": "Windows",
+                                                   f"{IMAGE}-disk-1": None})
+        self.assertIn(f"boot snapshot {IMAGE}-disk-0", self.output(played))
+        # Only the boot disk's registry is prepared, before its upload.
+        calls = self.azure()["calls"]
+        self.assertEqual([call for call in calls if call[0] == "prepare-windows"],
+                         [["prepare-windows", "disk-0.vhd", "raw"]])
+        self.assertLess(calls.index(["prepare-windows", "disk-0.vhd", "raw"]),
+                        calls.index(["upload", f"{BLOBS}/disk-0.vhd"]))
+
+    def test_windows_preparation_can_be_turned_off(self):
+        manifest = {"disks": self.disks, "source_guest_id": "windows9_64Guest"}
+        played = self.import_disks(resume=False, artifact_manifest=manifest,
+                                   azure_windows_prepare=False)
+        self.assertEqual(played.returncode, 0, played.stdout + played.stderr)
+        self.assertNotIn("prepare-windows", [call[0] for call in self.azure()["calls"]])
+
+    def test_linux_boot_disk_is_not_prepared(self):
+        played = self.import_disks(resume=False)
+        self.assertEqual(played.returncode, 0, played.stdout + played.stderr)
+        self.assertNotIn("prepare-windows", [call[0] for call in self.azure()["calls"]])
 
     def test_resume_after_a_failed_data_disk_upload_reuses_the_boot_image(self):
         self.set_azure(fail={"blob": [f"{BLOBS}/disk-1.vhd"]})

@@ -241,8 +241,16 @@ def validate(entry):
             )
         names = [entry["azure_boot_image_name"], *data_names]
         validate_image_order(names, disks, "Azure resource name")
+        # A Linux boot disk is a managed image Azure provisions; a Windows one
+        # is a snapshot of the specialized OS disk, which a launch attaches.
+        # Rows from before azure_os_type are Linux.
+        os_type = entry.get("azure_os_type", "Linux")
+        if os_type not in ("Linux", "Windows"):
+            raise ValueError("azure_os_type must be Linux or Windows when present")
+        boot_check = ((AZURE_SNAPSHOT_ID, "snapshots") if os_type == "Windows"
+                      else (AZURE_IMAGE_ID, "images"))
         checks = [(entry["azure_boot_image_id"], entry["azure_boot_image_name"],
-                   AZURE_IMAGE_ID, "images")]
+                   *boot_check)]
         checks += [(value, name, data_pattern, resource)
                    for value, name in zip(data_ids, data_names)]
         for resource_id, name, pattern, collection in checks:

@@ -108,11 +108,70 @@ def configured_boot_disk(machine, disk_keys):
             return key
     return None
 
-def inspect_vm(info):
+def controller_kind(device):
+    """Return 'ide', 'scsi', 'sata' or 'nvme' for a disk controller, else None.
+
+    Uses _typeName, or for JSON that omits it the device key ranges vSphere
+    assigns each controller type (IDE 200, SCSI 1000, SATA 15000, NVMe 31000).
+    """
+    type_name = device.get("_typeName")
+    if type_name is not None:
+        if type_name == "VirtualIDEController":
+            return "ide"
+        if type_name in {"VirtualAHCIController", "VirtualSATAController"}:
+            return "sata"
+        if type_name == "VirtualNVMEController":
+            return "nvme"
+        if (type_name.endswith("SCSIController") or type_name == "VirtualBusLogicController"
+                or type_name.startswith("VirtualLsiLogic")):
+            return "scsi"
+        return None
+    key = device.get("key")
+    if not isinstance(key, int):
+        return None
+    for kind, first in (("ide", 200), ("scsi", 1000), ("sata", 15000), ("nvme", 31000)):
+        if first <= key < first + 100:
+            return kind
+    return None
+
+def single_machine(info):
     machines = info.get("virtualMachines") or []
     if len(machines) != 1:
         raise ValueError(f"expected exactly one VM, found {len(machines)}")
-    machine = machines[0]
+    return machines[0]
+
+def boot_disk_address(info):
+    """Return where the VM's configured boot disk is attached, or None.
+
+    None when config.bootOptions.bootOrder names no disk (the firmware default
+    applies). Otherwise {"controller": kind, "bus": n, "unit": n,
+    "capacity_bytes": n, "device_key": k}: an address an exported OVF keeps
+    (controller Address and disk AddressOnParent), unlike the device key.
+    """
+    machine = single_machine(info)
+    devices = ((machine.get("config") or {}).get("hardware") or {}).get("device") or []
+    disks = {device["key"]: device for device in disk_devices(devices)}
+    boot_key = configured_boot_disk(machine, set(disks))
+    if boot_key is None:
+        return None
+    disk = disks[boot_key]
+    controller = next((device for device in devices if isinstance(device, dict)
+                       and device.get("key") == disk.get("controllerKey")), None)
+    label = f"boot disk {boot_key}"
+    if controller is None or controller.get("busNumber") is None:
+        raise ValueError(f"{label} has no controller with a bus number")
+    kind = controller_kind(controller)
+    if kind is None:
+        raise ValueError(f"{label} is on an unrecognized controller "
+                         f"({controller.get('_typeName', controller.get('key'))})")
+    if disk.get("unitNumber") is None:
+        raise ValueError(f"{label} has no unit number")
+    return {"controller": kind, "bus": int(controller["busNumber"]),
+            "unit": int(disk["unitNumber"]), "capacity_bytes": capacity_bytes(disk),
+            "device_key": boot_key}
+
+def inspect_vm(info):
+    machine = single_machine(info)
     devices = ((machine.get("config") or {}).get("hardware") or {}).get("device") or []
 
     controllers = {
@@ -183,10 +242,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("json_file", nargs="?", type=Path,
                         help="govc vm.info -json output (default: stdin)")
+    parser.add_argument("--boot-disk", action="store_true",
+                        help="print only the configured boot disk's address (null if none), "
+                             "for inspect-ova.py --boot-disk")
     args = parser.parse_args()
     try:
         text = args.json_file.read_text() if args.json_file else sys.stdin.read()
-        print(json.dumps(inspect_vm(json.loads(text)), indent=2, sort_keys=False))
+        inspect = boot_disk_address if args.boot_disk else inspect_vm
+        print(json.dumps(inspect(json.loads(text)), indent=2, sort_keys=False))
     except (OSError, ValueError, KeyError) as error:
         raise SystemExit(f"inspect-vm: {error}")
 

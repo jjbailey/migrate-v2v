@@ -47,6 +47,9 @@ def project(entry):
         "azure_data_snapshot_names": entry.get("azure_data_snapshot_names", []),
         "azure_data_snapshot_ids": entry.get("azure_data_snapshot_ids", []),
         "azure_hyper_v_generation": entry.get("azure_hyper_v_generation", ""),
+        # Windows: the boot ID is a snapshot to attach, not an image to
+        # provision. Rows from before this field are Linux.
+        "azure_os_type": entry.get("azure_os_type", "Linux"),
         "migration_id": entry.get("clone_name", ""),
         "source_vcenter_key": entry.get("source_vcenter_key", ""),
         "source_guest_id": (entry.get("artifact_manifest") or {}).get("source_guest_id", ""),

@@ -35,6 +35,10 @@
     instance_type: "t3.medium"
     vpc_subnet_id: ""
     security_groups: []
+    # EC2 key pair. Not given to a Windows guest (the migration's recorded
+    # guest ID starts with "win"): EC2 uses a Windows key pair only to
+    # encrypt a password it generates, which a migrated guest, keeping its own
+    # accounts, never does, and it refuses ED25519 key pairs for Windows AMIs.
     key_name: ""
     assign_public_ip: true
     elastic_ip_allocation_id: ""
@@ -261,6 +265,20 @@
           Choose an Elastic IP advertised in the subnet's network border group.
       when: elastic_ip_allocation_id | length > 0
 
+    - name: Decide whether the instance gets the key pair
+      ansible.builtin.set_fact:
+        launch_key_name: >-
+          {{ '' if ((source_guest_id | default('')) is match('(?i)^win')) else key_name }}
+
+    - name: Note that a Windows guest gets no key pair
+      ansible.builtin.debug:
+        msg: >-
+          {{ vm_name }} is a Windows guest, so key pair {{ key_name }} is not
+          given to it: sign in over RDP with an account from the source VM.
+      when:
+        - key_name | length > 0
+        - launch_key_name | length == 0
+
     - name: Launch the instance
       amazon.aws.ec2_instance:
         name: "{{ instance_name }}"
@@ -268,7 +286,7 @@
         instance_type: "{{ instance_type }}"
         vpc_subnet_id: "{{ vpc_subnet_id }}"
         security_groups: "{{ aws.security_groups }}"
-        key_name: "{{ key_name if key_name | length > 0 else omit }}"
+        key_name: "{{ launch_key_name if launch_key_name | length > 0 else omit }}"
         network_interfaces:
           - assign_public_ip: "{{ assign_public_ip and (elastic_ip_allocation_id | length == 0) }}"
         tags: "{{ {'MigratedFrom': vm_name, 'SourceImportTaskId': source_import_task_id} | combine(extra_tags) }}"
@@ -376,5 +394,5 @@
              | default(launch_result.instances[0].private_ip_address | default(''), true) }}
         ssh_user: "{{ launch_ssh_user }}"
         ssh_guest_id: "{{ source_guest_id | default('') }}"
-        ssh_key_name: "{{ key_name }}"
+        ssh_key_name: "{{ launch_key_name }}"
 

@@ -30,7 +30,7 @@ INSTANCE_NAME=$(input "GCP instance name (blank to derive it from $VM_NAME):" "$
 # for radio(). KIND selects the formatter
 # (zones|machine_types|networks|subnetworks|addresses) ; CURRENT pre-selects the
 # existing value, or is kept as a "(current value, not in list)" row when
-# absent. EXTRA carries mode flags (--zone/--region). Returns 1 when the
+# absent; with no CURRENT the first row is selected, except for addresses. EXTRA carries mode flags (--zone/--region). Returns 1 when the
 # lookup fails so the caller falls back to manual entry.
 load_gcp_section_choices()
 {
@@ -70,10 +70,13 @@ for row in rows:
                            (row.get("name"), row.get("network_tier"),
                             row.get("description")) if part)
         label = address + (" (" + detail + ")" if detail else "")
+    # With nothing chosen yet the first row is the default, except for
+    # addresses: the caller offers an automatic address first, and a reserved
+    # one is taken only when chosen.
     if cur:
         status = "ON" if name == cur else "OFF"
     else:
-        status = "ON" if not out else "OFF"
+        status = "ON" if not out and kind != "addresses" else "OFF"
     out.append("%s\t%s\t%s" % (name, label, status))
 if not out:
     raise SystemExit(1)

@@ -269,25 +269,34 @@
           changed_when: false
           when: gcp_static_address | length > 0
 
+        # A new instance takes the address at creation. A reused one (left by
+        # an earlier run) is not recreated and never changes its address, so
+        # it must already have this one: otherwise the launch would succeed,
+        # and record the address, while the instance kept another.
         - name: Validate the selected static external IP address
           vars:
             selected_address: "{{ gcp_static_address_description.stdout | from_json }}"
             expected_instance_suffix: "/zones/{{ gcp_zone }}/instances/{{ gcp_instance_name }}"
             address_users: "{{ selected_address.users | default([]) }}"
+            gcp_reusing_instance: "{{ gcp_instance_check.rc == 0 }}"
           ansible.builtin.assert:
             that:
               - selected_address.addressType | default('') == 'EXTERNAL'
               - selected_address.ipVersion | default('IPV4') == 'IPV4'
               - selected_address.networkTier | default('PREMIUM') in ['PREMIUM', 'STANDARD']
               - >-
-                (selected_address.status | default('') == 'RESERVED' and address_users | length == 0)
-                or
-                (gcp_instance_check.rc == 0 and selected_address.status | default('') == 'IN_USE'
+                (selected_address.status | default('') == 'IN_USE'
                  and address_users | select('search', expected_instance_suffix ~ '$') | list | length == 1)
+                if gcp_reusing_instance | bool else
+                (selected_address.status | default('') == 'RESERVED' and address_users | length == 0)
             fail_msg: >-
-              Static address {{ gcp_static_address }} must be an unused regional
-              external IPv4 address in {{ gcp_region }}, or already attached to
-              the instance being reused.
+              {% if gcp_reusing_instance | bool %}Instance {{ gcp_instance_name }}
+              already exists and would be reused, but static address
+              {{ gcp_static_address }} is not attached to it, and a reused
+              instance keeps the address it has. Launch without
+              GCP_STATIC_ADDRESS, or delete the instance and launch again.{% else %}Static
+              address {{ gcp_static_address }} must be an unused regional external
+              IPv4 address in {{ gcp_region }}.{% endif %}
           when: gcp_static_address | length > 0
 
         - name: Refuse to reuse an instance from another migration
@@ -346,10 +355,13 @@
                      + (['--metadata-from-file=ssh-keys=' ~ gcp_ssh_keys_file.path]
                         if (gcp_ssh_public_key_file | length > 0) else []) + gcp_data_disk_args }}
 
-            # An external IP on a network whose firewall admits SSH from anywhere
-            # (the default network's default-allow-ssh does) leaves the migrated
+            # An external IP on a network whose firewall admits SSH (RDP for a
+            # Windows guest) from anywhere - the default network's
+            # default-allow-ssh and default-allow-rdp do - leaves the migrated
             # guest, with its source credentials, reachable from the internet.
             # Azure refuses that unless asked; here the launch says so plainly.
+            # The network is matched below, not in --filter: the API rejects a
+            # regular expression anchored with $ on the network field.
             - name: List the network's ingress firewall rules
               ansible.builtin.command:
                 argv:
@@ -358,7 +370,7 @@
                   - firewall-rules
                   - list
                   - "--project={{ gcp_project }}"
-                  - "--filter=network~/{{ gcp_network | regex_escape }}$ AND direction=INGRESS AND disabled=false"
+                  - "--filter=direction=INGRESS AND disabled=false"
                   - --format=json
               environment: "{{ gcp_gcloud_env }}"
               register: gcp_firewall_rules
@@ -368,11 +380,16 @@
                 - not (gcp_no_address | bool)
                 - gcp_instance_check.rc != 0
 
-            - name: Warn when SSH to the new external IP is open to the internet
+            - name: Warn when remote access to the new external IP is open to the internet
               vars:
+                gcp_access_windows: "{{ (gcp_source_guest_id | default('')) is match('(?i)^win') }}"
+                gcp_access_port: "{{ 3389 if gcp_access_windows | bool else 22 }}"
+                gcp_access_protocol: "{{ 'RDP' if gcp_access_windows | bool else 'SSH' }}"
                 gcp_open_ssh_rules: >-
                   {%- set open = [] -%}
-                  {%- for rule in (gcp_firewall_rules.stdout | default('[]', true) | from_json) -%}
+                  {%- set network = gcp_network.split('/')[-1] -%}
+                  {%- for rule in (gcp_firewall_rules.stdout | default('[]', true) | from_json)
+                        if (rule.network | default('')).split('/')[-1] == network -%}
                   {%-   set targets = rule.targetTags | default([]) -%}
                   {%-   set applies = (targets | length == 0) or (targets | intersect(gcp.tags) | length > 0) -%}
                   {%-   set ssh = [] -%}
@@ -383,7 +400,7 @@
                   {%-     endif -%}
                   {%-     for port in ports -%}
                   {%-       set bounds = (port | string).split('-') -%}
-                  {%-       if (bounds[0] | int) <= 22 <= (bounds[-1] | int) -%}
+                  {%-       if (bounds[0] | int) <= (gcp_access_port | int) <= (bounds[-1] | int) -%}
                   {%-         set _ = ssh.append(1) -%}
                   {%-       endif -%}
                   {%-     endfor -%}
@@ -397,7 +414,7 @@
                 msg: >-
                   WARNING: {{ gcp_instance_name }} gets an external IP, and firewall
                   rule(s) {{ gcp_open_ssh_rules | join(', ') }} on network
-                  {{ gcp_network }} allow SSH from 0.0.0.0/0. The migrated guest keeps
+                  {{ gcp_network }} allow {{ gcp_access_protocol }} from 0.0.0.0/0. The migrated guest keeps
                   its source credentials. Set GCP_NO_ADDRESS=true (-e gcp_no_address=true),
                   or narrow those rules or the instance's network tags, if it should
                   not be reachable from the internet.

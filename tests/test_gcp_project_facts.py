@@ -37,5 +37,23 @@ class AddressFactsTests(unittest.TestCase):
             }])
         self.assertIn("/projects/project/regions/us-west1/addresses", api.call_args.args[1])
 
+class MachineTypeFactsTests(unittest.TestCase):
+    def test_arm_and_deprecated_machine_types_are_not_listed(self):
+        facts = load_facts()
+        rows = [
+            {"name": "e2-medium", "guestCpus": 2, "memoryMb": 4096},
+            {"name": "c4a-standard-1", "guestCpus": 1, "memoryMb": 4096,
+             "architecture": "ARM64"},
+            {"name": "n2-standard-2", "guestCpus": 2, "memoryMb": 8192,
+             "architecture": "X86_64"},
+            {"name": "n1-old", "guestCpus": 1, "memoryMb": 3840,
+             "deprecated": {"state": "DEPRECATED"}},
+        ]
+        with patch.object(facts, "api_list", return_value=rows):
+            self.assertEqual(facts.gather_machine_types(object(), "project", "us-central1-a"), [
+                {"name": "e2-medium", "vcpus": 2, "memory_mb": 4096},
+                {"name": "n2-standard-2", "vcpus": 2, "memory_mb": 8192},
+            ])
+
 if __name__ == "__main__":
     unittest.main()

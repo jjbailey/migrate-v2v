@@ -60,6 +60,15 @@
     # V1 (BIOS) or V2 (UEFI). Empty follows the source VM's firmware, read
     # from the artifact manifest; set V1 or V2 to override it.
     azure_hyper_v_generation: ""
+    # Windows guests: before upload, enable Remote Desktop and its firewall
+    # rules for every profile and set SAN policy OnlineAll in the boot disk's
+    # registry (bin/prepare-windows-guest.sh), since a specialized guest on
+    # Azure is otherwise unreachable. Needs libguestfs; see doc/windows.md.
+    azure_windows_prepare: true
+    # A fixed libguestfs appliance, as for the OpenStack guest conversion.
+    azure_libguestfs_path: >-
+      {{ lookup('ansible.builtin.env', 'LIBGUESTFS_PATH')
+         | default(artifact_root ~ '/libguestfs-appliance', true) }}
     # Datastore-direct settings, shared with migrate-openstack-vm-vddk.yml.
     vddk_nbdkit_bin: nbdkit
     # vddk_plugin_path in vars/paths.yml selects the custom plugin under artifact_root.

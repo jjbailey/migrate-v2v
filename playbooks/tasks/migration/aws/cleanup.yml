@@ -10,9 +10,68 @@
     task_name: "{{ clone_name }}"
     cancel_reason: "migrate-aws-vm.yml failed"
     region: "{{ aws_region }}"
+  register: aws_import_cancel
   when:
     - aws_import_cleanup_required | default(false) | bool
+  # Judged by the lookup below, which sees what the cancel left behind.
   failed_when: false
+
+# The cancel above only finds active tasks. An import that completed after
+# import.yml stopped polling (its retries ran out, or a poll failed) has an
+# AMI that aws_imported_ami_id does not name yet, so look the task up again
+# whatever its state: by ID when import.yml learned it, else by Name tag.
+- name: Look up the AWS import task after cancelling it
+  amazon.aws.ec2_import_image_info:
+    import_task_ids: "{{ [aws_import_task_id] if aws_cleanup_task_id_known else omit }}"
+    filters: >-
+      {{ omit if aws_cleanup_task_id_known
+         else [{'Name': 'tag:Name', 'Values': [clone_name]}] }}
+    region: "{{ aws_region }}"
+  vars:
+    aws_cleanup_task_id_known: "{{ aws_import_task_id | default('', true) | length > 0 }}"
+  register: aws_import_final
+  when:
+    - aws_import_cleanup_required | default(false) | bool
+  # A failed lookup is reported below with the task ID.
+  failed_when: false
+
+- name: Record the AMI of an import that finished after polling stopped
+  ansible.builtin.set_fact:
+    aws_imported_ami_id: "{{ aws_late_ami_ids | first }}"
+  vars:
+    aws_late_ami_ids: >-
+      {{ aws_import_final.import_image | default([])
+         | selectattr('status', 'defined') | selectattr('status', 'equalto', 'completed')
+         | map(attribute='image_id') | select | list }}
+  when:
+    - aws_import_final is not skipped
+    - aws_imported_ami_id | default('', true) | length == 0
+    - aws_late_ami_ids | length > 0
+
+- name: Report an AWS import task that cleanup could not settle
+  ansible.builtin.debug:
+    msg: >-
+      Could not confirm that EC2 import task
+      {{ aws_import_task_id | default('', true) or ('named ' ~ clone_name) }}
+      in {{ aws_region }} was cancelled or its AMI removed
+      ({{ aws_import_final.msg | default('') or ('state: ' ~ (aws_cleanup_states | join(', ') or 'not found')) }};
+      cancel: {{ aws_import_cancel.msg | default('no detail') }}). Check it with
+      "aws ec2 describe-import-image-tasks --region {{ aws_region }}
+      {{ ('--import-task-ids ' ~ aws_import_task_id) if aws_import_task_id | default('', true)
+         else ('--filters Name=tag:Name,Values=' ~ clone_name) }}",
+      then cancel it or deregister its AMI and delete its snapshots by hand;
+      no catalog row refers to them.
+  vars:
+    aws_cleanup_states: >-
+      {{ aws_import_final.import_image | default([]) | map(attribute='status', default='unknown') | list }}
+  when:
+    - aws_import_final is not skipped
+    # Lookup failed, the task is still running (the cancel did not take), or
+    # a task whose ID import.yml recorded has vanished.
+    - >-
+      aws_import_final.import_image is not defined
+      or 'active' in aws_cleanup_states
+      or (aws_import_task_id | default('', true) | length > 0 and aws_cleanup_states | length == 0)
 
 # AWS runs do not resume, so an AMI from a run that failed after its import
 # (see import.yml) is never cataloged; it is removed with its snapshots.

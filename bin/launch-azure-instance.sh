@@ -25,6 +25,12 @@ AZURE_PUBLIC_IP_NAME=${AZURE_PUBLIC_IP_NAME:-}
 # Source the NSG SSH rule admits when this launch creates the NSG. A public-IP
 # launch must explicitly supply this; use * only when world-wide SSH is intended.
 AZURE_SSH_SOURCE_PREFIX=${AZURE_SSH_SOURCE_PREFIX:-}
+# Windows guests: source the NSG RDP rule (TCP 3389) admits; empty uses
+# AZURE_SSH_SOURCE_PREFIX. Set, it also adds the rule to an existing NSG
+# that has none. AZURE_LICENSE_TYPE (Windows_Server or Windows_Client) applies
+# Azure Hybrid Benefit or multitenant hosting rights.
+AZURE_RDP_SOURCE_PREFIX=${AZURE_RDP_SOURCE_PREFIX:-}
+AZURE_LICENSE_TYPE=${AZURE_LICENSE_TYPE:-}
 # Azure provisions the admin user through cloud-init with the Azure SSH public
 # key resource AZURE_SSH_KEY_NAME in the project's resource group, the way the
 # AWS and OpenStack launches use a registered key pair. AZURE_SSH_KEY_FILE, a
@@ -39,6 +45,14 @@ if [ "$AZURE_NO_PUBLIC_IP" = true ] && [ -n "$AZURE_PUBLIC_IP_NAME" ] ; then
     echo "${wrapper_name}: AZURE_PUBLIC_IP_NAME cannot be used with AZURE_NO_PUBLIC_IP=true" >&2
     exit 1
 fi
+
+case "$AZURE_LICENSE_TYPE" in
+    "" | Windows_Server | Windows_Client) ;;
+    *)
+        echo "${wrapper_name}: AZURE_LICENSE_TYPE must be Windows_Server or Windows_Client" >&2
+        exit 1
+        ;;
+esac
 
 if [ -n "$AZURE_SSH_KEY_FILE" ] && [ ! -r "$AZURE_SSH_KEY_FILE" ] ; then
     echo "${wrapper_name}: AZURE_SSH_KEY_FILE is not readable: $AZURE_SSH_KEY_FILE" >&2
@@ -58,6 +72,8 @@ args+=(-e "$(wrapper_var guest_probe_enabled "$GUEST_PROBE")")
 [ "$AZURE_NO_PUBLIC_IP" = true ] && args+=(-e "$(wrapper_var azure_no_public_ip "true")")
 [ -n "$AZURE_PUBLIC_IP_NAME" ] && args+=(-e "$(wrapper_var azure_public_ip_name "$AZURE_PUBLIC_IP_NAME")")
 [ -n "$AZURE_SSH_SOURCE_PREFIX" ] && args+=(-e "$(wrapper_var azure_ssh_source_prefix "$AZURE_SSH_SOURCE_PREFIX")")
+[ -n "$AZURE_RDP_SOURCE_PREFIX" ] && args+=(-e "$(wrapper_var azure_rdp_source_prefix "$AZURE_RDP_SOURCE_PREFIX")")
+[ -n "$AZURE_LICENSE_TYPE" ] && args+=(-e "$(wrapper_var azure_license_type "$AZURE_LICENSE_TYPE")")
 [ -n "$AZURE_ADMIN_USERNAME" ] && args+=(-e "$(wrapper_var azure_admin_username "$AZURE_ADMIN_USERNAME")")
 [ -n "$AZURE_SSH_KEY_NAME" ] && args+=(-e "$(wrapper_var azure_ssh_key_name "$AZURE_SSH_KEY_NAME")")
 [ -n "$AZURE_SSH_KEY_FILE" ] && args+=(-e "$(wrapper_var azure_ssh_public_key_file "$AZURE_SSH_KEY_FILE")")

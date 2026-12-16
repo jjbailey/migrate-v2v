@@ -132,15 +132,13 @@ class AwsImages:
         snapshot_ids = set(snapshots)
         if self.get_image():
             print(f"Deregistering AMI {self.image}")
+            # Not DeleteAssociatedSnapshots: EC2 only skips snapshots that
+            # another AMI uses, not ones shared through createVolumePermission.
+            # Every snapshot goes through delete_remaining_snapshot instead.
             result = aws_call(self.client.deregister_image, {"InvalidAMIID.NotFound"},
-                              ImageId=self.image, DeleteAssociatedSnapshots=True)
+                              ImageId=self.image)
             if result is not None and not result.get("Return"):
                 raise ValueError(f"AWS did not deregister {self.image}.")
-            for item in (result or {}).get("DeleteSnapshotResults", []):
-                snapshot, outcome = item["SnapshotId"], item["ReturnCode"]
-                if outcome in {"success", "skipped"}:
-                    snapshot_ids.discard(snapshot)
-                    print(f"{snapshot}: {'deleted' if outcome == 'success' else 'kept because another AMI uses it'}")
 
         for snapshot in sorted(snapshot_ids):
             self.delete_remaining_snapshot(snapshot)

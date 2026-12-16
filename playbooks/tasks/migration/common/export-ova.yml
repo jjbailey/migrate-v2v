@@ -10,49 +10,11 @@
 # Outputs:
 #   source_vm_path, source_vm_folder, artifact_manifest
 
-- name: Resolve the source VM inventory path
-  environment:
-    GOVC_URL: "{{ govc_url }}"
-    GOVC_USERNAME: "{{ govc_username }}"
-    GOVC_INSECURE: "{{ govc_insecure }}"
-  ansible.builtin.command:
-    stdin: "{{ govc_password }}"
-    argv:
-      - "{{ stdin_env_bin }}"
-      - GOVC_PASSWORD
-      - "--"
-      - "{{ govc_bin }}"
-      - find
-      - "/{{ datacenter }}/vm"
-      - -type
-      - m
-  no_log: true
-  register: source_vm_find
-  changed_when: false
-  # no_log hides the whole result, so failure is judged by the assert below,
-  # which can show the (password-free) detail.
-  failed_when: false
+- name: Resolve the source VM
+  ansible.builtin.import_tasks: resolve-source-vm.yml
 
-- name: Select exact source VM name matches
+- name: Record the clone's export URL
   ansible.builtin.set_fact:
-    source_vm_exact_matches: >-
-      {{ (source_vm_find.stdout_lines | default([]))
-         | select('match', '.*/' ~ (vm_name | regex_escape) ~ '$') | list }}
-
-- name: Fail unless the source VM resolves to exactly one inventory path
-  ansible.builtin.assert:
-    that:
-      - source_vm_find.rc == 0
-      - source_vm_exact_matches | length == 1
-    fail_msg: >-
-      Could not resolve '{{ vm_name }}' in datacenter '{{ datacenter }}' (govc
-      exit {{ source_vm_find.rc }}, {{ source_vm_exact_matches | length }}
-      match(es)). {{ source_vm_find.stderr | default('') | trim }}
-
-- name: Record the source and clone inventory paths
-  ansible.builtin.set_fact:
-    source_vm_path: "{{ source_vm_exact_matches | first }}"
-    source_vm_folder: "{{ (source_vm_exact_matches | first) | regex_replace('/[^/]+$', '') }}"
     # The password belongs in the URL, not on stdin: ovftool only reads a
     # password interactively, and with a pipe on fd 0 it spins forever
     # retrying the "turn echo off" ioctl instead of ever calling read().
@@ -61,7 +23,7 @@
     vcenter_export_url: >-
       vi://{{ vcenter_username | urlencode | replace('/', '%2F') }}:{{
       vcenter_password | urlencode | replace('/', '%2F') }}@{{ vcenter_hostname
-      }}{{ (source_vm_exact_matches | first) | regex_replace('/[^/]+$', '') | urlencode }}/{{ clone_name | urlencode | replace('/', '%2F') }}
+      }}{{ source_vm_folder | urlencode }}/{{ clone_name | urlencode | replace('/', '%2F') }}
   no_log: true
 
 - name: Read the source VM datastore placement
@@ -120,15 +82,49 @@
                    | default('', true), true) }}
   no_log: true
 
+- name: Record the source VM's configured boot disk
+  # The OVF does not carry config.bootOptions.bootOrder, so take the boot
+  # disk's controller, bus, and unit from the source (the clone keeps them)
+  # for inspect-ova.py to find in the export. null when the boot order names
+  # no disk; a disk on an unrecognized controller fails here, before the
+  # snapshot, rather than export with a guessed boot disk.
+  ansible.builtin.command:
+    stdin: "{{ source_vm_info.stdout }}"
+    argv:
+      - python3
+      - "{{ playbook_dir }}/../bin/inspect-vm.py"
+      - --boot-disk
+  register: source_boot_disk
+  changed_when: false
+  # stdin is the whole vm.info, which can hold guestinfo secrets, and
+  # verbose output would show it. The assert below reports a failure.
+  no_log: true
+  failed_when: false
+
+- name: Fail if the source VM's boot disk could not be located
+  ansible.builtin.assert:
+    that:
+      - source_boot_disk.rc == 0
+    fail_msg: "{{ source_boot_disk.stderr | default('') | trim }}"
+
 # This path never converts the guest, so a Windows VM would upload but not
 # boot on OpenStack. Refuse it before the snapshot; other targets are unaffected.
 - name: Require guest conversion for a Windows guest
   ansible.builtin.include_tasks: ../openstack/guest-convert-required-vddk.yml
   when: migration_target == 'openstack'
 
-- name: Refuse a Windows guest for Azure
-  ansible.builtin.include_tasks: ../azure/refuse-windows.yml
+- name: Set up the Windows guest preparation for Azure
+  ansible.builtin.include_tasks: ../azure/windows-prepare-setup.yml
   when: migration_target == 'azure'
+
+# GCP prepares a Windows boot disk too (gcp/windows-prepare.yml); the setup
+# is Azure's, given GCP's settings.
+- name: Set up the Windows guest preparation for GCP
+  ansible.builtin.include_tasks: ../azure/windows-prepare-setup.yml
+  vars:
+    azure_windows_prepare: "{{ gcp_windows_prepare | default(true) }}"
+    azure_libguestfs_path: "{{ gcp_libguestfs_path }}"
+  when: migration_target == 'gcp'
 
 - name: Mark the snapshot for best-effort cleanup
   ansible.builtin.set_fact:
@@ -258,6 +254,8 @@
       - "{{ playbook_dir }}/../bin/inspect-ova.py"
       - "{{ '--ovf' if (export_format | default('ova')) == 'ovf' else '--ova' }}"
       - "{{ ovf_local_path if (export_format | default('ova')) == 'ovf' else ova_local_path }}"
+      - --boot-disk
+      - "{{ source_boot_disk.stdout | from_json | to_json }}"
   register: ova_manifest_result
   changed_when: false
 

@@ -91,9 +91,8 @@ Signing out ends every session of that user, in every browser: each user has a
 session generation, kept in `WEB_STATE_DIR/session-generations.json`, that
 sign-out advances. After upgrading to this version everyone signs in once
 again. `GET /healthz` needs no sign-in and returns only `ok`; the Compose
-healthcheck uses it. Manage accounts with `python3 web/app.py user add NAME`
-(also resets a password), `user delete NAME`, and `user list`. In Docker, run
-the same commands in the controller service (see [docker.md](docker.md#setup)).
+healthcheck uses it. To add, reset, or remove accounts, see
+[Manage web accounts](#manage-web-accounts).
 
 Jobs are stored in `WEB_STATE_DIR/jobs.sqlite3` and processed one at a time.
 `WEB_STATE_DIR` defaults to `ARTIFACT_ROOT/web-state`
@@ -136,6 +135,62 @@ Recovery creates a new queued job and preserves the original record and log.
 If an interrupted job has no recovery action, check its vCenter and cloud
 artifacts, then use **Mark reviewed** to allow its history to be cleared.
 
+### Manage web accounts
+
+Website accounts are kept in `WEB_STATE_DIR/users.json` (password hashes
+only, mode `0600`). They are separate from Linux accounts and from the vault
+password. Three commands manage them:
+
+| Command                               | Effect                                                                            |
+| ------------------------------------- | --------------------------------------------------------------------------------- |
+| `python3 web/app.py user add NAME`    | Prompts twice for the password. Adds `NAME`, or sets a new password if it exists. |
+| `python3 web/app.py user delete NAME` | Removes `NAME`. A name that does not exist is not an error.                       |
+| `python3 web/app.py user list`        | Prints the account names. Passwords cannot be read back.                          |
+
+The running site reads `users.json` on every request, so changes take effect
+without a restart:
+
+- A new account can sign in at once.
+- Setting a new password signs that user out of every browser.
+- Deleting an account ends its sessions on its next request.
+- With no accounts left, no one can sign in, and the controller refuses to
+  start until one is added.
+
+Run the commands where the controller runs, as the account it runs as, with
+the same `ARTIFACT_ROOT` and `WEB_STATE_DIR`. Otherwise they edit a different
+state directory, or leave files the controller cannot read.
+
+**Docker.** From the repository root on the Docker host, run them in a
+one-off controller container. Compose runs it as `HOST_UID:HOST_GID` with
+the same state volume, so the file keeps the right owner. The site can stay
+up:
+
+```sh
+sudo docker compose --env-file web/.env -f web/compose.yaml run --rm --no-deps controller python3 web/app.py user add NAME
+```
+
+Use `user delete NAME` or `user list` in place of `user add NAME` for the
+other two.
+
+**Host install (systemd).** Log in as the account that runs
+`migrate-v2v-web.service` (its `User=`; for
+[`examples/controller-v2v.sh`](../examples/controller-v2v.sh), the account
+that ran the script). From the checkout, run the commands with the unit's
+Python and environment; `systemctl cat migrate-v2v-web.service` shows them.
+With the script's defaults:
+
+```sh
+cd ~/migrate-v2v    # the unit's WorkingDirectory
+ARTIFACT_ROOT=/work/migrate-v2v WEB_STATE_DIR=/work/migrate-v2v/web-state \
+    ~/.dib7/bin/python3 web/app.py user add NAME
+```
+
+Do not run them with `sudo` or as another user. Every `user` command also
+creates any missing state file (the session key, job database, and
+`users.json` itself), and rewrites `users.json` as a new `0600` file. Run as
+root, that leaves files the service account cannot read, and the site stops
+working until their ownership is fixed.
+
 ### Manage migration images
 
 The **Image inventory** panel on the Maintenance page lists migration image sets and the launches
@@ -144,8 +199,9 @@ recorded for each. **Retain** protects a set from deletion in the controller.
 operator reviews their destination and resource IDs and confirms deletion.
 
 A deletion job removes the cataloged boot image and associated data images
-or snapshots. On AWS it deregisters the AMI and asks EC2 to remove its backing
-snapshots. Shared snapshots are kept. The operation uses the destination's
+or snapshots. On AWS it deregisters the AMI, then deletes each backing snapshot
+the account owns. Snapshots shared with other accounts (create-volume
+permission) or used by another AMI are kept. The operation uses the destination's
 vault credentials and their cloud read and delete permissions; Azure needs
 exactly one vault project matching the recorded subscription and resource
 group. Existing

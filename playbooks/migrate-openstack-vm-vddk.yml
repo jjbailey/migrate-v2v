@@ -58,6 +58,11 @@
     # Extra virt-v2v-in-place arguments (a list, or a whitespace-separated
     # string), e.g. ["--firstboot", "/path/to/script.sh"].
     openstack_guest_convert_args: []
+    # After a Windows conversion, enable Remote Desktop and its firewall rules
+    # for every profile in the boot disk's registry
+    # (bin/prepare-windows-guest.sh): the cloud network lands in Windows's
+    # Public profile, where the RDP rules are usually off.
+    openstack_windows_prepare: true
     # virtio-win drivers for Windows guests: an ISO or an unpacked directory
     # (virt-v2v's VIRTIO_WIN). The stable ISO is downloaded to artifact_root
     # on the first Windows conversion when no override is supplied.

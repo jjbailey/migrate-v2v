@@ -31,60 +31,12 @@
     - not (migration_discard_only | bool)
     - not resume_manifest_stat.stat.exists
 
-- name: Resolve the source VM inventory path for the resume
-  environment:
-    GOVC_URL: "{{ govc_url }}"
-    GOVC_USERNAME: "{{ govc_username }}"
-    GOVC_INSECURE: "{{ govc_insecure }}"
-  ansible.builtin.command:
-    stdin: "{{ govc_password }}"
-    argv:
-      - "{{ stdin_env_bin }}"
-      - GOVC_PASSWORD
-      - "--"
-      - "{{ govc_bin }}"
-      - find
-      - "/{{ datacenter }}/vm"
-      - -type
-      - m
-  no_log: true
-  register: source_vm_find
-  changed_when: false
-  # no_log hides the whole result, so failure is judged by the assert below,
-  # which can show the (password-free) detail.
-  failed_when: false
+# A discard accepts a source VM that no longer resolves (see the header).
+- name: Resolve the source VM for the resume
+  ansible.builtin.import_tasks: resolve-source-vm.yml
+  vars:
+    source_vm_allow_missing: "{{ migration_discard_only | bool }}"
   when: migration_resume_mode | bool
-
-- name: Select exact source VM name matches
-  ansible.builtin.set_fact:
-    source_vm_exact_matches: >-
-      {{ (source_vm_find.stdout_lines | default([]))
-         | select('match', '.*/' ~ (vm_name | regex_escape) ~ '$') | list }}
-  when: migration_resume_mode | bool
-
-# A discard accepts no match (the VM was deleted, which takes its snapshots
-# with it, or renamed or moved), but not a failed lookup or several matches:
-# then a snapshot may well still exist and the discard cannot tell where.
-- name: Note a discarded run whose source VM no longer resolves
-  ansible.builtin.set_fact:
-    source_vm_unresolved: >-
-      {{ (migration_discard_only | bool)
-         and source_vm_find.rc == 0
-         and source_vm_exact_matches | length == 0 }}
-  when: migration_resume_mode | bool
-
-- name: Fail unless the source VM resolves to exactly one inventory path
-  ansible.builtin.assert:
-    that:
-      - source_vm_find.rc == 0
-      - source_vm_exact_matches | length == 1
-    fail_msg: >-
-      Could not resolve '{{ vm_name }}' in datacenter '{{ datacenter }}' (govc
-      exit {{ source_vm_find.rc }}, {{ source_vm_exact_matches | length }}
-      match(es)). {{ source_vm_find.stderr | default('') | trim }}
-  when:
-    - migration_resume_mode | bool
-    - not (source_vm_unresolved | bool)
 
 - name: Report that the discarded run's snapshot cannot be checked
   ansible.builtin.debug:
@@ -97,14 +49,6 @@
   when:
     - migration_resume_mode | bool
     - source_vm_unresolved | bool
-
-- name: Record the source VM path
-  ansible.builtin.set_fact:
-    source_vm_path: "{{ source_vm_exact_matches | first }}"
-    source_vm_folder: "{{ (source_vm_exact_matches | first) | regex_replace('/[^/]+$', '') }}"
-  when:
-    - migration_resume_mode | bool
-    - not (source_vm_unresolved | bool)
 
 - name: List the source VM snapshots
   environment:
