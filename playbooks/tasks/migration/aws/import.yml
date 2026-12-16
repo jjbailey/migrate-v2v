@@ -112,7 +112,8 @@
     fail_msg: >-
       EC2 import task '{{ clone_name }}' was requested in {{ aws_region }}, but
       neither the start call nor a lookup by its Name tag returned a task ID.
-      It may still be running; cleanup cancels it by name.
+      It may still be running; cleanup cancels it by name, or removes its AMI
+      if it has already finished.
 
 - name: Display the AWS import status
   ansible.builtin.debug:
@@ -137,7 +138,8 @@
 # From here on the AMI and its snapshots exist. Any later failure (the
 # snapshot check, tagging, the catalog) leaves an AMI no catalog row points
 # at, so cleanup.yml deregisters it and deletes its snapshots unless the run
-# succeeds.
+# succeeds. If the wait above fails instead, cleanup.yml looks the task up
+# again and finds the AMI itself.
 - name: Mark the imported AMI for cleanup on failure
   ansible.builtin.set_fact:
     aws_imported_ami_id: "{{ import_status.import_image[0].image_id }}"
