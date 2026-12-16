@@ -192,7 +192,9 @@ root.
    password hashes, so a password cannot be read back from it. Run the same
    `user add` command again to set a new password. The vault password file set
    by `VAULT_PASSWORD_FILE_HOST` decrypts Ansible vaults and is not used for
-   website sign-in. Caddy has no separate website password file.
+   website sign-in. Caddy has no separate website password file. See
+   [Manage web accounts](README.md#manage-web-accounts) for managing
+   accounts later.
 
 4. Start the site with Caddy. For local-only access, run:
 
