@@ -120,6 +120,31 @@
                    | default('', true), true) }}
   no_log: true
 
+- name: Record the source VM's configured boot disk
+  # The OVF does not carry config.bootOptions.bootOrder, so take the boot
+  # disk's controller, bus, and unit from the source (the clone keeps them)
+  # for inspect-ova.py to find in the export. null when the boot order names
+  # no disk; a disk on an unrecognized controller fails here, before the
+  # snapshot, rather than export with a guessed boot disk.
+  ansible.builtin.command:
+    stdin: "{{ source_vm_info.stdout }}"
+    argv:
+      - python3
+      - "{{ playbook_dir }}/../bin/inspect-vm.py"
+      - --boot-disk
+  register: source_boot_disk
+  changed_when: false
+  # stdin is the whole vm.info, which can hold guestinfo secrets, and
+  # verbose output would show it. The assert below reports a failure.
+  no_log: true
+  failed_when: false
+
+- name: Fail if the source VM's boot disk could not be located
+  ansible.builtin.assert:
+    that:
+      - source_boot_disk.rc == 0
+    fail_msg: "{{ source_boot_disk.stderr | default('') | trim }}"
+
 # This path never converts the guest, so a Windows VM would upload but not
 # boot on OpenStack. Refuse it before the snapshot; other targets are unaffected.
 - name: Require guest conversion for a Windows guest
@@ -267,6 +292,8 @@
       - "{{ playbook_dir }}/../bin/inspect-ova.py"
       - "{{ '--ovf' if (export_format | default('ova')) == 'ovf' else '--ova' }}"
       - "{{ ovf_local_path if (export_format | default('ova')) == 'ovf' else ova_local_path }}"
+      - --boot-disk
+      - "{{ source_boot_disk.stdout | from_json | to_json }}"
   register: ova_manifest_result
   changed_when: false
 

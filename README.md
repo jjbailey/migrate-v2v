@@ -1704,16 +1704,20 @@ this field existed, gets `root@`, which migrated images also give the key to;
 (empty omits `-i`). Unset, it is the launch's public key file without `.pub`,
 else `~/.ssh/<key pair>` or `~/.ssh/id_<key pair>` for the key pair the
 instance was launched with (whichever exists on the control host), else
-`~/.ssh/cloud`. The
-datastore manifest adds `source_vm_name`, `boot_order_source` (`bootOptions`
-when the VM's configured boot order named a disk, otherwise `controller`), and
-`transfer_backend` (which backend read the disks, so a resume reuses it).
+`~/.ssh/cloud`. Both also record `boot_order_source` (`bootOptions` when the
+VM's configured boot order named a disk, otherwise `controller`). The
+datastore manifest adds `source_vm_name` and `transfer_backend` (which backend
+read the disks, so a resume reuses it).
 
 Disks are ordered by boot order: the VM's configured
 `config.bootOptions.bootOrder` first, then the disk controller's bus number
-(IDE, SCSI, SATA), then the controller, then the unit on it. Disk `index`
-follows that order, the first disk is marked as the only boot candidate, and
-each OVF-manifest disk also records `ovf_position`. The playbooks and
+(IDE, SCSI, SATA, NVMe), then the controller, then the unit on it. An OVF does
+not carry the configured boot order, so an export migration reads it from the
+source VM and finds that disk in the export by its controller type, bus, and
+unit, refusing to go on if no disk or more than one sits there or its
+capacity differs. Disk `index` follows that order, the first disk is marked
+as the only boot candidate, and each OVF-manifest disk also records
+`ovf_position`. The playbooks and
 `bin/append-migration-catalog.py` refuse a manifest whose indexes are not
 0..n-1 or whose boot candidate is not disk 0, and AWS additionally requires the
 boot disk's `ovf_position` to be 0 (see above).

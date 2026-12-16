@@ -63,8 +63,55 @@ def capacity_bytes(value, units):
         raise ValueError(f"non-integral OVF capacity in bytes: {value} {units}")
     return int(result)
 
+def controller_kind(resource_type, subtype):
+    """Map an OVF controller Item to inspect-vm.py's controller kinds."""
+    if resource_type == "5":
+        return "ide"
+    if resource_type == "6":
+        return "scsi"
+    if resource_type == "20":
+        # vSphere exports SATA (vmware.sata.ahci) and NVMe
+        # (vmware.nvme.controller) both as ResourceType 20.
+        return "nvme" if "nvme" in (subtype or "").lower() else "sata"
+    return None
+
+def find_boot_disk(boot_disk, disks, controllers):
+    """Return the disk_id attached where boot_disk (from inspect-vm.py) says.
+
+    Fails rather than guess: the address must match exactly one attached
+    disk, and its capacity must agree with the source VM's.
+    """
+    try:
+        wanted = (str(boot_disk["controller"]), str(int(boot_disk["bus"])),
+                  str(int(boot_disk["unit"])))
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"invalid --boot-disk: {boot_disk}") from error
+    matches = []
+    for disk in disks.values():
+        attachment = disk.get("attachment")
+        controller = controllers.get((attachment or {}).get("parent"))
+        if not controller:
+            continue
+        address = (controller["kind"], controller["address"],
+                   attachment.get("address_on_parent"))
+        if address == wanted:
+            matches.append(disk)
+    where = f"{wanted[0]} bus {wanted[1]} unit {wanted[2]}"
+    if len(matches) != 1:
+        raise ValueError(
+            f"the source VM boots from the disk on {where}, but {len(matches)} OVF disks "
+            "are attached there; refusing to guess the boot disk")
+    disk = matches[0]
+    expected = boot_disk.get("capacity_bytes")
+    if expected is not None and disk["capacity_bytes"] is not None \
+            and int(expected) != disk["capacity_bytes"]:
+        raise ValueError(
+            f"the source VM's boot disk on {where} holds {expected} bytes, but OVF disk "
+            f"{disk['disk_id']} there holds {disk['capacity_bytes']}; refusing to guess the boot disk")
+    return disk["disk_id"]
+
 def _inspect_descriptor(root, artifact_type, artifact_filename, ovf_filename,
-                        file_validator=None):
+                        file_validator=None, boot_disk=None):
     # One walk of the descriptor, bucketed by element name: File entries must
     # be known before the Disks that reference them, and the Disks before the
     # Items that attach them, but the tree only has to be traversed once.
@@ -108,13 +155,18 @@ def _inspect_descriptor(root, artifact_type, artifact_filename, ovf_filename,
             "ovf_position": len(disks),
         }
 
-    # Disk controllers (IDE 5, SCSI 6, SATA 20), keyed by InstanceID. A disk's
-    # boot order is its controller's bus, then its unit on that controller;
-    # the disk Item's own InstanceID only reflects the order vSphere listed it.
+    # Disk controllers (IDE 5, SCSI 6, SATA and NVMe 20), keyed by InstanceID.
+    # A disk's default boot order is its controller's bus, then its unit on
+    # that controller; the disk Item's own InstanceID only reflects the order
+    # vSphere listed it.
     controllers = {}
     for element in elements["Item"]:
-        if child_text(element, "ResourceType") in {"5", "6", "20"}:
-            controllers[child_text(element, "InstanceID")] = child_text(element, "Address")
+        resource_type = child_text(element, "ResourceType")
+        if resource_type in {"5", "6", "20"}:
+            controllers[child_text(element, "InstanceID")] = {
+                "address": child_text(element, "Address"),
+                "kind": controller_kind(resource_type, child_text(element, "ResourceSubType")),
+            }
 
     attachments = []
     for element in elements["Item"]:
@@ -148,13 +200,21 @@ def _inspect_descriptor(root, artifact_type, artifact_filename, ovf_filename,
             return (2**31, 2**31, 2**31, item["disk_id"])
         parent = attachment.get("parent")
         return (
-            number(controllers.get(parent)) if parent in controllers else 2**31,
+            number(controllers[parent]["address"]) if parent in controllers else 2**31,
             number(parent),
             number(attachment.get("address_on_parent")),
             item["disk_id"],
         )
 
     ordered_disks.sort(key=boot_order)
+    # The OVF does not carry the VM's configured boot order, so the caller
+    # passes the boot disk's address from the source VM (inspect-vm.py
+    # --boot-disk); that disk goes first, the rest keep controller order.
+    boot_order_source = "controller"
+    if boot_disk is not None:
+        boot_id = find_boot_disk(boot_disk, disks, controllers)
+        ordered_disks.sort(key=lambda disk: disk["disk_id"] != boot_id)
+        boot_order_source = "bootOptions"
     for index, disk in enumerate(ordered_disks):
         disk["index"] = index
         disk["boot_candidate"] = index == 0
@@ -164,13 +224,13 @@ def _inspect_descriptor(root, artifact_type, artifact_filename, ovf_filename,
     result = {
         "manifest_version": 1, "artifact_type": artifact_type,
         "ovf_filename": ovf_filename, "disk_count": len(ordered_disks),
-        "disks": ordered_disks, "virtual_disk_attachments": attachments,
+        "boot_order_source": boot_order_source, "disks": ordered_disks, "virtual_disk_attachments": attachments,
     }
     if artifact_type == "ova":
         result["ova_filename"] = Path(artifact_filename).name
     return result
 
-def inspect_ova(path):
+def inspect_ova(path, boot_disk=None):
     with tarfile.open(path, "r:*") as archive:
         ovf_members = [member for member in archive.getmembers() if member.name.lower().endswith(".ovf")]
         if len(ovf_members) != 1:
@@ -216,9 +276,9 @@ def inspect_ova(path):
                     f"OVF disk size mismatch for {href}: expected {expected_size}, found {member.size}")
 
         return _inspect_descriptor(parse_xml(stream).getroot(), "ova", path,
-                                   ovf_member.name, validate_file)
+                                   ovf_member.name, validate_file, boot_disk)
 
-def inspect_ovf(path):
+def inspect_ovf(path, boot_disk=None):
     path = Path(path)
     base_dir = path.parent.resolve()
 
@@ -247,20 +307,25 @@ def inspect_ovf(path):
                 actual_size != file_entry["size_bytes"]):
             raise ValueError(f"OVF disk size mismatch for {href}: expected {file_entry['size_bytes']}, found {actual_size}")
 
-    return _inspect_descriptor(parse_xml(path).getroot(), "ovf", path, path.name, validate_file)
+    return _inspect_descriptor(parse_xml(path).getroot(), "ovf", path, path.name,
+                               validate_file, boot_disk)
 
 def main():
     parser = argparse.ArgumentParser()
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--ova", type=Path)
     source.add_argument("--ovf", type=Path)
+    parser.add_argument("--boot-disk", default="null",
+                        help="the source VM's configured boot disk, as inspect-vm.py "
+                             "--boot-disk prints it (null: controller order)")
     args = parser.parse_args()
     path = args.ova or args.ovf
     if not path.is_file() or path.stat().st_size == 0:
         raise SystemExit(f"artifact is missing or empty: {path}")
     try:
+        boot_disk = json.loads(args.boot_disk)
         inspector = inspect_ova if args.ova else inspect_ovf
-        print(json.dumps(inspector(path), indent=2, sort_keys=False))
+        print(json.dumps(inspector(path, boot_disk), indent=2, sort_keys=False))
     except (OSError, tarfile.TarError, ET.ParseError, ValueError, KeyError) as error:
         raise SystemExit(f"inspect-ova: {error}")
 
