@@ -38,6 +38,7 @@
 - name: Check for a Windows boot disk an earlier attempt prepared
   ansible.builtin.stat:
     path: "{{ migration_run_dir }}/{{ gcp_windows_prepared_name }}"
+    get_checksum: false
   register: gcp_windows_prepared_stat
 
 - name: Prepare the Windows boot disk

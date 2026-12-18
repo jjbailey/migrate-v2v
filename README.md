@@ -866,8 +866,8 @@ images and snapshots:
    tagged `managed_by: migrate-v2v`); an existing account is used exactly as
    it is, after a region check, because Azure only creates an image from a
    VHD in the same region. The blob container (`azure_storage_container`,
-   default `migrate-v2v-images`, overridable per vault entry) is created by
-   the first upload. The VHD uploads as a page blob through
+   default `migrate-v2v-images`, overridable per vault entry) is ensured once
+   before uploading any pending disks. The VHD uploads as a page blob through
    `bin/upload-page-blob.py`, which skips all-zero pages, so only the used
    blocks travel. It sends 8 page writes at a time (`-e
 azure_upload_workers=N`) and retries each one on its own; the
@@ -1006,11 +1006,11 @@ skip it. Before creating a snapshot or exporting, preflight verifies that
 the configured Cloud Storage staging bucket is accessible. The bucket must
 already exist; the workflow does not create it. Check the [supported guest OS
 list](https://docs.cloud.google.com/migrate/virtual-machines/docs/5.0/discover/supported-os-versions)
-before migrating. GCP starts imports for all disks before waiting for
-them, so total import time is the slowest disk instead of the sum of all
-of them. The guest must be on Google's supported list because M2VM adapts
-the boot disk for Compute Engine. Image names embed the run ID and are
-truncated to Compute Engine's 63-character limit. The staged VMDKs live at
+before migrating. The playbook submits each disk for import as soon as it
+is staged, so imports can run while later disks upload. The guest must be
+on Google's supported list because M2VM adapts the boot disk for Compute
+Engine. Image names embed the run ID and are truncated to Compute Engine's
+63-character limit. The staged VMDKs live at
 `gs://<gcs_bucket>/migrate-v2v/<run-id>/` and are deleted after success or
 retained for debugging after failure. Existing same-named images are replaced
 by default (`gcp_replace_existing_image=true`).

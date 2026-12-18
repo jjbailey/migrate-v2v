@@ -17,6 +17,7 @@
 - name: Verify the exported OVF VMDK
   ansible.builtin.stat:
     path: "{{ migration_run_dir }}/{{ azure_convert_disk.path }}"
+    get_checksum: false
   register: azure_source_disk_stat
 
 - name: Reject a missing or incomplete OVF VMDK

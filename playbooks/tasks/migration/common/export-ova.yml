@@ -89,7 +89,8 @@
   # no disk; a disk on an unrecognized controller fails here, before the
   # snapshot, rather than export with a guessed boot disk.
   ansible.builtin.command:
-    stdin: "{{ source_vm_info.stdout }}"
+    # Keep JSON text on stdin even when Ansible can parse it as a dict.
+    stdin: "{{ source_vm_info.stdout | string }}"
     argv:
       - python3
       - "{{ playbook_dir }}/../bin/inspect-vm.py"

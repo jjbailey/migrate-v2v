@@ -84,7 +84,7 @@ class GcpWindowsPrepareTests(unittest.TestCase):
         }
 
     def run_migration(self, guest_id, **extra):
-        self.state_file.write_text(json.dumps({"image": None, "import": None}))
+        self.state_file.write_text(json.dumps({"0": {}}))
         if self.log_file.exists():
             self.log_file.unlink()
         playbook = self.tmp / "play.yml"

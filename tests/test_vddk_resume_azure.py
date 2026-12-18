@@ -52,13 +52,20 @@ MODULES = {
     "azure_rm_storageaccount_info": '''
 m = module("resource_group", "name")
 state = load()
-m.exit_json(changed=False, storageaccounts=[{
+state["calls"].append(["read-storage-account"])
+save(state)
+m.exit_json(changed=False, storageaccounts=[] if not state["account_exists"] else [{
     "name": m.params["name"], "location": state["location"],
     "primary_endpoints": {"blob": {"endpoint": "https://acct.blob.test/"}}}])
 ''',
     "azure_rm_storageaccount": '''
-module("resource_group", "name", "location", "account_type", "kind", "https_only",
-       "minimum_tls_version", "allow_blob_public_access", "tags").exit_json(changed=True)
+m = module("resource_group", "name", "location", "account_type", "kind", "https_only",
+           "minimum_tls_version", "allow_blob_public_access", "tags")
+state = load()
+state["calls"].append(["create-storage-account"])
+state["account_exists"] = True
+save(state)
+m.exit_json(changed=True)
 ''',
     "azure_rm_storageblob": '''
 m = module("resource_group", "storage_account_name", "container", "blob", "blob_type",
@@ -66,7 +73,8 @@ m = module("resource_group", "storage_account_name", "container", "blob", "blob_
 state = load()
 blob = m.params["blob"]
 if blob is None:
-    # Container only: import-disk.yml ensures it before the script uploads.
+    state["calls"].append(["ensure-container"])
+    save(state)
     m.exit_json(changed=False)
 if m.params["state"] == "absent":
     state["calls"].append(["delete-blob", blob])
@@ -216,8 +224,10 @@ class ImportResumeAzure(ResumeTestCase):
             self.disks.append({"index": index, "path": str(raw),
                                "file_size_bytes": raw.stat().st_size})
 
-    def set_azure(self, fail=None, images=None, snapshots=None, blobs=None, location="eastus"):
+    def set_azure(self, fail=None, images=None, snapshots=None, blobs=None, location="eastus",
+                  account_exists=True):
         self.azure_state.write_text(json.dumps({
+            "account_exists": account_exists,
             "location": location, "images": images or {}, "snapshots": snapshots or {},
             "blobs": blobs or {},
             "fail": {"blob": [], "image": [], "snapshot": [], **(fail or {})},
@@ -272,7 +282,18 @@ class ImportResumeAzure(ResumeTestCase):
         self.assertEqual(played.returncode, 0, played.stdout + played.stderr)
         self.assertEqual(self.azure()["images"], {f"{IMAGE}-disk-0": "Succeeded"})
         self.assertEqual(self.azure()["snapshots"], {f"{IMAGE}-disk-1": "Succeeded"})
+        self.assertEqual(self.count("read-storage-account"), 1)
+        self.assertEqual(self.count("ensure-container"), 1)
         self.assertEqual(self.leftovers(), [])
+
+    def test_missing_storage_account_is_created_and_read_back(self):
+        self.set_azure(account_exists=False)
+        played = self.import_disks(resume=False)
+        self.assertEqual(played.returncode, 0, played.stdout + played.stderr)
+        self.assertEqual(self.azure()["calls"][:4], [
+            ["read-storage-account"], ["create-storage-account"], ["read-storage-account"],
+            ["ensure-container"],
+        ])
 
     def test_windows_boot_disk_becomes_a_snapshot(self):
         manifest = {"disks": self.disks, "source_guest_id": "windows9_64Guest"}
@@ -368,8 +389,7 @@ class ImportResumeAzure(ResumeTestCase):
         resumed = self.import_disks(resume=True)
         self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
         self.assertIn("0 of 2 disk(s) need conversion and upload", self.output(resumed))
-        self.assertEqual([call for call in self.azure()["calls"]
-                          if call[0] in ("upload", "create-image", "create-snapshot")], [])
+        self.assertEqual(self.azure()["calls"], [])
 
     def test_a_fresh_run_refuses_to_reuse_a_leftover_image(self):
         # Only a resume may adopt a finished image; a new run that finds one
