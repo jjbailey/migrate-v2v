@@ -12,6 +12,7 @@
 - name: Verify exported OVF VMDK sizes
   ansible.builtin.stat:
     path: "{{ migration_run_dir }}/{{ item.path }}"
+    get_checksum: false
   register: gcp_source_disk_stats
   loop: "{{ artifact_manifest.disks }}"
   loop_control:

@@ -2,7 +2,7 @@
 # playbooks/tasks/migration/gcp/start-import.yml
 # vim: set tabstop=2 shiftwidth=2 expandtab:
 
-# Phase two for one disk: clear any stale import job of the same name and hand
+# Clear any stale import job of the same name and hand
 # the staged VMDK to Migrate to Virtual Machines. This returns as soon as the
 # job is accepted; finish-import.yml collects the result.
 #

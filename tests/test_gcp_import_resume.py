@@ -30,17 +30,24 @@ IMAGE = "vm-migration-123-disk-1"
 GCLOUD_STUB = r'''#!/usr/bin/env python3
 import json, os, sys
 state_path = os.environ["GCLOUD_STUB_STATE"]
-state = json.load(open(state_path))
+disks = json.load(open(state_path))
 args = sys.argv[1:]
 with open(os.environ["GCLOUD_STUB_LOG"], "a") as log:
     log.write(" ".join(args) + "\n")
+
+if args[0] == "storage":
+    disk = next(arg for arg in args if arg.startswith("gs://")).rsplit("/", 1)[-1]
+    index = disk.removesuffix(".vmdk").rsplit("-", 1)[-1]
+else:
+    index = args[4 if args[1] == "migration" else 3].rsplit("-", 1)[-1]
+state = disks[index]
 
 def absent():
     sys.stderr.write("ERROR: resource not found\n")
     sys.exit(1)
 
 def save():
-    json.dump(state, open(state_path, "w"))
+    json.dump(disks, open(state_path, "w"))
 
 fmt = next((a for a in args if a.startswith("--format=")), "")
 if args[:3] == ["compute", "images", "describe"]:
@@ -79,10 +86,15 @@ elif args[:4] == ["compute", "migration", "image-imports", "create"]:
     state["image"] = "READY"
     save()
 elif args[:2] == ["storage", "ls"]:
-    sys.stderr.write("ERROR: One or more URLs matched no objects.\n")
-    sys.exit(1)
+    if not state.get("staged"):
+        sys.stderr.write("ERROR: One or more URLs matched no objects.\n")
+        sys.exit(1)
 elif args[:2] == ["storage", "cp"]:
-    pass
+    if state.pop("fail_upload", False):
+        save()
+        sys.exit("fake staging failure")
+    state["staged"] = True
+    save()
 else:
     sys.stderr.write("unexpected gcloud call\n")
     sys.exit(3)
@@ -124,15 +136,19 @@ class GcpImportResumeTests(unittest.TestCase):
 
     def run_import(self, image, import_state, marker=False, resume=True, finish_after=None):
         self.state_file.write_text(json.dumps(
-            {"image": image, "import": import_state, "finish_after": finish_after}))
+            {"1": {"image": image, "import": import_state, "finish_after": finish_after}}))
         if marker:
             (self.run_dir / f"{IMAGE}.imported").write_text("SUCCEEDED\n")
+        return self.play_import(resume, indexes=(1,))
+
+    def play_import(self, resume, indexes):
         playbook = self.tmp / "play.yml"
         playbook.write_text(yaml.safe_dump([{
             "hosts": "localhost", "connection": "local", "gather_facts": False,
             "vars": {
                 "service_account_key": "{}",
-                "artifact_manifest": {"disks": [{"index": 1, "path": "disk-1.vmdk"}]},
+                "artifact_manifest": {"disks": [
+                    {"index": index, "path": f"disk-{index}.vmdk"} for index in indexes]},
                 "gcs_prefix": "migrate-v2v/123",
                 "gcs_bucket": "bucket",
                 "gcp_image_prefix": "vm-migration-123",
@@ -249,6 +265,29 @@ class GcpImportResumeTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("already exists", result.stdout)
         self.assertFalse(self.called(calls, "compute images delete"), calls)
+
+    def test_import_starts_before_next_upload_and_is_reused_if_staging_fails(self):
+        self.state_file.write_text(json.dumps({"1": {}, "2": {"fail_upload": True}}))
+        failed, calls, outcome = self.play_import(resume=False, indexes=(1, 2))
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("fake staging failure", failed.stdout)
+        self.assertIsNone(outcome)
+        first_import = next(i for i, call in enumerate(calls)
+                            if call.startswith(f"compute migration image-imports create {IMAGE} "))
+        second_upload = next(i for i, call in enumerate(calls)
+                             if call.startswith("storage cp ") and "disk-2.vmdk" in call)
+        self.assertLess(first_import, second_upload)
+        self.assertFalse((self.run_dir / f"{IMAGE}.imported").exists())
+
+        result, all_calls, outcome = self.play_import(resume=True, indexes=(1, 2))
+        resume_calls = all_calls[len(calls):]
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(outcome["reused"], [IMAGE])
+        self.assertEqual(outcome["images"], [IMAGE, "vm-migration-123-disk-2"])
+        self.assertFalse(self.called(resume_calls, "storage cp",
+                                     str(self.run_dir / "disk-1.vmdk")), resume_calls)
+        self.assertFalse(self.called(resume_calls,
+                                     "compute migration image-imports create", IMAGE), resume_calls)
 
 if __name__ == "__main__":
     unittest.main()

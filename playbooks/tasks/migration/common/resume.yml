@@ -39,6 +39,7 @@
 - name: Check every resumable OVF disk
   ansible.builtin.stat:
     path: "{{ migration_run_dir }}/{{ item.path }}"
+    get_checksum: false
   loop: "{{ artifact_manifest.disks | default([]) }}"
   register: resume_disk_artifacts
   when: migration_resume_mode | bool

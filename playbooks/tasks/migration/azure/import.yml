@@ -75,60 +75,6 @@
   module_defaults:
     group/azure.azcollection.all: "{{ azure_module_defaults }}"
   block:
-    # The staging storage account is created only when it is missing. An
-    # existing account is used as-is; this pipeline never changes the
-    # settings of an account somebody else configured.
-    - name: Check for the staging storage account
-      azure.azcollection.azure_rm_storageaccount_info:
-        resource_group: "{{ azure_resource_group }}"
-        name: "{{ azure_storage_account }}"
-      register: azure_storage_account_info
-
-    - name: Create the staging storage account
-      azure.azcollection.azure_rm_storageaccount:
-        resource_group: "{{ azure_resource_group }}"
-        name: "{{ azure_storage_account }}"
-        location: "{{ azure_location }}"
-        account_type: Standard_LRS
-        kind: StorageV2
-        https_only: true
-        minimum_tls_version: TLS1_2
-        allow_blob_public_access: false
-        tags:
-          managed_by: migrate-v2v
-      when: azure_storage_account_info.storageaccounts | default([]) | length == 0
-
-    - name: Read the staging storage account endpoints
-      azure.azcollection.azure_rm_storageaccount_info:
-        resource_group: "{{ azure_resource_group }}"
-        name: "{{ azure_storage_account }}"
-      register: azure_storage_account_ready
-      failed_when: azure_storage_account_ready.storageaccounts | default([]) | length == 0
-
-    # An existing account is used as it is, so check its region before any
-    # upload: Azure only rejects a VHD from another region when the image is
-    # created, after the whole disk has been sent.
-    - name: Fail when the staging storage account is in another region
-      ansible.builtin.assert:
-        that:
-          - >-
-            ((azure_storage_account_ready.storageaccounts | first).location | lower | replace(' ', ''))
-            == (azure_location | lower | replace(' ', ''))
-        fail_msg: >-
-          Storage account {{ azure_storage_account }} is in
-          {{ (azure_storage_account_ready.storageaccounts | first).location }},
-          but images are created in {{ azure_location }}. Use a storage
-          account in the same region as the image.
-        quiet: true
-
-    # The blob endpoint comes from Azure rather than being assembled here, so
-    # a sovereign cloud's endpoint suffix is still right.
-    - name: Record the blob endpoint for staged VHDs
-      ansible.builtin.set_fact:
-        azure_blob_endpoint: >-
-          {{ (azure_storage_account_ready.storageaccounts | first).primary_endpoints.blob.endpoint
-             | regex_replace('/+$', '') }}
-
     # azure_rm_image_info fails outright when given name plus resource_group
     # and the image does not exist, so every lookup here lists the resource
     # group and filters by name instead; snapshots are listed the same way.
@@ -221,6 +167,75 @@
           disk(s) need conversion and upload;
           {{ (azure_reused_image_names + azure_reused_snapshot_names) | length }}
           already have their image or snapshot.
+
+    - name: Prepare Azure storage for pending disk uploads
+      when: azure_pending_disks | length > 0
+      vars:
+        azure_ready_storage_account: >-
+          {{ (azure_new_storage_account_info.storageaccounts
+              | default(azure_storage_account_info.storageaccounts)) | first }}
+      block:
+        # The staging storage account is created only when it is missing. An
+        # existing account is used as-is; this pipeline never changes the
+        # settings of an account somebody else configured.
+        - name: Check for the staging storage account
+          azure.azcollection.azure_rm_storageaccount_info:
+            resource_group: "{{ azure_resource_group }}"
+            name: "{{ azure_storage_account }}"
+          register: azure_storage_account_info
+
+        - name: Create the staging storage account
+          azure.azcollection.azure_rm_storageaccount:
+            resource_group: "{{ azure_resource_group }}"
+            name: "{{ azure_storage_account }}"
+            location: "{{ azure_location }}"
+            account_type: Standard_LRS
+            kind: StorageV2
+            https_only: true
+            minimum_tls_version: TLS1_2
+            allow_blob_public_access: false
+            tags:
+              managed_by: migrate-v2v
+          when: azure_storage_account_info.storageaccounts | default([]) | length == 0
+
+        - name: Read the newly created staging storage account
+          azure.azcollection.azure_rm_storageaccount_info:
+            resource_group: "{{ azure_resource_group }}"
+            name: "{{ azure_storage_account }}"
+          register: azure_new_storage_account_info
+          failed_when: azure_new_storage_account_info.storageaccounts | default([]) | length == 0
+          when: azure_storage_account_info.storageaccounts | default([]) | length == 0
+
+        # An existing account is used as it is, so check its region before any
+        # upload: Azure only rejects a VHD from another region when the image is
+        # created, after the whole disk has been sent.
+        - name: Fail when the staging storage account is in another region
+          ansible.builtin.assert:
+            that:
+              - >-
+                (azure_ready_storage_account.location | lower | replace(' ', ''))
+                == (azure_location | lower | replace(' ', ''))
+            fail_msg: >-
+              Storage account {{ azure_storage_account }} is in
+              {{ azure_ready_storage_account.location }},
+              but images are created in {{ azure_location }}. Use a storage
+              account in the same region as the image.
+            quiet: true
+
+        # The blob endpoint comes from Azure rather than being assembled here, so
+        # a sovereign cloud's endpoint suffix is still right.
+        - name: Record the blob endpoint for staged VHDs
+          ansible.builtin.set_fact:
+            azure_blob_endpoint: >-
+              {{ azure_ready_storage_account.primary_endpoints.blob.endpoint
+                 | regex_replace('/+$', '') }}
+
+        - name: Ensure the staging container exists
+          azure.azcollection.azure_rm_storageblob:
+            resource_group: "{{ azure_resource_group }}"
+            storage_account_name: "{{ azure_storage_account }}"
+            container: "{{ azure_storage_container }}"
+            state: present
 
     - name: Convert, stage, and register each remaining disk
       ansible.builtin.include_tasks: import-disk.yml

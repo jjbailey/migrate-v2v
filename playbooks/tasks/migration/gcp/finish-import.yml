@@ -2,9 +2,8 @@
 # playbooks/tasks/migration/gcp/finish-import.yml
 # vim: set tabstop=2 shiftwidth=2 expandtab:
 
-# Phase three for one disk: wait for the import started in phase two, then
-# record the resulting image. Every job is already running by the time this
-# runs, so the waits overlap and the play only spends the slowest disk's time.
+# Wait for the import started during staging, then record the resulting image.
+# By this point, every new import has already started.
 
 - name: Collect the outcome of this disk's import
   block:

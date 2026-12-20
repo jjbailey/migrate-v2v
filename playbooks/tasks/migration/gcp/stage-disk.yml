@@ -2,8 +2,8 @@
 # playbooks/tasks/migration/gcp/stage-disk.yml
 # vim: set tabstop=2 shiftwidth=2 expandtab:
 
-# Phase one for one disk: check whether a completed image can be reused before
-# staging its VMDK, then settle any image replacement.
+# Reuse a completed image when possible. Otherwise stage the VMDK, settle any
+# image replacement, and start the import before the next disk is staged.
 
 - name: Check if a Compute image already exists for this disk
   ansible.builtin.command:
@@ -334,4 +334,8 @@
     - gcp_existing_image_check.rc == 0
     - gcp_disk.image not in gcp_reused_image_names
     - (gcp_replace_existing_image | bool) or (migration_resume_mode | bool)
+
+- name: Start the staged disk's image import
+  ansible.builtin.include_tasks: start-import.yml
+  when: gcp_disk.image not in gcp_reused_image_names
 

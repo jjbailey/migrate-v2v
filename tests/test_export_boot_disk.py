@@ -18,6 +18,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
+
+from playbook_support import needs_ansible_playbook
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
 
@@ -165,6 +169,37 @@ class ExportBootDiskTests(unittest.TestCase):
             [sys.executable, str(ROOT / "bin/inspect-ova.py"), "--ovf", str(descriptor)],
             text=True, capture_output=True, check=True).stdout)
         self.assertEqual(default["disks"][0]["disk_id"], "vmdisk1")
+
+    @needs_ansible_playbook()
+    def test_ansible_passes_source_vm_json_to_the_boot_disk_inspector(self):
+        tasks = yaml.safe_load((ROOT / "playbooks/tasks/migration/common/export-ova.yml").read_text())
+        names = {"Record the source VM's configured boot disk",
+                 "Fail if the source VM's boot disk could not be located",
+                 "Inspect the exported artifact"}
+        playbook_dir = self.directory / "playbooks"
+        playbook_dir.mkdir()
+        (self.directory / "bin").symlink_to(ROOT / "bin", target_is_directory=True)
+        playbook = playbook_dir / "export.yml"
+        playbook.write_text(yaml.safe_dump([{
+            "hosts": "localhost",
+            "connection": "local",
+            "gather_facts": False,
+            "vars": {
+                "source_vm_info": {"stdout": json.dumps(SOURCE)},
+                "export_format": "ovf",
+                "ovf_local_path": str(write_ovf(self.directory, OVF_DISKS, OVF_ITEMS)),
+            },
+            "tasks": [task for task in tasks if task["name"] in names] + [{
+                "ansible.builtin.assert": {
+                    "that": "(ova_manifest_result.stdout | from_json).disks[0].disk_id == 'vmdisk2'"
+                }
+            }],
+        }]))
+        result = subprocess.run(
+            ["ansible-playbook", "-i", "localhost,", str(playbook)],
+            cwd=self.directory, text=True, capture_output=True, timeout=90,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,11 +6,9 @@
 # VMDK. Do not activate or revoke an account in the operator's normal gcloud
 # configuration.
 #
-# The import runs in three phases rather than one disk at a time. M2VM image
-# imports are independent server-side jobs, so starting them all before waiting
-# on any makes total import time the slowest disk instead of the sum of every
-# disk. Only the staging uploads stay sequential: they share one network link,
-# and gcloud already parallelizes each individual upload.
+# Start each server-side M2VM import once its disk is staged, so it can run
+# during later uploads. Staging uploads share one network link and gcloud
+# already parallelizes each upload, so keep them sequential.
 
 - name: Create a temporary file for the service account key
   ansible.builtin.tempfile:
@@ -54,20 +52,12 @@
     index_var: gcp_plan_position
     label: "disk {{ item.index }} ({{ 'boot' if gcp_plan_position == 0 else 'data' }})"
 
-- name: Stage each disk in the GCS bucket
+- name: Stage each disk in GCS and start its image import
   ansible.builtin.include_tasks: stage-disk.yml
   loop: "{{ gcp_disk_plan }}"
   loop_control:
     loop_var: gcp_disk
     label: "disk {{ gcp_disk.index }} -> gs://{{ gcs_bucket }}/{{ gcp_disk.object }}"
-
-- name: Start every image import
-  ansible.builtin.include_tasks: start-import.yml
-  loop: "{{ gcp_disk_plan }}"
-  loop_control:
-    loop_var: gcp_disk
-    label: "disk {{ gcp_disk.index }} ({{ 'boot' if gcp_disk.is_boot else 'data' }})"
-  when: gcp_disk.image not in gcp_reused_image_names
 
 - name: Wait for every image import to finish
   ansible.builtin.include_tasks: finish-import.yml

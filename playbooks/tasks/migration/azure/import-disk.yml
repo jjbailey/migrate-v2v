@@ -95,14 +95,6 @@
         mode: "0600"
       no_log: true
 
-    # The module created the container when missing; this keeps that.
-    - name: Ensure the staging container exists
-      azure.azcollection.azure_rm_storageblob:
-        resource_group: "{{ azure_resource_group }}"
-        storage_account_name: "{{ azure_storage_account }}"
-        container: "{{ azure_storage_container }}"
-        state: present
-
     - name: Upload this disk's VHD to Azure Blob Storage
       # Only pages holding data travel, and the blob is created afresh, which
       # replaces any partial blob an earlier attempt left behind. A named page

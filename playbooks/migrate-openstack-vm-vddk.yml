@@ -80,8 +80,8 @@
     # Conversions run in the background so they can overlap the previous disk's
     # upload; these bound how long one may take.
     openstack_convert_async_timeout: 86400
-    openstack_convert_poll_retries: 2880
-    openstack_convert_poll_delay: 30
+    openstack_convert_poll_retries: 17280
+    openstack_convert_poll_delay: 5
     # Datastore-direct settings, shared with migrate-azure-vm-vddk.yml. The
     # older openstack_vddk_<name> spelling of each is still accepted.
     vddk_nbdkit_bin: "{{ openstack_vddk_nbdkit_bin | default('nbdkit') }}"
