@@ -1,5 +1,7 @@
 # Datastore-Direct Migration (Azure and OpenStack)
 
+[Documentation index](README.md) · [Project overview](../README.md)
+
 <!-- markdownlint-disable MD013 -->
 
 The datastore-direct playbooks are a second way to migrate a running vSphere VM
@@ -206,8 +208,8 @@ a public IP, and its serial console reached the guest login prompt. At the
 time of that test, Azure still reported `provisioningState=Creating` after
 13 minutes, so the launch play was still waiting and no deployment catalog
 entry had been written. This confirms image import and guest boot, but not
-completed Azure provisioning; check the Azure guest setup requirement in
-the README before treating launch as validated.
+completed Azure provisioning; check the [Azure guest setup requirement](providers/azure.md#azure-launch)
+before treating launch as validated.
 
 ## OpenStack Usage
 

@@ -1,5 +1,7 @@
 # Controller Web UI
 
+[Documentation index](../doc/README.md) · [Getting started](../doc/getting-started.md)
+
 ![The controller overview: migrate and launch cards for AWS, Azure, Google Cloud, and OpenStack, with recent jobs below](overview.svg)
 
 The overview puts every destination one click away. Choose a cloud to migrate

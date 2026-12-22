@@ -1,11 +1,13 @@
 # Windows guests
 
+[Documentation index](README.md) · [Project overview](../README.md)
+
 Azure, Google Cloud, and datastore-direct OpenStack prepare the Windows boot
 disk offline. OpenStack also injects the Fedora `virtio-win` drivers through
 guest conversion. Azure attaches a specialized Windows OS disk, while Google
 Cloud and AWS use their providers' Windows import workflows.
 Everything else about migrating a VM is covered in the
-[README](../README.md) and [datastore-direct.md](datastore-direct.md).
+[provider guides](README.md#migrate-and-launch) and [datastore-direct.md](datastore-direct.md).
 
 ## Support at a glance
 

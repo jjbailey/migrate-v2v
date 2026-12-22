@@ -1,25 +1,97 @@
 # Vaults Required by the Playbooks
 
-Vault files live under `/work/migrate-v2v/vaults/` by default. Set
-`MIGRATE_V2V_VAULT_DIR` to use a different directory. The filenames below are
-relative to that directory.
+[Documentation index](README.md) · [Configuration](configuration.md)
 
-## Editing a Vault
+<!-- markdownlint-disable MD013 -->
 
-`bin/aws-vault.sh`, `bin/azure-vault.sh`,
-`bin/gcp-vault.sh`, `bin/openstack-vault.sh`, and `bin/vsphere-vault.sh` wrap
-`ansible-vault edit` and `ansible-vault create --encrypt-vault-id=default`
-against the matching file below, creating it if it doesn't exist yet.
+Run the commands below from the repository root, as the account that owns
+`ARTIFACT_ROOT`. Keep the vault password file outside that directory and back
+it up separately; see [artifact storage and backup](configuration.md#artifact-root).
 
-```sh
-bin/aws-vault.sh
+## Secrets
+
+All credentials live in the Ansible-vault-encrypted files under
+`$ARTIFACT_ROOT/vaults/` (`/work/migrate-v2v/vaults/` when unset).
+`MIGRATE_V2V_VAULT_DIR` overrides that directory. See [Artifact Root](configuration.md#artifact-root)
+for shared path settings. The vault password is looked up in this order (see `bin/ansible-run.sh`):
+
+1. a vault option on the command line (`--ask-vault-pass`,
+   `--vault-password-file <file>`, or `--vault-id`);
+2. `VAULT_PASSWORD_FILE`. If it is set but names a missing, unreadable or
+   empty file, the run stops (exit 2) instead of trying the next source;
+3. Ansible's own `ANSIBLE_VAULT_PASSWORD_FILE` or
+   `ANSIBLE_VAULT_IDENTITY_LIST`, which the wrapper leaves to Ansible;
+4. `~/.dib-vault-pass`;
+5. an interactive prompt.
+
+### Editing a Vault
+
+Edit (or create) a vault with its helper, which uses the same lookup order.
+The dialog pickers that list vault entries follow it too, so a bad
+`VAULT_PASSWORD_FILE` stops them rather than silently using another
+password. Keep the password file outside
+the repository with owner-only permissions:
+
+```bash
+chmod 600 "$HOME/.dib-vault-pass"
 ```
 
-Set `VAULT` to point at a different file (e.g. a per-environment vault):
-
-```sh
-VAULT=/work/migrate-v2v/vaults/aws-staging.yml bin/aws-vault.sh
+```bash
+./bin/aws-vault.sh                      # aws.yml under the resolved vault directory
+./bin/azure-vault.sh                    # azure.yml under the resolved vault directory
+./bin/gcp-vault.sh                      # gcp.yml under the resolved vault directory
+./bin/openstack-vault.sh                # openstack.yml under the resolved vault directory
+./bin/vsphere-vault.sh                  # vsphere.yml under the resolved vault directory
 ```
+
+When upgrading from a checkout that still keeps its vaults in the repository's
+`vaults/` directory, move them once. Until you do, the playbooks fail to find
+`vsphere.yml`, and a vault helper opens a new, empty vault instead of yours.
+The old files do not show in `git status`, because `vaults/.gitignore` ignores
+everything in that directory:
+
+```bash
+vault_dir="${MIGRATE_V2V_VAULT_DIR:-${ARTIFACT_ROOT:-/work/migrate-v2v}/vaults}"
+install -d -m 750 "${ARTIFACT_ROOT:-/work/migrate-v2v}"
+install -d -m 700 "$vault_dir"
+mv -n vaults/*.yml "$vault_dir/"
+chmod 600 "$vault_dir/"*.yml
+```
+
+For a Docker bind mount, mount `/work/migrate-v2v` at that same container path
+and run the container with the host directory owner's UID and GID. Create the
+workspace with mode `750` and the vault directory with mode `700`, as above
+(the vault helpers and the example setup scripts create theirs that way), and
+keep vault files at mode `600`, so a different non-root container user cannot
+read or write them. Directories the playbooks
+and catalog tools create below the workspace follow the process umask.
+
+For the vault password, use a separate read-only file mount. Mount the host's
+`$HOME/.dib-vault-pass` at `/run/secrets/migrate-v2v-vault-password` in the
+container and set `VAULT_PASSWORD_FILE` to that container path. This works
+with a direct Docker bind mount or a file-backed Compose secret; Swarm can
+provide a native Docker secret at the same path. The variable contains only
+the path, not the password. Do not pass the password as an environment value
+or build argument, bake it into the image, or put it in the shared workspace.
+For interactive runs, the existing vault prompt also works. The container
+needs `ansible-vault`, either on `PATH` or under `DIB7_VENV_BIN`.
+
+The helpers are symlinks to `bin/edit-vault.sh`; set `VAULT=<path>` and run
+`bin/edit-vault.sh` for any other file. Plain
+`ansible-vault edit "${MIGRATE_V2V_VAULT_DIR:-${ARTIFACT_ROOT:-/work/migrate-v2v}/vaults}/aws.yml" --vault-password-file ~/.dib-vault-pass`
+works too.
+
+The provider sections below define the vault layouts.
+
+The control host is assumed to be single-user, or used only by trusted
+admins. `no_log` keeps credentials out of Ansible output, and secrets stay
+out of `environment:`, which Ansible puts on an `sh -c 'VAR=...'` command
+line that `ps` shows to every local user: `govc` calls and the AWS S3 upload
+read theirs on stdin through `bin/exec-with-stdin-env.sh`, and the
+`amazon.aws` and Azure modules take theirs as module parameters. One
+exposure remains: the vCenter password in the `ovftool` export URL, readable
+in `ps` for the whole export. On a shared host, mount `/proc` with
+`hidepid=2`.
 
 ## Credentials for the bin/ Tools
 
@@ -50,7 +122,7 @@ login. The password comes from `VAULT_PASSWORD_FILE`, else
 `~/.dib-vault-pass`, else an interactive prompt. A `VAULT_PASSWORD_FILE` that
 is set but missing, unreadable or empty stops the run, as it does for the
 playbook wrappers, `edit-vault.sh` and the dialog pickers. See
-[Secrets](../README.md#secrets) for the full order.
+[Secrets](#secrets) for the full order.
 
 Each reconcile prints the source it used, for example `(credentials: vault
 entry 'lab')` or `(credentials: AZURE_* environment; azure.yml not
@@ -93,6 +165,12 @@ the same way the playbooks do (vault key, account ID, or profile).
 Without exported AWS credentials, `bin/reconcile-catalog-aws.py` uses the
 entry whose key or `aws_account_id` matches the catalog's account (see
 [Credentials for the bin/ Tools](#credentials-for-the-bin-tools)).
+
+The `amazon.aws` modules receive explicit credential parameters through
+`module_defaults`; keys stay out of task environments and process command
+lines. The AWS CLI upload receives credentials over stdin. If the vault keys
+are empty, boto3 can use local `~/.aws` configuration or an instance profile;
+the playbooks warn when no credentials resolve.
 
 ## Azure Vault
 
@@ -163,6 +241,11 @@ tool use the legacy mapping; an explicit project selects `gcp_projects`.
 
 `bin/gcp-project-facts.py` reads `gcp.yml` and selects a project
 the same way the playbooks do (vault key, `gcp_project`, or `project_id`).
+
+Create the staging bucket before migration. Preflight checks that the
+configured bucket is accessible before taking a snapshot or exporting the VM;
+it does not create the bucket. The service account needs GCS, Compute, Cloud
+Build, and M2VM permissions; see [required privileges](configuration.md#required-privileges).
 
 ### `gcp_import_location`
 
@@ -244,7 +327,17 @@ entry (no `clouds.yaml` values are mixed in). See
 `bin/openstack-project-facts.py` also reads `openstack.yml` and selects a
 project the same way the playbooks do (vault key, `project_name`, or
 `project_id`). See
-[OpenStack Launch Networking](../README.md#openstack-launch-networking).
+[OpenStack Launch Networking](providers/openstack.md#openstack-launch-networking).
+
+The wrappers use `OS_PROJECT_NAME` as the project selector and honor
+`OS_REGION_NAME` when the selected vault project does not specify a region.
+Other `OS_*` launch settings are convenience options for that project;
+authentication remains in the encrypted vault. Keep each project key equal
+to its `project_name`. Quote numeric keys and names so they remain strings.
+`project_id` is optional and recommended for ID-scoped clouds. It is recorded
+as `openstack_project_id` for catalog matching; `region_name` is also recorded.
+A single-region cloud may leave the region empty, in which case reconciliation
+uses the credentials' default region.
 
 ## vSphere Vault
 
@@ -287,3 +380,33 @@ entry; unset values fall back to the inventory, ssh-agent, or `~/.ssh/config`.
 Each migration catalog row records the selected vCenter key as
 `source_vcenter_key` (or `legacy` for the flat mapping) alongside
 `source_vcenter`, so a row names the vCenter it came from.
+
+The selected entry's `datacenter` falls back to the existing playbook variable
+(default `Datacenter`). Its `validate_certs` (default `true`) controls the
+VMware modules, OVF Tool, and govc; `govc_insecure` can override govc alone.
+When no explicit vCenter is selected, legacy flat credentials take precedence
+if present, including when `vsphere_projects` is also present. A legacy flat
+vault can set `GOVC_INSECURE` directly.
+
+The migration wrappers forward `VSPHERE_TARGET_VCENTER`. When set, the selected
+entry supplies the datacenter and `VCENTER_DATACENTER` is ignored; that variable
+is a legacy single-vCenter override. `VALIDATE_CERTS` is forwarded only when
+explicitly set. Catalog lookup and reconciliation currently ignore
+`source_vcenter_key`; match it manually if the same VM name exists in multiple
+vCenters.
+
+A shared dib7 vault can also contain these optional Content Library defaults;
+this repository does not read them:
+
+```yaml
+vsphere_content_library: "my-content-library"
+vsphere_template_name: "inventory-item-base.tmpl"
+```
+
+## Value precedence
+
+Precedence is `-e` / `--extra-vars` > vault files > playbook defaults. Secrets
+belong in the encrypted vaults. `vaults/env`, `secrets/vcenter_password.txt`,
+and the old `VCENTER_PASSWORD` / `AWS_*` passthroughs are gone. Standalone tools
+have the separate credential lookup described under
+[Credentials for the bin/ Tools](#credentials-for-the-bin-tools).

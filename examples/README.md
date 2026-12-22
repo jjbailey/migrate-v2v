@@ -11,14 +11,15 @@ wrapper command, use `./bin/launch-aws-dialog.sh`, `./bin/launch-azure-dialog.sh
 
 Prerequisites for every example:
 
-- Vaults under `/work/migrate-v2v/vaults/` are populated and encrypted (see
-  README "Secrets").
+- Complete [installation](../doc/installation.md) and
+  [access configuration](../doc/configuration.md#configure-access).
+- Populate and encrypt the [vaults](../doc/vaults.md) under the configured
+  artifact root. Keep the same `ARTIFACT_ROOT` for these commands and the controller.
+- For a catalog-driven launch, complete a migration for the same destination,
+  project, and `vm_name`, or supply image IDs as the provider guide describes.
 
-- Collections from `requirements.yml` are installed.
-
-- For OpenStack launches, a completed OpenStack migration for `vm_name` already
-  exists in `/work/migrate-v2v/catalogs/migration-catalog.json` (or you pass
-  image IDs explicitly).
+See the [documentation index](../doc/README.md) for provider procedures and
+shared operations. These examples focus on command variations.
 
 ---
 
@@ -53,7 +54,7 @@ If Caddy is missing, it installs Caddy from the official
 When it installs Caddy, it disables the package's generic `caddy.service` and
 uses the generated `migrate-v2v-caddy.service` with this project's Caddyfile.
 The script covers the shared controller and web setup; install any remaining
-host migration tools listed in the top-level README. Encrypted vaults must
+host migration tools listed in [Installation](../doc/installation.md). Encrypted vaults must
 already be in `$ARTIFACT_ROOT/vaults`.
 
 The script runs as the account that should own the artifacts and web state.
@@ -537,8 +538,8 @@ list orphan network-identity ports when a server is gone but its ports remain.
 The OpenStack script takes its credentials from `--cloud
 <clouds.yaml-entry>`, then from an exported `OS_CLOUD` or sourced RC file
 (`OS_*`), and otherwise from the matching entry in the OpenStack vault
-(`--vault`, default `$ARTIFACT_ROOT/vaults/openstack.yml`). See the README's
-"OpenStack Catalog Reconciliation" section.
+(`--vault`, default `$ARTIFACT_ROOT/vaults/openstack.yml`). See
+[OpenStack Catalog Reconciliation](../doc/operations.md#openstack-catalog-reconciliation).
 
 ```bash
 # Option A: source an RC file for the project being reconciled
@@ -655,5 +656,5 @@ file and write `ARTIFACT_ROOT`.
 - `tests/validate.sh` is the static gate (syntax, vaults, unit tests). It does
   not talk to vSphere or any cloud.
 
-- Deeper networking notes live in the README section
-  [OpenStack Launch Networking](../README.md#openstack-launch-networking).
+- Deeper networking notes live in the provider guide:
+  [OpenStack Launch Networking](../doc/providers/openstack.md#openstack-launch-networking).

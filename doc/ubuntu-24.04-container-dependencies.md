@@ -1,5 +1,7 @@
 # Ubuntu 24.04 Pinned Runtime Image
 
+[Documentation index](README.md) · [Project overview](../README.md)
+
 The project image is built from the repository-root [`Dockerfile`](../Dockerfile).
 Compose defaults to the local tag `migrate-v2v-runtime:ubuntu24.04-20261117`.
 Build or refresh it with `docker compose --env-file web/.env -f
