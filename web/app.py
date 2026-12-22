@@ -1649,7 +1649,7 @@ class Handler(BaseHTTPRequestHandler):
             body = f'''<div class="page-heading"><div><div class="eyebrow">JOB #{row['id']}</div><h1>{esc(job_mode_label(row['mode']))} · {esc(row['vm'])}</h1><p>{esc(cloud_name(row['cloud']))} / {esc(row['method'])} / submitted by {esc(row['user'])}</p></div><a class="back" href="/jobs">← All jobs</a></div>
             <div class="job-summary panel"><span class="badge {esc(row['status'])}">{esc(row['status'])}</span><span>Created {esc(row['created'])} UTC</span><span>Started {esc(row['started'] or '—')}</span><span>Finished {esc(row['finished'] or '—')}</span></div>
             <h2>Output</h2><pre class="job-log">{esc(log or 'Waiting for output…')}</pre>
-            <div class="job-footer"><a class="back" href="/jobs">← All jobs</a></div>'''
+            <div class="job-footer"><a class="back" href="/">← Overview</a><a class="back" href="/jobs">← All jobs</a></div>'''
             if row["status"] == "queued":
                 body += f'''<form method="post" action="/jobs/{job_id}/cancel" class="job-cancel-form">{csrf_input(csrf)}
 <button class="button danger-button" type="submit">Cancel queued job</button></form>'''
