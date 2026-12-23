@@ -449,7 +449,7 @@ footer span {
 }
 .job-footer {
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
   margin-top: 18px;
 }
 .login {

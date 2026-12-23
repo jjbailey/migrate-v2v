@@ -1,5 +1,7 @@
 # Migratekit vs. migrate-v2v
 
+[Documentation index](README.md) · [Project overview](../README.md)
+
 Compared the repositories' `main` branches on 2026-11-07. This comparison
 summarizes documented scope and behavior; it is not a performance benchmark.
 

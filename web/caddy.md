@@ -1,5 +1,7 @@
 # HTTPS with Caddy
 
+[Documentation index](../doc/README.md) · [Getting started](../doc/getting-started.md)
+
 The controller web app (`web/app.py serve`) speaks plain HTTP, by default on
 `127.0.0.1:8080`, and marks its login cookie `Secure`. A plain `http://` site
 therefore cannot sign anyone in: browsers must reach it over HTTPS. The

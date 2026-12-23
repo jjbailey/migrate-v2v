@@ -1,11 +1,14 @@
 # Datastore-Direct Migration (Azure and OpenStack)
 
+[Documentation index](README.md) · [Project overview](../README.md)
+
 <!-- markdownlint-disable MD013 -->
 
 The datastore-direct playbooks are a second way to migrate a running vSphere VM
 to [Azure](#azure) or [OpenStack](#openstack-usage). They do not clone the VM and
-do not export an OVF/OVA package. Each takes a quiesced snapshot of the source
-VM and streams each frozen disk straight from the datastore. For Azure,
+do not export an OVF/OVA package. Each takes a snapshot of the source VM
+(quiesced by default) and streams each frozen disk straight from the datastore.
+For Azure,
 `playbooks/migrate-azure-vm-vddk.yml` converts each disk to a fixed VHD and
 uploads it as a page blob. For OpenStack,
 `playbooks/migrate-openstack-vm-vddk.yml` converts each disk to QCOW2 and
@@ -16,7 +19,7 @@ document applies to both targets unless a section says otherwise.
 ## How it works
 
 ```text
-quiesced snapshot of the source VM          (no clone)
+snapshot of the source VM (quiesced by default; no clone)
   → build the disk manifest from `govc vm.info` taken BEFORE the snapshot
   → per disk, one conversion ahead of the upload:
       nbdkit -r  vddk | curl   → read-only NBD export on a Unix socket
@@ -206,8 +209,8 @@ a public IP, and its serial console reached the guest login prompt. At the
 time of that test, Azure still reported `provisioningState=Creating` after
 13 minutes, so the launch play was still waiting and no deployment catalog
 entry had been written. This confirms image import and guest boot, but not
-completed Azure provisioning; check the Azure guest setup requirement in
-the README before treating launch as validated.
+completed Azure provisioning; check the [Azure guest setup requirement](providers/azure.md#azure-launch)
+before treating launch as validated.
 
 ## OpenStack Usage
 

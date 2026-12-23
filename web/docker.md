@@ -1,5 +1,7 @@
 # Running the controller in Docker
 
+[Documentation index](../doc/README.md) · [Getting started](../doc/getting-started.md)
+
 This guide runs the controller web app, and by default a Caddy HTTPS front
 end, as containers with Docker Compose. It is one of two supported ways to run
 the controller; the other is directly on the Ansible control host (see
@@ -71,8 +73,8 @@ Python and Ansible environment, creates the web account, and starts the web app
 and Caddy as systemd services. It installs Caddy from the official
 Debian/Ubuntu package repository if it is missing. When it installs Caddy, it
 disables the package's generic `caddy.service` in favor of its project-specific
-service. The script does not install all migration tools described in the
-top-level README.
+service. The script does not install all migration tools described in
+[Installation](../doc/installation.md).
 
 These instructions cover a new x86_64 (amd64) Ubuntu 24.04 host. Install
 Docker Engine, the Docker CLI, Buildx, and the Compose plugin from Docker's

@@ -1,5 +1,7 @@
 # Workflow
 
+[Documentation index](README.md) · [Project overview](../README.md)
+
 <!-- markdownlint-disable MD013 -->
 
 Each standard AWS, Azure, GCP, or OpenStack migration is a separate run that
@@ -70,5 +72,9 @@ deleted when `discard_failed_artifacts=true` is supplied; a datastore-direct
 run's retained source snapshot is removed with `discard_run_id=<run-id>`
 (`DISCARD_RUN_ID` for the wrappers).
 
-See the target playbooks in [README.md](../README.md#flow) for command examples
-and the platform-specific requirements.
+See the [provider guides](README.md#migrate-and-launch) for command examples
+and platform-specific requirements. [Getting started](getting-started.md) walks
+through the shared preflight, migration, and launch sequence.
+
+A static overview of the workflow is also available: [workflow.svg](workflow.svg)
+([PNG](workflow.png)).
