@@ -7,6 +7,7 @@
 Complete [installation](../installation.md) and [access configuration](../configuration.md)
 first. [Getting started](../getting-started.md) explains preflight and the shared
 migration-to-launch sequence. Run command examples from the repository root.
+After cloud resources are removed, see [catalog reconciliation](../operations.md#gcp-project-reconciliation).
 
 ## GCP Migration
 
@@ -26,6 +27,10 @@ Engine. Image names embed the run ID and are truncated to Compute Engine's
 retained for debugging after failure. Existing same-named images are replaced
 by default (`gcp_replace_existing_image=true`).
 
+Use `bin/migrate-gcp-vm.sh` or `bin/migrate-gcp-dialog.sh` as alternatives to
+the playbook command below. For a failed run, see
+[resume and discard](../operations.md#resume-and-discard).
+
 ```bash
 ./bin/run-playbook.sh playbooks/migrate-gcp-vm.yml \
   -e vm_name=my-vm -e datacenter=Datacenter
@@ -41,7 +46,8 @@ snapshot, and clone after cataloging the image.
 
 `playbooks/launch-gcp-instance.yml` launches a Compute Engine instance from
 the newest completed GCP migration and attaches persistent disks made from
-the data images.
+the data images. Use `bin/launch-gcp-instance.sh` or the guided
+`bin/launch-gcp-dialog.sh` as alternatives to the playbook command below.
 
 ```bash
 ./bin/run-playbook.sh playbooks/launch-gcp-instance.yml \

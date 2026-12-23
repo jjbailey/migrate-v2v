@@ -75,3 +75,6 @@ run's retained source snapshot is removed with `discard_run_id=<run-id>`
 See the [provider guides](README.md#migrate-and-launch) for command examples
 and platform-specific requirements. [Getting started](getting-started.md) walks
 through the shared preflight, migration, and launch sequence.
+
+A static overview of the workflow is also available: [workflow.svg](workflow.svg)
+([PNG](workflow.png)).

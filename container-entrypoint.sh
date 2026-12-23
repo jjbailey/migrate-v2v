@@ -11,8 +11,8 @@ set -eu
 # image, and run libguestfs on a truncated appliance.
 baked_appliance_path=/tmp/libguestfs-appliance
 appliance_marker="$baked_appliance_path/.extracted"
-if [ "${LIBGUESTFS_PATH:-$baked_appliance_path}" = "$baked_appliance_path" ] \
-    && [ ! -e "$appliance_marker" ]; then
+if [ "${LIBGUESTFS_PATH:-$baked_appliance_path}" = "$baked_appliance_path" ] &&
+    [ ! -e "$appliance_marker" ] ; then
     rm -rf "$baked_appliance_path" "$baked_appliance_path".partial.*
     staging=$(mktemp -d "$baked_appliance_path.partial.XXXXXX")
     tar --extract --xz --file /opt/libguestfs-appliance.tar.xz \

@@ -24,8 +24,8 @@
   <rect x="90" y="190" width="430" height="70" rx="18" fill="#1769aa"/>
   <text x="125" y="235" class="head">VSPHERE SOURCE</text>
   <text x="125" y="325" class="label">Running VM</text>
-  <text x="125" y="372" class="body">Quiesced snapshot</text>
-  <text x="125" y="430" class="label">Source stays online</text>
+  <text x="125" y="372" class="body">Snapshot (quiesced by default)</text>
+  <text x="125" y="430" class="label">Source can stay online</text>
   <text x="125" y="477" class="body">Clone only on OVF route</text>
   <text x="125" y="558" class="small">vSphere metadata inputs</text>
   <text x="125" y="598" class="small">Disks and source MACs</text>
@@ -64,7 +64,7 @@
   <text x="1591" y="568" class="small">snapshot</text>
 
   <rect x="1802" y="305" width="216" height="285" class="target" fill="#ffffff"/>
-  <text x="1822" y="370" class="label">Google Cloud</text>
+  <text x="1822" y="370" class="label" style="font-size: 24px">Google Cloud</text>
   <text x="1822" y="425" class="body">GCS → M2VM</text>
   <text x="1822" y="475" class="small">Compute images</text>
   <text x="1822" y="515" class="small">Windows boot</text>
@@ -78,4 +78,5 @@
   <text x="2053" y="545" class="small">guest conversion</text>
   <path d="M1795 245 V290" class="arrow"/>
   <text x="90" y="815" class="subtitle">Four targets share source checks; Azure and OpenStack also support datastore-direct streaming.</text>
+  <text x="90" y="855" class="small">On VMFS, the datastore-direct curl backend requires the source VM to be powered off.</text>
 </svg>

@@ -7,6 +7,7 @@
 Complete [installation](../installation.md) and [access configuration](../configuration.md)
 first. [Getting started](../getting-started.md) explains preflight and the shared
 migration-to-launch sequence. Run command examples from the repository root.
+After cloud resources are removed, see [catalog reconciliation](../operations.md#aws-catalog-reconciliation).
 
 ## AWS Migration
 
@@ -17,6 +18,8 @@ multipart uploads after 7 days (an existing lifecycle configuration is left
 alone). `playbooks/migrate-aws-vm.yml` then exports the VM to an AMI. A failed
 import is canceled and its staged OVA is deleted from S3, because AWS runs do
 not resume; set `aws_keep_failed_ova=true` to keep it for a manual import.
+For migration, use `bin/migrate-aws-vm.sh` or the guided
+`bin/migrate-aws-dialog.sh` as alternatives to the playbook command below.
 
 ```bash
 ./bin/run-playbook.sh playbooks/bootstrap-aws-import.yml
@@ -45,6 +48,8 @@ The local AWS OVA is written under
 
 `playbooks/launch-aws-instance.yml` launches an EC2 instance from the newest
 completed AWS migration catalog entry for the VM in the selected region.
+The wrapper is `bin/launch-aws-instance.sh`; for a guided launch, use
+`bin/launch-aws-dialog.sh`.
 
 ```bash
 ./bin/run-playbook.sh playbooks/launch-aws-instance.yml \

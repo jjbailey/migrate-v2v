@@ -7,6 +7,7 @@
 Complete [installation](../installation.md) and [access configuration](../configuration.md)
 first. [Getting started](../getting-started.md) explains preflight and the shared
 migration-to-launch sequence. Run command examples from the repository root.
+After cloud resources are removed, see [catalog reconciliation](../operations.md#azure-catalog-reconciliation).
 
 ## Azure Migration
 
@@ -65,7 +66,8 @@ fall back to a logged-in `az` session.
 
 ## Azure Datastore-Direct Migration
 
-`bin/migrate-azure-vm-vddk.sh` (`playbooks/migrate-azure-vm-vddk.yml`)
+`bin/migrate-azure-vm-vddk.sh` (`playbooks/migrate-azure-vm-vddk.yml`), or
+the guided `bin/migrate-azure-vddk-dialog.sh`,
 streams snapshot disks into the fixed VHDs Azure requires, without a clone or
 OVF export. See the [Azure datastore-direct guide](../datastore-direct.md)
 for its requirements and limits.
@@ -76,7 +78,8 @@ VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub ./bin/migrate-azure-vm-vddk.sh
 
 ## Azure Launch
 
-`playbooks/launch-azure-instance.yml` (through `bin/launch-azure-instance.sh`)
+`playbooks/launch-azure-instance.yml` (through `bin/launch-azure-instance.sh`
+or `bin/launch-azure-dialog.sh`)
 creates a VM from the newest completed Azure migration of `VM_NAME` in the
 selected subscription:
 

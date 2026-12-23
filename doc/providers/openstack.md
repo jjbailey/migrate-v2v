@@ -7,6 +7,30 @@
 Complete [installation](../installation.md) and [access configuration](../configuration.md)
 first. [Getting started](../getting-started.md) explains preflight and the shared
 migration-to-launch sequence. Run command examples from the repository root.
+After cloud resources are removed, see [catalog reconciliation](../operations.md#openstack-catalog-reconciliation).
+
+## Staging CentOS 7 Guests for OpenStack
+
+When CentOS 7 servers with static IP addresses migrate to OpenStack, they may
+need staging to reconfigure themselves for DHCP before the migration begins. The
+stage-v2v playbook installs a one-time, boot-time reconfigure script to do this.
+
+```bash
+bin/stage-v2v.sh -c vcenter.example.com -H my-vm [-a address] [-u ssh_username] [-k ssh_private_key_file]
+```
+
+The VM is looked up in vCenter using the credentials in the vSphere vault. The same
+vault entry can also supply the guest SSH login (`ssh_username`, `ssh_password`,
+`ssh_private_key_file`); see [doc/vaults.md](../vaults.md#vsphere-vault). Windows
+guests are detected and skipped, as are VMs that are not CentOS or not reachable
+over SSH. `-a` gives an address for VMs whose vCenter name is not in DNS. On CentOS,
+`playbooks/templates/stage-v2v.sh.j2` is installed as `/etc/init.d/stage-v2v.sh`
+and enabled with `chkconfig`. On first boot on OpenStack (it acts only at start,
+not at shutdown) it switches the NIC to DHCP, restarts networking (the legacy
+`network` service where it exists, otherwise NetworkManager through `nmcli`, as
+on EL8 without network-scripts and on EL9), and disables itself. If the NIC's ifcfg file is missing or cannot
+be rewritten, it still disables itself, leaves networking alone, and exits non-zero,
+so it never retries on every boot.
 
 ## OpenStack Migration
 
@@ -14,6 +38,8 @@ migration-to-launch sequence. Run command examples from the repository root.
 VMDK to QCOW2, and uploads each disk as a Glance image. The first disk is the
 boot candidate; later disks become data volumes at launch. The next disk can
 convert while the current one uploads.
+Use `bin/migrate-openstack-vm.sh` or the guided
+`bin/migrate-openstack-dialog.sh` as alternatives to the playbook command below.
 
 ```bash
 ./bin/run-playbook.sh playbooks/migrate-openstack-vm.yml \
@@ -46,8 +72,8 @@ directory with `migration_run_dir`:
 ## Datastore-Direct Migration to OpenStack
 
 `playbooks/migrate-openstack-vm-vddk.yml` migrates a running VM to OpenStack
-without cloning it and without an OVF export: it takes a quiesced snapshot, then
-streams each frozen disk from the datastore, converts it to QCOW2, and uploads it
+without cloning it and without an OVF export: it takes a snapshot (quiesced by
+default), then streams each frozen disk from the datastore, converts it to QCOW2, and uploads it
 to Glance. It writes the same catalog entries as the OVF method. Disks are read
 through VixDiskLib (nbdkit's `vddk` plugin) when it is installed, and otherwise
 from vCenter's `/folder` endpoint (nbdkit's `curl` plugin). Install the `vddk`
@@ -81,6 +107,8 @@ COMPRESS=true VM_NAME=my-vm ./bin/migrate-openstack-vm-vddk.sh      # slow uploa
 BACKEND=curl VM_NAME=my-vm ./bin/migrate-openstack-vm-vddk.sh       # force the fallback
 ```
 
+For the guided datastore-direct route, use `bin/migrate-openstack-vddk-dialog.sh`.
+
 It refuses independent, shared, raw-mapped, and encrypted disks before creating
 a snapshot. Changed Block Tracking is not required. The controller host must be
 Linux: the stream bookkeeping reads `/proc` and relies on POSIX signals. See
@@ -91,29 +119,6 @@ Datastore-direct failure handling and resume have been tested against a real
 vCenter for both of its targets, OpenStack and Azure, with both backends and
 for a multi-disk run that failed part way through its uploads. See
 [Resume and Discard](../operations.md#resume-and-discard) and the guide's tested section.
-
-## Staging CentOS 7 Guests for OpenStack
-
-When CentOS 7 servers with static IP addresses migrate to OpenStack, they may
-need staging to reconfigure themselves for DHCP before the migration begins. The
-stage-v2v playbook installs a one-time, boot-time reconfigure script to do this.
-
-```bash
-bin/stage-v2v.sh -c vcenter.example.com -H my-vm [-a address] [-u ssh_username] [-k ssh_private_key_file]
-```
-
-The VM is looked up in vCenter using the credentials in the vSphere vault. The same
-vault entry can also supply the guest SSH login (`ssh_username`, `ssh_password`,
-`ssh_private_key_file`); see [doc/vaults.md](../vaults.md#vsphere-vault). Windows
-guests are detected and skipped, as are VMs that are not CentOS or not reachable
-over SSH. `-a` gives an address for VMs whose vCenter name is not in DNS. On CentOS,
-`playbooks/templates/stage-v2v.sh.j2` is installed as `/etc/init.d/stage-v2v.sh`
-and enabled with `chkconfig`. On first boot on OpenStack (it acts only at start,
-not at shutdown) it switches the NIC to DHCP, restarts networking (the legacy
-`network` service where it exists, otherwise NetworkManager through `nmcli`, as
-on EL8 without network-scripts and on EL9), and disables itself. If the NIC's ifcfg file is missing or cannot
-be rewritten, it still disables itself, leaves networking alone, and exits non-zero,
-so it never retries on every boot.
 
 ## OpenStack Launch
 

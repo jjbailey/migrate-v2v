@@ -48,7 +48,7 @@ the catalog. The interactive `bin/*-dialog.sh` front ends build these wrapper
 commands for you; see [Interactive Dialogs](#interactive-dialogs). Ready-to-run
 command examples (Docker Compose and host controller installs, OpenStack
 networking matrix, OpenStack standard and datastore-direct migrate, OpenStack
-reconcile, AWS, GCP, and Caddy; there are no Azure examples) are collected in
+reconcile, AWS, Azure, GCP, and Caddy) are collected in
 [examples/README.md](../examples/README.md).
 
 ## Interactive Dialogs

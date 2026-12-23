@@ -106,6 +106,28 @@ exist in the region; the playbook's `key_name` has no default.
 
 ---
 
+## Azure
+
+Select the subscription using its vault key or subscription ID. Choose one
+migration route, then launch the resulting image:
+
+```bash
+# Standard OVF export
+VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub ./bin/migrate-azure-vm.sh
+
+# Or datastore-direct (see its requirements before choosing this route)
+VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub ./bin/migrate-azure-vm-vddk.sh
+
+# Launch without a public IP; Linux needs a registered SSH public key
+VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub AZURE_NO_PUBLIC_IP=true \
+  ./bin/launch-azure-instance.sh
+```
+
+For prerequisites, Windows and public-IP options, and guided commands, see the
+[Azure guide](../doc/providers/azure.md).
+
+---
+
 ## GCP
 
 ```bash

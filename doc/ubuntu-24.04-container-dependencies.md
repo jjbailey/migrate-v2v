@@ -113,9 +113,10 @@ dependencies.
 - Install collections in a fixed image path or the final runtime user's home,
   so the build user's Ansible collection directory is not accidentally used.
 
-These are direct requirement pins, not a complete hash-locked transitive
-Python lockfile. The image build should still resolve and record the complete
-dependency closure if byte-for-byte rebuilds are required.
+The container build installs the hash-locked lockfile above, so its complete
+transitive Python dependency closure is pinned and hash-checked. Host installs
+from `requirements.txt` remain direct pins and resolve their transitive
+dependencies at install time.
 
 Python 3.12 is the Ubuntu 24.04 host baseline. Keep the Ansible and collection
 pins together; the repository documents the `community.vmware` and
@@ -186,9 +187,10 @@ setting used by datastore-direct.
 - Allow network access to vCenter, the selected cloud APIs, and the ESXi hosts
   used by VDDK's NFC data path.
 
-The project requirements and selected Azure SDK packages are version-pinned.
-Pip still resolves transitive packages at build time; a hash-locked Python
-dependency closure would make builds more reproducible.
+The project requirements and selected Azure SDK packages are version-pinned,
+and the container installs the hash-locked lockfile, so its transitive
+dependency closure is pinned and hash-checked as well. Host installs from
+`requirements.txt` resolve transitive packages at install time.
 OVF Tool stays outside the image because Broadcom does not permit bundling it
 for redistribution. Standard web migrations download it on demand and default
 `OVFTOOL_ACCEPT_LICENSE` to `1`, consistent with Broadcom's statement that

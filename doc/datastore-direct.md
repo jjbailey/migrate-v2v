@@ -6,8 +6,9 @@
 
 The datastore-direct playbooks are a second way to migrate a running vSphere VM
 to [Azure](#azure) or [OpenStack](#openstack-usage). They do not clone the VM and
-do not export an OVF/OVA package. Each takes a quiesced snapshot of the source
-VM and streams each frozen disk straight from the datastore. For Azure,
+do not export an OVF/OVA package. Each takes a snapshot of the source VM
+(quiesced by default) and streams each frozen disk straight from the datastore.
+For Azure,
 `playbooks/migrate-azure-vm-vddk.yml` converts each disk to a fixed VHD and
 uploads it as a page blob. For OpenStack,
 `playbooks/migrate-openstack-vm-vddk.yml` converts each disk to QCOW2 and
@@ -18,7 +19,7 @@ document applies to both targets unless a section says otherwise.
 ## How it works
 
 ```text
-quiesced snapshot of the source VM          (no clone)
+snapshot of the source VM (quiesced by default; no clone)
   → build the disk manifest from `govc vm.info` taken BEFORE the snapshot
   → per disk, one conversion ahead of the upload:
       nbdkit -r  vddk | curl   → read-only NBD export on a Unix socket

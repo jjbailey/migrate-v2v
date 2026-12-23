@@ -77,7 +77,15 @@ For interactive runs, the existing vault prompt also works. The container
 needs `ansible-vault`, either on `PATH` or under `DIB7_VENV_BIN`.
 
 The helpers are symlinks to `bin/edit-vault.sh`; set `VAULT=<path>` and run
-`bin/edit-vault.sh` for any other file. Plain
+`bin/edit-vault.sh` for any other file. For example, to edit a separate staging
+vault:
+
+```bash
+VAULT="${MIGRATE_V2V_VAULT_DIR:-${ARTIFACT_ROOT:-/work/migrate-v2v}/vaults}/aws-staging.yml" ./bin/aws-vault.sh
+```
+
+The playbooks still load `aws.yml` from the configured vault directory; editing a
+separate file does not select it for migration. Plain
 `ansible-vault edit "${MIGRATE_V2V_VAULT_DIR:-${ARTIFACT_ROOT:-/work/migrate-v2v}/vaults}/aws.yml" --vault-password-file ~/.dib-vault-pass`
 works too.
 
