@@ -299,6 +299,18 @@
                 msg: "Reusing existing Azure VM {{ azure_vm_name }}."
               when: azure_vm_check.vms | default([]) | length > 0
 
+            # Launching means a running VM, as on AWS (state: started), but an
+            # earlier launch's VM may since have been stopped. Only the power
+            # state is named, so the module changes nothing else.
+            - name: Start a reused Azure VM that is not running
+              azure.azcollection.azure_rm_virtualmachine:
+                resource_group: "{{ azure_resource_group }}"
+                name: "{{ azure_vm_name }}"
+                started: true
+              when:
+                - azure_vm_check.vms | default([]) | length > 0
+                - (azure_vm_check.vms | first).power_state | default('', true) not in ['starting', 'running']
+
             - name: Create the VM and its network and disks
               when: azure_vm_check.vms | default([]) | length == 0
               ansible.builtin.include_tasks: tasks/launch-azure-vm.yml
@@ -355,7 +367,7 @@
 
             - name: Read the attached data disks
               # Also settles the list for a reused VM, which this run did not
-              # create the disks of.
+              # create the disks of, and gives the power state to record.
               azure.azcollection.azure_rm_virtualmachine_info:
                 resource_group: "{{ azure_resource_group }}"
                 name: "{{ azure_vm_name }}"
@@ -397,7 +409,7 @@
               azure_private_ip: "{{ azure_private_ip }}"
               azure_public_ip: "{{ azure_public_ip }}"
               source_migration_id: "{{ azure_migration_id_effective | default('', true) }}"
-              status: "RUNNING"
+              status: "{{ (azure_vm_final.vms | first).power_state | default('unknown', true) | upper }}"
               launched_at: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
               guest_probe_status: "{{ guest_probe_status }}"
               guest_probe_port: "{{ guest_probe_port }}"

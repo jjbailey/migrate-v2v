@@ -42,7 +42,7 @@
     - name: List the run's images, snapshots and staged blobs by name
       ansible.builtin.include_tasks: discard-vddk.yml
   rescue:
-    # common/cleanup.yml keeps the run directory, so the discard can rerun.
+    # The shared cleanup keeps the run directory, so the discard can rerun.
     - name: Mark the discard incomplete
       ansible.builtin.set_fact:
         migration_discard_incomplete: true

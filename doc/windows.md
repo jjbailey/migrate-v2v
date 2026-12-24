@@ -24,7 +24,40 @@ The project has tested Windows 10 Pro end to end, including RDP, on all four
 clouds. Other Windows versions remain unverified here. Each provider's import
 requirements and guest adaptations still apply.
 
-### Remote Desktop on AWS and Google Cloud
+## Guest preparation (automatic)
+
+Before uploading the boot disk, the Azure, Google Cloud and datastore-direct
+OpenStack migrations edit its Windows registry offline with
+`bin/prepare-windows-guest.sh` and libguestfs's `virt-win-reg`. AWS hands the
+disk to EC2 VM Import unchanged. The preparation sets:
+
+- **Remote Desktop on** (`fDenyTSConnections=0`), TermService automatic.
+- **The built-in Remote Desktop firewall rules** (TCP and UDP 3389) enabled
+  for **every profile**. The cloud's network is new to the guest, so Windows puts
+  it in the _Public_ profile, where these rules are usually off; Windows
+  Firewall then drops RDP silently and a connection times out. The rules stay
+  in the _Remote Desktop_ group, so the Settings switch still controls them.
+- **SAN policy OnlineAll**, so data disks on the new controller come online.
+- **VMware Tools off.** Off VMware its hypervisor calls fault, and every
+  sign-in shows "VMware Tools unrecoverable error ... Exception 0xc0000096".
+  Its services (`VMTools`, `VGAuthService`, `vm3dservice` and the CAF agents,
+  whichever the guest has) are set to _Disabled_ and its "VMware User
+  Process" sign-in entry is removed. Tools stays installed, so you can
+  uninstall it from _Settings → Apps_ later; its drivers load only for VMware
+  devices and are left alone. If an earlier Azure or Google Cloud migration
+  missed installed VMware Tools services, re-migrate to build a boot artifact
+  with the corrected service detection.
+
+Other firewall rules and settings are left as they are. The tools are the ones
+the OpenStack conversion uses (`libguestfs-tools` and a fixed appliance under
+`$ARTIFACT_ROOT/libguestfs-appliance`); a host installs and builds them before
+the snapshot, which needs sudo, and the container image already has them. A
+disk whose registry cannot be read, such as a BitLocker-encrypted system
+volume, fails the migration before upload. To upload the disk without this
+preparation, set `-e azure_windows_prepare=false`,
+`-e gcp_windows_prepare=false`, or `-e openstack_windows_prepare=false`.
+
+## Remote Desktop on AWS and Google Cloud
 
 The OpenStack, Azure and Google Cloud migrations enable Remote Desktop in the
 disk's registry before upload (`bin/prepare-windows-guest.sh`; see
@@ -79,6 +112,104 @@ key pairs for Windows AMIs outright. Sign in with the source VM's
 credentials. When launching from an explicit Windows AMI outside the migration
 catalog, leave the key-pair field empty.
 
+## Azure
+
+Both Azure migrations (`migrate-azure-vm.sh` and `migrate-azure-vm-vddk.sh`)
+write fixed VHDs and prepare Windows boot disks offline before uploading them.
+A Linux boot disk becomes a
+generalized managed image that Azure provisions with cloud-init. A Windows
+disk has not been through sysprep, so it is a _specialized_ disk that Azure
+must not provision. Instead:
+
+- **Migration** records the boot disk as a managed snapshot tagged
+  `os_type=Windows` (data disks are snapshots as before). The catalog row
+  carries `azure_os_type: Windows`, and its `azure_boot_image_id` names that
+  snapshot. The Hyper-V generation follows the source firmware, as for Linux:
+  BIOS → Gen1 (`V1`), EFI → Gen2 (`V2`).
+- **Launch** copies the snapshot into `<vm>-osdisk` with `osType=Windows` and
+  the recorded generation, then creates the VM by attaching that disk
+  (the equivalent of `az vm create --attach-os-disk`). Azure creates no admin
+  user, sets no password or host name and needs no SSH key; the guest keeps
+  the accounts, host name and settings it had in vSphere.
+
+### Before you migrate (in the guest)
+
+1. **Know a local administrator password.** Azure has nothing to reset it
+   with (no VM Agent, see below), and domain sign-in needs a reachable domain
+   controller.
+2. **Prefer DHCP.** The Azure network adapter appears to Windows as new
+   hardware and starts on DHCP. A static address on the old VMware adapter
+   does not carry over, but it can cause a "the IP address is already
+   assigned" warning; switching to DHCP first avoids it.
+3. Optional: **uninstall VMware Tools.** The migration disables it, so this
+   only tidies up; it is simplest while the guest still runs on VMware.
+4. Optional: install the [Azure VM Agent](https://learn.microsoft.com/azure/virtual-machines/extensions/agent-windows).
+   Without it the VM runs normally, but the portal shows the agent as _Not
+   ready_, and extensions, Run Command and password reset do not work. Also
+   optional: `bcdedit /ems {current} on` so the Azure serial console works.
+5. Windows 10/11 **Home** has no Remote Desktop server; use Pro or later.
+
+Keep the quiesced snapshot (`QUIESCE_SNAPSHOT`, the default) so NTFS is
+consistent.
+
+### Launch
+
+```sh
+VM_NAME=my-win-vm AZURE_TARGET_PROJECT=my-sub \
+  AZURE_SSH_SOURCE_PREFIX=203.0.113.10/32 \
+  AZURE_LICENSE_TYPE=Windows_Client ./bin/launch-azure-instance.sh
+```
+
+- **RDP access.** For a Windows guest the source prefix admits RDP (TCP 3389).
+  `AZURE_RDP_SOURCE_PREFIX` sets it separately; otherwise
+  `AZURE_SSH_SOURCE_PREFIX` is used. The web form labels these fields _Allow RDP
+  from (Windows only)_ and _Allow SSH (Windows: RDP) from_; the dialog asks for
+  the RDP source and the license type under **Set Windows guest options**. A new NSG gets an SSH rule and an `allow-rdp`
+  rule (priority 1010).
+  An **existing** NSG with no inbound rule for 3389 gets that `allow-rdp` rule
+  added when a source is given (no other rule changes); without a source the
+  launch only warns. The launch log prints `mstsc /v:<address>` and
+  `xfreerdp /v:<address>`; the SSH probe is skipped.
+- **Which VMs RDP reaches.** The NSG is shared by every launched VM, so
+  `allow-rdp` admits 3389 only to the members of the application security
+  group `migrate-v2v-rdp-asg` (`azure_rdp_asg_name`). Each Windows VM's NIC
+  joins it, and Linux VMs do not. Earlier launches wrote `allow-rdp` for every
+  NIC on the NSG. The next Windows launch narrows that rule to the group and
+  keeps its source, and its log prints the `az network nic ip-config update`
+  command that adds a Windows VM launched before the change to the group. A
+  rule you wrote yourself for 3389 is left as it is.
+- **Licensing.** `AZURE_LICENSE_TYPE=Windows_Client` declares the multitenant
+  hosting rights Windows 10/11 needs on Azure (for example through Microsoft
+  365 E3/E5); `Windows_Server` applies Azure Hybrid Benefit. Unset, a Windows
+  Server VM is billed pay-as-you-go for its licence. Whether your licences
+  qualify is for you to check.
+- **Size.** The default is `Standard_B2s_v2`; pick a
+  larger `AZURE_VM_SIZE` for a heavier guest.
+- The SSH key settings (`AZURE_SSH_KEY_NAME`, `AZURE_SSH_KEY_FILE`,
+  `AZURE_ADMIN_USERNAME`) are ignored for a Windows guest.
+- A launch from an explicit `-e azure_boot_image_id=<snapshot ID>` (no catalog
+  lookup) treats a snapshot as Windows and also needs
+  `-e azure_hyper_v_generation=V1|V2`.
+
+### Azure troubleshooting
+
+- **No RDP connection:** boot diagnostics are enabled, so check the VM's
+  screenshot in the portal (_Help → Boot diagnostics_) or
+  `az vm boot-diagnostics get-boot-log`. A login screen means Windows booted
+  and the problem is the network path. A timeout (rather than "connection
+  refused") with the NSG allowing 3389 means Windows Firewall dropped it:
+  check the migration log for "Prepare the Windows boot disk for Azure" and
+  that it was not turned off, and whether a domain Group Policy manages the
+  firewall. The serial console works only if the guest has Special
+  Administration Console (`bcdedit /ems on`) enabled.
+- **`INACCESSIBLE_BOOT_DEVICE` or a UEFI/boot-manager error:** the Hyper-V
+  generation does not match how the guest boots. Check the migration's
+  `azure_hyper_v_generation` against the vSphere VM's firmware (BIOS → V1, EFI
+  → V2) and re-migrate with `-e azure_hyper_v_generation=V1|V2` if needed.
+- **Windows 11 or Secure Boot dependent guests:** the VM is created as a
+  standard (not Trusted Launch) Gen2 VM, so there is no vTPM. This has not
+  been tested.
+
 ## Why OpenStack needs drivers
 
 OpenStack on KVM presents virtio disks and network adapters. A Windows VM
@@ -95,7 +226,7 @@ VirtIO-based drivers; these are distinct from the Fedora `virtio-win` ISO used
 by this project's OpenStack conversion. Azure runs on Hyper-V, whose storage
 and network drivers are built into Windows (7 / Server 2008 R2 and later), so
 the Azure path uses Windows's built-in drivers and performs its own offline
-registry preparation (see [Azure](#azure)).
+registry preparation (see [Guest preparation](#guest-preparation-automatic)).
 
 ## OpenStack: how the conversion works
 
@@ -196,132 +327,3 @@ the flow, staging and resume behaviour.
   never had it) and whether a domain Group Policy manages the firewall. From
   the console, `Enable-NetFirewallRule -DisplayGroup "Remote Desktop"` fixes
   the running guest.
-
-## Azure
-
-Both Azure migrations (`migrate-azure-vm.sh` and `migrate-azure-vm-vddk.sh`)
-write fixed VHDs and prepare Windows boot disks offline before uploading them.
-A Linux boot disk becomes a
-generalized managed image that Azure provisions with cloud-init. A Windows
-disk has not been through sysprep, so it is a _specialized_ disk that Azure
-must not provision. Instead:
-
-- **Migration** records the boot disk as a managed snapshot tagged
-  `os_type=Windows` (data disks are snapshots as before). The catalog row
-  carries `azure_os_type: Windows`, and its `azure_boot_image_id` names that
-  snapshot. The Hyper-V generation follows the source firmware, as for Linux:
-  BIOS → Gen1 (`V1`), EFI → Gen2 (`V2`).
-- **Launch** copies the snapshot into `<vm>-osdisk` with `osType=Windows` and
-  the recorded generation, then creates the VM by attaching that disk
-  (the equivalent of `az vm create --attach-os-disk`). Azure creates no admin
-  user, sets no password or host name and needs no SSH key; the guest keeps
-  the accounts, host name and settings it had in vSphere.
-
-### Guest preparation (automatic)
-
-Before uploading the boot VHD, the migration edits the Windows registry
-offline with `bin/prepare-windows-guest.sh` and libguestfs's `virt-win-reg`.
-Google Cloud and datastore-direct OpenStack use the same preparation on
-their own boot disk formats:
-
-- **Remote Desktop on** (`fDenyTSConnections=0`), TermService automatic.
-- **The built-in Remote Desktop firewall rules** (TCP and UDP 3389) enabled
-  for **every profile**. Azure's network is new to the guest, so Windows puts
-  it in the _Public_ profile, where these rules are usually off; Windows
-  Firewall then drops RDP silently and a connection times out. The rules stay
-  in the _Remote Desktop_ group, so the Settings switch still controls them.
-- **SAN policy OnlineAll**, so data disks on the new controller come online.
-- **VMware Tools off.** Off VMware its hypervisor calls fault, and every
-  sign-in shows "VMware Tools unrecoverable error ... Exception 0xc0000096".
-  Its services (`VMTools`, `VGAuthService`, `vm3dservice` and the CAF agents,
-  whichever the guest has) are set to _Disabled_ and its "VMware User
-  Process" sign-in entry is removed. Tools stays installed, so you can
-  uninstall it from _Settings → Apps_ later; its drivers load only for VMware
-  devices and are left alone. If an earlier Azure or Google Cloud migration
-  missed installed VMware Tools services, re-migrate to build a boot artifact
-  with the corrected service detection.
-
-Other firewall rules and settings are left as they are. The tools are the ones
-the OpenStack conversion uses (`libguestfs-tools` and a fixed appliance under
-`$ARTIFACT_ROOT/libguestfs-appliance`); a host installs and builds them before
-the snapshot, which needs sudo, and the container image already has them. A
-disk whose registry cannot be read, such as a BitLocker-encrypted system
-volume, fails the migration before upload. Set
-`-e azure_windows_prepare=false` to upload the disk unchanged.
-
-### Before you migrate (in the guest)
-
-1. **Know a local administrator password.** Azure has nothing to reset it
-   with (no VM Agent, see below), and domain sign-in needs a reachable domain
-   controller.
-2. **Prefer DHCP.** The Azure network adapter appears to Windows as new
-   hardware and starts on DHCP. A static address on the old VMware adapter
-   does not carry over, but it can cause a "the IP address is already
-   assigned" warning; switching to DHCP first avoids it.
-3. Optional: **uninstall VMware Tools.** The migration disables it, so this
-   only tidies up; it is simplest while the guest still runs on VMware.
-4. Optional: install the [Azure VM Agent](https://learn.microsoft.com/azure/virtual-machines/extensions/agent-windows).
-   Without it the VM runs normally, but the portal shows the agent as _Not
-   ready_, and extensions, Run Command and password reset do not work. Also
-   optional: `bcdedit /ems {current} on` so the Azure serial console works.
-5. Windows 10/11 **Home** has no Remote Desktop server; use Pro or later.
-
-Keep the quiesced snapshot (`QUIESCE_SNAPSHOT`, the default) so NTFS is
-consistent.
-
-### Launch
-
-```sh
-VM_NAME=my-win-vm AZURE_TARGET_PROJECT=my-sub \
-  AZURE_SSH_SOURCE_PREFIX=203.0.113.10/32 \
-  AZURE_LICENSE_TYPE=Windows_Client ./bin/launch-azure-instance.sh
-```
-
-- **RDP access.** For a Windows guest the source prefix admits RDP (TCP 3389).
-  `AZURE_RDP_SOURCE_PREFIX` sets it separately; otherwise
-  `AZURE_SSH_SOURCE_PREFIX` is used. The web form labels this field _Allow
-  SSH (Windows: RDP) from_. A new NSG gets an SSH rule and an `allow-rdp`
-  rule (priority 1010).
-  An **existing** NSG with no inbound rule for 3389 gets that `allow-rdp` rule
-  added when a source is given (no other rule changes); without a source the
-  launch only warns. The launch log prints `mstsc /v:<address>` and
-  `xfreerdp /v:<address>`; the SSH probe is skipped.
-- **Which VMs RDP reaches.** The NSG is shared by every launched VM, so
-  `allow-rdp` admits 3389 only to the members of the application security
-  group `migrate-v2v-rdp-asg` (`azure_rdp_asg_name`). Each Windows VM's NIC
-  joins it, and Linux VMs do not. Earlier launches wrote `allow-rdp` for every
-  NIC on the NSG. The next Windows launch narrows that rule to the group and
-  keeps its source, and its log prints the `az network nic ip-config update`
-  command that adds a Windows VM launched before the change to the group. A
-  rule you wrote yourself for 3389 is left as it is.
-- **Licensing.** `AZURE_LICENSE_TYPE=Windows_Client` declares the multitenant
-  hosting rights Windows 10/11 needs on Azure (for example through Microsoft
-  365 E3/E5); `Windows_Server` applies Azure Hybrid Benefit. Unset, a Windows
-  Server VM is billed pay-as-you-go for its licence. Whether your licences
-  qualify is for you to check.
-- **Size.** The default is `Standard_B2s_v2`; pick a
-  larger `AZURE_VM_SIZE` for a heavier guest.
-- The SSH key settings (`AZURE_SSH_KEY_NAME`, `AZURE_SSH_KEY_FILE`,
-  `AZURE_ADMIN_USERNAME`) are ignored for a Windows guest.
-- A launch from an explicit `-e azure_boot_image_id=<snapshot ID>` (no catalog
-  lookup) treats a snapshot as Windows and also needs
-  `-e azure_hyper_v_generation=V1|V2`.
-
-### Azure troubleshooting
-
-- **No RDP connection:** boot diagnostics are enabled, so check the VM's
-  screenshot in the portal (_Help → Boot diagnostics_) or
-  `az vm boot-diagnostics get-boot-log`. A login screen means Windows booted
-  and the problem is the network path. A timeout (rather than "connection
-  refused") with the NSG allowing 3389 means Windows Firewall dropped it:
-  check the migration log for "Prepare the Windows boot disk for Azure" and
-  that it was not turned off, and whether a domain Group Policy manages the
-  firewall. The serial console works only if the guest has Special
-  Administration Console (`bcdedit /ems on`) enabled.
-- **`INACCESSIBLE_BOOT_DEVICE` or a UEFI/boot-manager error:** the Hyper-V
-  generation does not match how the guest boots. Check the migration's
-  `azure_hyper_v_generation` against the vSphere VM's firmware (BIOS → V1, EFI
-  → V2) and re-migrate with `-e azure_hyper_v_generation=V1|V2` if needed.
-- **Windows 11 or Secure Boot dependent guests:** the VM is created as a
-  standard (not Trusted Launch) Gen2 VM, so there is no vTPM. This has not
-  been tested.

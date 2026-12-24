@@ -25,7 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_vddk_resume import MIGRATION, ResumeTestCase  # noqa: E402
+from test_vddk_resume import COMMON, MIGRATION, ROOT, ResumeTestCase  # noqa: E402
 
 AZURE = MIGRATION / "azure"
 IMAGE = "vm-migration-123"
@@ -417,6 +417,40 @@ class ImportResumeAzure(ResumeTestCase):
         self.assertEqual(json.loads(facts.read_text()), {
             "images": [f"{IMAGE}-disk-0"], "snapshots": [f"{IMAGE}-disk-1"],
             "blobs": [f"{BLOBS}/disk-0.vhd", f"{BLOBS}/disk-1.vhd"]})
+
+    def discard(self):
+        """A resumed run discarded on failure, through both cleanups."""
+        (self.run_dir / "artifact-manifest.json").write_text("{}")
+        return self.play(
+            [{"ansible.builtin.import_tasks": str(AZURE / "cleanup.yml")},
+             {"ansible.builtin.import_tasks": str(COMMON / "cleanup-vddk.yml")}],
+            self.variables(
+                migration_target="azure", migration_succeeded=False,
+                migration_resume_mode=True, migration_discard_only=False,
+                discard_failed_artifacts=True, migration_run_dir_derived=True,
+                artifact_manifest_path=str(self.run_dir / "artifact-manifest.json"),
+                catalog_entry_path=str(self.run_dir / "catalog-entry.json"),
+                vm_name="my-vm", snapshot_name="migration-123",
+                snapshot_cleanup_required=False),
+            # cleanup-vddk.yml names the repository's migration_run action.
+            ANSIBLE_ACTION_PLUGINS=str(ROOT / "playbooks/action_plugins"))
+
+    def test_a_discard_that_cannot_list_azure_keeps_the_run_directory(self):
+        module = (self.tmp / "collections/ansible_collections/azure/azcollection"
+                  / "plugins/modules/azure_rm_image_info.py")
+        working = module.read_text()
+        module.write_text(PRELUDE + 'module("resource_group", "name").fail_json('
+                          'msg="fake image list failure")\n')
+        played = self.discard()
+        self.assertEqual(played.returncode, 0, played.stdout + played.stderr)
+        self.assertIn("the run directory was kept", self.output(played))
+        self.assertTrue(self.run_dir.exists())
+
+        # Once Azure answers, the rerun removes it.
+        module.write_text(working)
+        played = self.discard()
+        self.assertEqual(played.returncode, 0, played.stdout + played.stderr)
+        self.assertFalse(self.run_dir.exists())
 
 if __name__ == "__main__":
     unittest.main()

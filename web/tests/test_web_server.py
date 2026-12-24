@@ -712,6 +712,31 @@ class JobPageTests(IsolatedState):
         checkpoint.write_text(json.dumps({**state, "status": "discarded"}))
         self.assertEqual(app.clear_finished_jobs(), (1, 0))
 
+    def test_interrupted_standard_run_can_be_discarded(self):
+        for cloud, project in (("azure", "AZURE_TARGET_PROJECT"), ("gcp", "GCP_TARGET_PROJECT"),
+                               ("openstack", "OS_PROJECT_NAME")):
+            with self.subTest(cloud=cloud):
+                job_id = app.enqueue("operator", "migrate", cloud, "standard",
+                                     {"VM_NAME": "vm", project: "site"})
+                with app.db() as conn:
+                    conn.execute("UPDATE jobs SET status='interrupted' WHERE id=?", (job_id,))
+                    row = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+                run_id = json.loads(row["values_json"])["_migration_run_id"]
+                run_dir = self.root / f"retained-{cloud}"
+                run_dir.mkdir()
+                checkpoint = app.run_state_path(self.root, cloud, run_id)
+                checkpoint.parent.mkdir(exist_ok=True)
+                checkpoint.write_text(json.dumps(
+                    {"identity": {"run_dir": run_dir.name}, "status": "started"}))
+                self.assertEqual(app.recovery_actions(row),
+                                 {"resume_run_id": "", "discard_run_id": run_id})
+                # A resume needs both the manifest and the OVF descriptor.
+                (run_dir / "artifact-manifest.json").write_text("{}")
+                self.assertEqual(app.recovery_actions(row)["resume_run_id"], "")
+                (run_dir / "export.ovf").write_text("")
+                self.assertEqual(app.recovery_actions(row),
+                                 {"resume_run_id": run_id, "discard_run_id": run_id})
+
     def test_legacy_recovery_requires_confirmation(self):
         job_id = app.enqueue("operator", "migrate", "openstack", "vddk",
                              {"VM_NAME": "vm", "OS_PROJECT_NAME": "site"})
@@ -864,6 +889,69 @@ class ValidateTests(IsolatedState):
         self.assertEqual(errors, [])
         self.assertEqual(values["OS_USER_DATA_FILE"], str(good.resolve()))
 
+    def test_path_fields_accept_a_name_in_the_input_dir(self):
+        (self.inputs / "init.yaml").write_text("#cloud-config\n")
+        (self.inputs / "other.pub").write_text("ssh-ed25519 AAAA\n")
+        (self.inputs / "sub").mkdir()
+        (self.inputs / "sub" / "init.yaml").write_text("#cloud-config\n")
+        base = {"OS_FLAVOR": "small", "OS_NETWORK": "net"}
+        for name in ("init.yaml", "sub/init.yaml"):
+            with self.subTest(name=name):
+                values, errors = self.launch("openstack", OS_USER_DATA_FILE=name, **base)
+                self.assertEqual(errors, [])
+                self.assertEqual(values["OS_USER_DATA_FILE"], str((self.inputs / name).resolve()))
+        # Only SSH key fields add .pub, and a name cannot leave the directory.
+        outside = os.path.relpath(self.passfile, self.inputs)
+        for name in ("missing.yaml", "other", outside):
+            with self.subTest(name=name):
+                _, errors = self.launch("openstack", OS_USER_DATA_FILE=name, **base)
+                self.assertTrue(any("must name a readable file under" in e for e in errors), errors)
+
+    def test_virtio_default_may_be_missing_when_given_by_name(self):
+        values, errors = self.migrate("openstack", "vddk", GUEST_CONVERT="true",
+                                      VIRTIO_WIN="virtio-win.iso")
+        self.assertEqual(errors, [])
+        self.assertEqual(values["VIRTIO_WIN"], str((self.inputs / "virtio-win.iso").resolve()))
+
+    def test_ssh_key_file_fields_say_what_blank_means(self):
+        for cloud, field, default in (("azure", "AZURE_SSH_KEY_FILE", "Azure SSH key resource"),
+                                      ("gcp", "GCP_SSH_KEY_FILE", "ssh-keys metadata")):
+            with self.subTest(cloud=cloud):
+                meta = forms.F[field]
+                self.assertTrue(meta.label.endswith("(optional)"))
+                self.assertFalse(meta.required)
+                self.assertRegex(meta.help, f"^Blank uses .*{default}")
+                values, errors = self.launch(cloud, **{field: ""})
+                self.assertFalse([e for e in errors if "SSH public key file" in e], errors)
+                self.assertEqual(values[field], "")
+
+    def test_ssh_public_keys_come_only_from_the_ssh_dir(self):
+        ssh = self.root / "ssh"
+        ssh.mkdir()
+        public = ssh / "cloud_ed25519.prod.pub"
+        for path in (public, ssh / "plain.pub", self.inputs / "elsewhere.pub"):
+            path.write_text("ssh-ed25519 AAAA\n")
+        for name in ("cloud_ed25519.prod", "lonely"):
+            (ssh / name).write_text("private key\n")
+        (ssh / "cloud").symlink_to("cloud_ed25519.prod")
+        (ssh / "sneaky.pub").symlink_to("lonely")
+        (ssh / "outside.pub").symlink_to(self.inputs / "elsewhere.pub")
+        with patch.object(app, "SSH_KEY_DIR", ssh):
+            for cloud, field in (("azure", "AZURE_SSH_KEY_FILE"), ("gcp", "GCP_SSH_KEY_FILE")):
+                for entered, expected in (("cloud", public), ("cloud.pub", public),
+                                          ("cloud_ed25519.prod", public),
+                                          ("cloud_ed25519.prod.pub", public), (str(public), public),
+                                          ("plain", ssh / "plain.pub")):
+                    with self.subTest(cloud=cloud, entered=entered):
+                        values, errors = self.launch(cloud, **{field: entered})
+                        self.assertFalse([e for e in errors if "SSH public key file" in e], errors)
+                        self.assertEqual(values[field], str(expected.resolve()))
+                for entered in ("lonely", "sneaky", "sneaky.pub", "outside", "absent", ".", "~/",
+                                "../web-inputs/elsewhere", str(self.inputs / "elsewhere.pub")):
+                    with self.subTest(cloud=cloud, refused=entered):
+                        _, errors = self.launch(cloud, **{field: entered})
+                        self.assertIn(f"SSH public key file (optional) must name a readable .pub file in {ssh}.", errors)
+
     def test_discard_run_needs_digits_and_confirmation(self):
         _, errors = self.migrate("openstack", "vddk", DISCARD_RUN_ID="12a")
         self.assertIn("Failed run ID must contain 1 to 20 digits.", errors)
@@ -871,6 +959,35 @@ class ValidateTests(IsolatedState):
         self.assertIn("Confirm that the failed run should be discarded.", errors)
         _, errors = self.migrate("openstack", "vddk", confirm="yes", DISCARD_RUN_ID="123")
         self.assertEqual(errors, [])
+
+    def test_standard_runs_can_be_discarded_except_on_aws(self):
+        for cloud in ("azure", "gcp", "openstack"):
+            with self.subTest(cloud=cloud):
+                _, errors = self.migrate(cloud, DISCARD_RUN_ID="123")
+                self.assertIn("Confirm that the failed run should be discarded.", errors)
+                values, errors = self.migrate(cloud, confirm="yes", DISCARD_RUN_ID="123")
+                self.assertEqual(errors, [])
+                self.assertEqual(values["DISCARD_RUN_ID"], "123")
+        self.assertNotIn("DISCARD_RUN_ID", forms.exported_fields("migrate", "aws"))
+
+    def test_aws_without_a_public_ip_drops_the_elastic_ip(self):
+        address = "eipalloc-0123456789abcdef0"
+        values, _ = self.launch("aws", AWS_SUBNET_ID="s", AWS_NO_PUBLIC_IP="true",
+                                AWS_ELASTIC_IP_ALLOCATION_ID=address)
+        self.assertEqual(values["AWS_ELASTIC_IP_ALLOCATION_ID"], "")
+        values, _ = self.launch("aws", AWS_SUBNET_ID="s", AWS_NO_PUBLIC_IP="false",
+                                AWS_ELASTIC_IP_ALLOCATION_ID=address)
+        self.assertEqual(values["AWS_ELASTIC_IP_ALLOCATION_ID"], address)
+
+    def test_azure_windows_options_are_on_the_form(self):
+        with patch.object(app, "targets", return_value=["site"]), \
+             patch.object(app, "launch_choices", return_value=({}, {}, [])):
+            body = self.request("GET", "/new/launch/azure/standard?project=site", cookie=self.session()).body
+        self.assertIn('name="AZURE_RDP_SOURCE_PREFIX"', body)
+        license_field = body.split('name="AZURE_LICENSE_TYPE"')[1].split("</select>")[0]
+        self.assertIn(">None</option>", license_field)
+        self.assertNotIn("Vault default", license_field)
+        self.assertIn("Windows_Server", license_field)
 
     def test_azure_public_ip_requires_an_ssh_source(self):
         required = {name: "x" for name, meta in forms.F.items() if meta.required}

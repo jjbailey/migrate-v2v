@@ -28,6 +28,8 @@
 # account the operator's gcloud configuration holds (or none, in the
 # container). import.yml writes its own key file for the import itself.
 - name: Confirm the GCS staging bucket is accessible to the service account
+  # A discard stages nothing, and must work when the bucket is already gone.
+  when: not (migration_discard_only | default(false) | bool)
   block:
     - name: Create a temporary file for the preflight service account key
       ansible.builtin.tempfile:

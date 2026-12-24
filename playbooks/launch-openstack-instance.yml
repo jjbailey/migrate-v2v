@@ -855,6 +855,56 @@
                         + openstack_server_addrs | map(attribute='addr') | list
                         + ['']) | first, true) }}
 
+    # As the GCP launch does: Azure refuses this unless asked. An address from a
+    # provider network (Ext-Net) is as public as a floating IP, so the address
+    # itself decides.
+    - name: Read the project's security groups for a server with a public address
+      openstack.cloud.security_group_info:
+        auth: "{{ openstack_auth }}"
+        region_name: "{{ openstack_region_name }}"
+      register: openstack_launch_security_groups
+      no_log: true
+      # Only a warning depends on it.
+      failed_when: false
+      when:
+        - openstack_ssh_host is match('^[0-9]+(\.[0-9]+){3}$')
+        - >-
+          openstack_ssh_host is not match('^(10|127|169\.254|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.')
+
+    - name: Warn when remote access to the public address is open to the internet
+      vars:
+        openstack_access_windows: >-
+          {{ ((source_artifact_manifest | default({}, true)).source_guest_id | default('')) is match('(?i)^win') }}
+        openstack_access_port: "{{ 3389 if openstack_access_windows | bool else 22 }}"
+        openstack_server_group_names: >-
+          {{ launch_result.server.security_groups | default([], true) | map(attribute='name') | list }}
+        openstack_open_groups: >-
+          {%- set open = [] -%}
+          {%- for group in openstack_launch_security_groups.security_groups | default([])
+                if group.id in os.security_group_ids
+                or (group.name in openstack_server_group_names
+                    and group.project_id | default('') == launch_result.server.project_id | default('')) -%}
+          {%-   for rule in group.security_group_rules | default([], true)
+                  if rule.direction == 'ingress' and rule.ethertype | default('IPv4') == 'IPv4'
+                  and not rule.remote_group_id | default('', true)
+                  and rule.remote_ip_prefix | default('0.0.0.0/0', true) == '0.0.0.0/0'
+                  and rule.protocol | default('any', true) | string in ['any', 'tcp', '6'] -%}
+          {%-     if (rule.port_range_min | default(0, true) | int) <= (openstack_access_port | int)
+                     <= (rule.port_range_max | default(65535, true) | int) -%}
+          {%-       set _ = open.append(group.name) -%}
+          {%-     endif -%}
+          {%-   endfor -%}
+          {%- endfor -%}
+          {{ open | unique }}
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: {{ instance_name }} has public address {{ openstack_ssh_host }}, and
+          security group(s) {{ openstack_open_groups | join(', ') }} allow
+          {{ 'RDP' if openstack_access_windows | bool else 'SSH' }} from 0.0.0.0/0. The migrated guest keeps its source
+          credentials. Narrow those rules, or launch on a private network without
+          a floating IP, if it should not be reachable from the internet.
+      when: openstack_open_groups | length > 0
+
     - name: Optionally check guest SSH reachability
       ansible.builtin.include_tasks: tasks/probe-guest-ssh.yml
       vars:
@@ -883,6 +933,7 @@
                | map(attribute='port-id') | list }}
           openstack_security_group_ids: "{{ os.security_group_ids }}"
           openstack_data_volume_ids: "{{ data_volume_ids | default([]) }}"
+          source_migration_id: "{{ '' if source_migration_id == 'manual' else source_migration_id }}"
           status: "{{ launch_result.server.status | default('ACTIVE') }}"
           launched_at: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
           guest_probe_status: "{{ guest_probe_status }}"

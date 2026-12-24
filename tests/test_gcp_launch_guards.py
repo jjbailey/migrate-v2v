@@ -5,6 +5,7 @@
 """Exercise the GCP launch guards without calling a cloud API."""
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -103,6 +104,63 @@ class GcpLaunchGuardTests(unittest.TestCase):
                 }, guard])
                 self.assertEqual(result.returncode == 0, should_pass, result.stdout + result.stderr)
 
+    def reuse(self, exists, status):
+        """Run the start, describe and record steps against a stub gcloud."""
+        entry = task_named(LAUNCH_TASKS, "Build the GCP deployment catalog entry")
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            state, log = tmp / "status", tmp / "gcloud.log"
+            state.write_text(status)
+            stub = tmp / "gcloud"
+            stub.write_text(f"""#!/bin/sh
+echo "$3" >> "{log}"
+case "$3" in
+    start | resume) echo RUNNING > "{state}" ;;
+    describe) printf '{{"status": "%s"}}' "$(cat "{state}")" ;;
+esac
+""")
+            stub.chmod(0o755)
+            playbook = tmp / "reuse.yml"
+            playbook.write_text(yaml.safe_dump([{
+                "hosts": "localhost", "connection": "local", "gather_facts": False,
+                "vars": {
+                    "gcp_instance_name": "web", "gcp_zone": "z", "gcp_project": "p",
+                    "gcp_gcloud_env": {},
+                    "gcp_instance_check": (
+                        {"rc": 0, "stdout": json.dumps({"status": status})}
+                        if exists else {"rc": 1, "stdout": ""}),
+                    "recorded": entry["ansible.builtin.set_fact"][
+                        "gcp_deployment_entry"]["status"],
+                },
+                "tasks": [
+                    task_named(LAUNCH_TASKS, "Start a reused GCP instance that is not running"),
+                    task_named(LAUNCH_TASKS, "Describe the GCP instance"),
+                    {"ansible.builtin.copy": {
+                        "dest": str(tmp / "recorded"), "content": "{{ recorded }}"}},
+                ],
+            }], sort_keys=False))
+            result = subprocess.run(
+                ["ansible-playbook", "-i", "localhost,", str(playbook)],
+                env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}"},
+                text=True, capture_output=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return log.read_text().split(), (tmp / "recorded").read_text()
+
+    def test_reused_instance_is_started_and_its_real_status_recorded(self):
+        for exists, status, calls, recorded in (
+                (True, "TERMINATED", ["start", "describe"], "RUNNING"),
+                (True, "SUSPENDED", ["resume", "describe"], "RUNNING"),
+                (True, "RUNNING", ["describe"], "RUNNING"),
+                (True, "REPAIRING", ["describe"], "REPAIRING"),
+                (False, "RUNNING", ["describe"], "RUNNING")):
+            with self.subTest(exists=exists, status=status):
+                self.assertEqual(self.reuse(exists, status), (calls, recorded))
+
+    def test_reuse_check_reads_the_instance_status(self):
+        check = task_named(LAUNCH_TASKS, "Check whether the GCP instance already exists")
+        self.assertIn("--format=json(name,status,metadata.items)",
+                      check["ansible.builtin.command"]["argv"])
+
     def test_static_address_must_already_be_on_a_reused_instance(self):
         guard = task_named(LAUNCH_TASKS, "Validate the selected static external IP address")
         mine = "https://www.googleapis.com/compute/v1/projects/p/zones/us-central1-a/instances/web"
@@ -132,6 +190,60 @@ class GcpLaunchGuardTests(unittest.TestCase):
                 self.assertEqual(result.returncode == 0, passes, result.stdout)
                 if not passes and exists:
                     self.assertIn("keeps the address it has", result.stdout)
+
+    def test_missing_project_ssh_key_is_reported(self):
+        read = task_named(LAUNCH_TASKS, "Read the project's SSH keys")
+        warn = task_named(LAUNCH_TASKS, "Warn when the instance would get no SSH key")
+        debian, windows = "debian12_64Guest", "windows2022srvNext_64Guest"
+
+        def keys(*lines):
+            return json.dumps({"commonInstanceMetadata": {"items": [
+                {"key": "other", "value": "cloudinit:decoy"},
+                {"key": "ssh-keys", "value": "\n".join(lines)}]}})
+
+        none, unreadable = "has no 'cloudinit:' entry", "could not read the SSH keys"
+        # name: (gcloud output, its exit code, guest, key file, instance exists, warning)
+        cases = {
+            "cloudinit key": (keys("jo:ssh-rsa A", "cloudinit:ssh-ed25519 B"), 0, debian, "", False, None),
+            "default user's key": (keys("debian:ssh-ed25519 B"), 0, debian, "", False, None),
+            "another distribution's key": (keys("ubuntu:ssh-ed25519 B"), 0, debian, "", False, none),
+            "only other users": (keys("root:ssh-ed25519 B", "jo:ssh-rsa A"), 0, debian, "", False, none),
+            "unknown guest": (keys("debian:ssh-ed25519 B"), 0, "", "", False, none),
+            "no metadata": ("{}", 0, debian, "", False, none),
+            "null output": ("null", 0, debian, "", False, none),
+            "no items": ('{"commonInstanceMetadata": {}}', 0, debian, "", False, none),
+            "denied": ("", 1, debian, "", False, unreadable),
+            "key file given": ("{}", 0, debian, "/k.pub", False, None),
+            "windows": ("{}", 0, windows, "", False, None),
+            "reused instance": ("{}", 0, debian, "", True, None),
+        }
+        tasks = []
+        for name, (output, code, guest, key_file, exists, _) in cases.items():
+            tasks.append({"name": name, "vars": {
+                "gcp_project": "p", "gcp_instance_name": "web", "gcp_gcloud_env": {},
+                "gcp_source_guest_id": guest, "gcp_ssh_public_key_file": key_file,
+                "gcp_instance_check": {"rc": 0 if exists else 1},
+            }, "block": [
+                {"ansible.builtin.debug": {"msg": f"CASE {name}"}},
+                {**read, "ansible.builtin.command": {"argv": [
+                    "sh", "-c", 'printf %s "$1"; exit "$2"', "sh", output, str(code)]}},
+                warn]})
+        result = self.run_tasks(tasks)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        sections = result.stdout.split('"msg": "CASE ')[1:]
+        self.assertEqual(len(sections), len(cases))
+        for section, (name, case) in zip(sections, cases.items()):
+            with self.subTest(name=name):
+                self.assertTrue(section.startswith(name))
+                if case[-1]:
+                    self.assertIn(case[-1], section)
+                else:
+                    self.assertNotIn("WARNING", section)
+
+    def test_project_ssh_key_check_asks_gcloud_for_the_metadata(self):
+        argv = task_named(LAUNCH_TASKS, "Read the project's SSH keys")["ansible.builtin.command"]["argv"]
+        self.assertEqual(argv[:4], ["gcloud", "compute", "project-info", "describe"])
+        self.assertIn("--format=json(commonInstanceMetadata.items)", argv)
 
     def test_existing_disk_must_match_source_image(self):
         guard = task_named(DISK_TASKS, "Refuse a data disk made from another image")

@@ -43,6 +43,7 @@ if '--inputbox' in args:
         print(args[position] if position < len(args) else '', file=sys.stderr, end='')
         raise SystemExit(0)
     values = {
+        'Allow RDP from': os.environ.get('TEST_RDP_SOURCE', ''),
         'Allow SSH from': os.environ.get('TEST_SSH_SOURCE', '203.0.113.10/32'),
         'Azure VM name': os.environ.get('TEST_INSTANCE_NAME', ''),
         'EC2 instance Name tag': os.environ.get('TEST_INSTANCE_NAME', ''),
@@ -92,6 +93,8 @@ elif '--radiolist' in args:
         'Which external IP': 'default' if 'Which external IP' in prompt else None,
         'Which VM': '_other',
         'Which completed': '_other',
+        'Which public address': os.environ.get('TEST_PICK_EIP', '_none'),
+        'Which Windows license': 'default' if 'Which Windows license' in prompt else None,
         'Which security groups': security_group_mode() if 'Which security groups' in prompt else None,
         'Which instance type': '_blank',
         'How should the new instance get': 'dhcp',
@@ -122,6 +125,9 @@ elif '--yesno' in args:
             with open(os.environ['TEST_PUBLIC_IP_LOG'], 'w') as log:
                 log.write('default-no' if '--defaultno' in args else 'default-yes')
         sys.exit(1 if os.environ.get('TEST_PUBLIC_IP') == 'no' else 0)
+    if 'Windows guest options' in prompt:
+        default_yes = '--defaultno' not in args
+        sys.exit(0 if default_yes or os.environ.get('TEST_RDP_SOURCE') else 1)
     if 'NICs on the source' in prompt:
         sys.exit(1 if os.environ.get('TEST_NIC_CONFIRM') == 'no' else 0)
     if prompt.startswith('Run the ') and os.environ.get('TEST_RUN_NOW'):
@@ -414,6 +420,37 @@ exit 1
         command = files[0].read_text()
         self.assertIn("export AZURE_PUBLIC_IP_NAME='operator-pip'", command)
         files[0].unlink()
+
+    def test_azure_windows_options_are_blank_unless_asked_for(self):
+        command = self.run_dialog("azure")[0].read_text()
+        self.assertIn("export AZURE_RDP_SOURCE_PREFIX=''", command)
+        self.assertIn("export AZURE_LICENSE_TYPE=''", command)
+
+    def test_azure_windows_options_reach_the_command(self):
+        files = self.run_dialog("azure", TEST_RDP_SOURCE="198.51.100.0/24",
+                                AZURE_LICENSE_TYPE="Windows_Server")
+        command = files[0].read_text()
+        self.assertIn("export AZURE_RDP_SOURCE_PREFIX='198.51.100.0/24'", command)
+        self.assertIn("export AZURE_LICENSE_TYPE='Windows_Server'", command)
+        files[0].unlink()
+        # The first row, "none", means no license.
+        command = self.run_dialog("azure", TEST_RDP_SOURCE="198.51.100.0/24")[0].read_text()
+        self.assertIn("export AZURE_LICENSE_TYPE=''", command)
+
+    def test_aws_public_ip_choice(self):
+        prompt_log = self.tmp / "public-ip-default"
+        files = self.run_dialog("aws", TEST_PUBLIC_IP_LOG=str(prompt_log))
+        self.assertEqual(prompt_log.read_text(), "default-yes")
+        self.assertIn("export AWS_NO_PUBLIC_IP='false'", files[0].read_text())
+        files[0].unlink()
+        # Without a public IP an Elastic IP from the environment is dropped.
+        files = self.run_dialog("aws", TEST_PUBLIC_IP="no", AWS_NO_PUBLIC_IP="true",
+                                TEST_PUBLIC_IP_LOG=str(prompt_log),
+                                AWS_ELASTIC_IP_ALLOCATION_ID="eipalloc-0123456789abcdef0")
+        self.assertEqual(prompt_log.read_text(), "default-no")
+        command = files[0].read_text()
+        self.assertIn("export AWS_NO_PUBLIC_IP='true'", command)
+        self.assertIn("export AWS_ELASTIC_IP_ALLOCATION_ID=''", command)
 
     def test_gcp_external_ip_defaults_to_automatic_with_static_addresses(self):
         addresses = json.dumps({"addresses": [{

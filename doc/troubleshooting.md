@@ -50,6 +50,10 @@ Common failures:
   `-e discard_run_id=<id>` (wrapper: `DISCARD_RUN_ID`); a retained snapshot keeps
   growing.
 
+- "Could not list images in OpenStack project": preflight could not reach the
+  image service, so nothing was exported. Check the credentials, `auth_url`, and
+  region in `openstack.yml`.
+
 - Datastore-direct with `validate_certs: true`: "Could not verify the
   certificate": install the vCenter's CA on the control host, or pass its SHA-1
   thumbprint with `-e vddk_thumbprint=<thumbprint>`.

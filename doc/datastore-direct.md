@@ -157,160 +157,6 @@ compression runs after the in-place pass, because the pass rewrites clusters.
   use a stand-in `virt-v2v-in-place`; a Linux guest that lacks virtio still
   needs an end-to-end check.
 
-## Azure
-
-`playbooks/migrate-azure-vm-vddk.yml` (wrapper `bin/migrate-azure-vm-vddk.sh`)
-uses the same snapshot, manifest, backends, resume, and discard as
-the OpenStack playbook ([OpenStack Usage](#openstack-usage)). `qemu-img`
-writes each stream as the fixed-format VHD Azure requires (`-O vpc -o
-subformat=fixed,force_size=on`, so the virtual size stays exact).
-Before upload, the Windows boot VHD gets the offline registry preparation
-described in [Windows guests](windows.md#guest-preparation-automatic).
-Then `bin/upload-page-blob.py` uploads each VHD as a page blob. The boot
-disk becomes a Linux managed image or a specialized Windows snapshot. Data
-disks become managed snapshots on either OS, as in `migrate-azure-vm.yml`.
-
-```text
-nbdkit -r  vddk | curl   → read-only NBD export on a Unix socket
-  → qemu-img convert -f raw -O vpc (fixed)  disks/disk-N.vhd
-  → Windows boot disk only: offline registry preparation
-  → page blob → Linux boot image, Windows boot snapshot, or data snapshot
-```
-
-```bash
-VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub ./bin/migrate-azure-vm-vddk.sh
-BACKEND=curl VM_NAME=my-vm ./bin/migrate-azure-vm-vddk.sh            # force a backend
-DISCARD_RUN_ID=<id> VM_NAME=my-vm ./bin/migrate-azure-vm-vddk.sh     # give up on a failed run
-./bin/migrate-azure-vddk-dialog.sh                                   # guided front end
-```
-
-The wrapper takes the same environment variables as `bin/migrate-azure-vm.sh`
-(including `PREFLIGHT_ONLY`) plus `BACKEND`, `REQUIRE_CBT`, `DISCARD_RUN_ID`,
-and `VCENTER_CA_BUNDLE`, which the standard wrapper refuses;
-there is no `COMPRESS` (Azure needs an uncompressed fixed VHD). The manifest
-records the source firmware, so the boot artifact's Hyper-V generation (V1 for BIOS,
-V2 for UEFI) follows the VM as with the OVF method. A discard removes the run's
-snapshot, run directory, staged blobs, and the Azure image or snapshots, found
-by the run-ID-derived names. A fixed VHD is staged at the disk's full virtual
-size, written sparse, so it costs only the used blocks on the controller.
-
-The Azure path shares `initialize`, `prepare-disks`, `import`, and
-`import-disk` with the OVF method; `export_format: datastore` selects
-`azure/convert-disk-vddk.yml` instead of `convert-disk.yml` and skips the OVF
-VMDK checks. That file and its OpenStack counterpart only set the output
-format and path. The nbdkit stream itself is shared. Azure migration has
-been tested with the `vddk` backend on a two-disk Debian VM (UEFI, so a V2
-image). See [Tested](#tested) for the later recovery tests.
-
-A clean Ubuntu 24.04.5 controller also migrated a one-disk, 40 GiB UEFI Ubuntu
-26.04.1 VM with VDDK to a V2 Azure image. The snapshot and controller staging
-files were removed after import. A `Standard_B2s_v2` VM launched without
-a public IP, and its serial console reached the guest login prompt. At the
-time of that test, Azure still reported `provisioningState=Creating` after
-13 minutes, so the launch play was still waiting and no deployment catalog
-entry had been written. This confirms image import and guest boot, but not
-completed Azure provisioning; check the [Azure guest setup requirement](providers/azure.md#azure-launch)
-before treating launch as validated.
-
-## OpenStack Usage
-
-```bash
-VM_NAME=my-vm VSPHERE_TARGET_VCENTER=my-vcenter ./bin/migrate-openstack-vm-vddk.sh
-GUEST_CONVERT=true VM_NAME=my-vm ./bin/migrate-openstack-vm-vddk.sh     # virtio and VMware tools
-GUEST_CONVERT=true VIRTIO_WIN=/iso/virtio-win.iso VM_NAME=my-win-vm ./bin/migrate-openstack-vm-vddk.sh
-BACKEND=curl VM_NAME=my-vm ./bin/migrate-openstack-vm-vddk.sh           # force a backend
-./bin/migrate-openstack-vddk-dialog.sh                                  # guided front end
-```
-
-The guided front end asks for the backend, whether to require source CBT,
-whether to discard a failed run, an optional vCenter CA bundle, QCOW2
-compression, and guest conversion.
-
-The wrapper takes the same environment variables as `bin/migrate-openstack-vm.sh`
-(`VM_NAME`, `VSPHERE_TARGET_VCENTER`, `VCENTER_DATACENTER`, `OS_PROJECT_NAME`,
-`QUIESCE_SNAPSHOT`, `VALIDATE_CERTS`, `ARTIFACT_ROOT`, `PREFLIGHT_ONLY`), plus `BACKEND`,
-`COMPRESS`, `GUEST_CONVERT` and `VIRTIO_WIN` (see above), `REQUIRE_CBT` (see
-below), `DISCARD_RUN_ID`, and `VCENTER_CA_BUNDLE`.
-Any Ansible arguments after the wrapper's own are passed through. The
-datastore-direct settings are named `vddk_<name>` and shared by both targets;
-the OpenStack playbook still accepts the older `openstack_vddk_<name>`
-spelling for existing settings. `vddk_plugin_path` selects the custom plugin
-(see the installation instructions below). Other playbook settings:
-`vddk_libdir` (defaults to
-`$OPENVDDK_INSTALL_DIR`, else `$ARTIFACT_ROOT/tools/openvddk`; set empty to use
-the plugin's built-in default),
-`vddk_transports` (default `nbdssl`), and
-`vddk_thumbprint` (empty reads the vCenter certificate in preflight;
-with `validate_certs` true the certificate must verify against this host's CAs
-first, because VixDiskLib trusts whatever thumbprint it is given; a supplied
-value must be an upper-case colon-separated SHA-1, `AA:BB:...`).
-`vddk_ca_bundle` (wrapper: `VCENTER_CA_BUNDLE`) names a PEM file
-holding the CA that issued the vCenter certificate, for a vCenter this host does
-not already trust; the thumbprint check verifies against it and the curl backend
-gets it as `cainfo=`, which needs an nbdkit curl plugin that accepts it
-(preflight checks).
-
-Resume a failed run with `-e resume_run_id=<id>` (printed on failure). The
-snapshot is the resume checkpoint, so a failed run **keeps it**; a retained
-snapshot keeps growing as the VM writes, so resume or discard promptly. To give
-up on a failed run, discard it with `-e discard_run_id=<id>` (wrapper:
-`DISCARD_RUN_ID=<id>`, with the same `VM_NAME`): that removes the run's snapshot,
-its run directory, and any images it uploaded, including a partial upload, and
-migrates nothing. The discard reports only what it actually removed. It fails,
-rather than claiming success, when something could not be removed (it names
-what is left; rerun it once the cause is fixed), when a lookup failed, or when
-it found nothing at all for that run ID and VM name. The last usually means a
-mistyped `DISCARD_RUN_ID` or `VM_NAME`, or a run already discarded.
-A discard also works after the source VM was deleted: it removes the run's
-images, run directory and state, and reports that the snapshot could not be
-checked (if the VM was only renamed, remove the snapshot by hand with the
-`govc snapshot.remove` command it prints). A VM name that matches several VMs,
-or a vCenter lookup that fails, still stops the discard. A discard skips the
-backend checks, the OpenVDDK auto-install and the guest-conversion setup, which
-only a transfer needs. When removing the snapshot fails after a successful run,
-the warning names the snapshot and VM and gives the `govc` command to remove it.
-(Passing `-e discard_failed_artifacts=true` to a new run does not touch an
-earlier one.)
-
-Resume and discard verify the original source, method, artifact directory, and
-cloud destination before touching retained resources. Completed runs are
-protected from discard. For an older run with no recorded scope, verify its
-original settings and add `-e allow_legacy_run_scope=true` to the CLI recovery
-command. This records the scope for future recovery attempts.
-
-A resume reads the disks the way the failed run did, using the
-`transfer_backend` its manifest records; `auto` follows the recorded value
-rather than choosing again. Asking for the other backend explicitly fails, as
-does a resume of a `vddk` run when the `vddk` plugin or library no longer
-loads, because falling back to `curl` could read stale base disk files; the
-message points to resuming with the recorded backend or discarding the run. A
-manifest from before `transfer_backend` was recorded only draws a warning, and
-the backend is chosen as for a new run. Whenever a resume uses `curl`, the
-`curl` checks run again against the recorded disks, so a VM recorded with a
-snapshot chain fails instead of being read from its base files.
-
-A run that fails after taking its snapshot but before writing its manifest
-cannot be resumed at all; the failure message says to discard it with
-`-e discard_run_id=<id>` and start again. Do that promptly: the snapshot's
-delta keeps growing until it is removed.
-
-If a run fails while a disk is being uploaded, the next disk's background
-stream and conversion are stopped before cleanup, so nothing keeps reading the
-source or writing the staging directory while a resume or discard runs. If
-`ansible-playbook` itself was killed and never reached that cleanup, the
-resume or discard stops the streams the killed attempt left running before it
-does anything else. Only an nbdkit still serving that run's own socket is
-signalled, so a stale pidfile cannot stop an unrelated process. Each attempt's
-sockets live in a new private directory, `/tmp/.vddk-<random>` (mode 0700),
-recorded in `<run dir>/vddk-socket-dirs.json` so a later resume or discard can
-find a killed attempt's streams. A failed OpenStack run's staged QCOW2 files are
-deleted, because a resume streams every pending disk again; the retained run
-directory keeps the manifest, logs and markers.
-
-Each disk's nbdkit log is kept in the run directory as `nbdkit-disk-<N>.log`,
-and a failed conversion quotes it, so the failure says why the disk could not
-be read (an untrusted certificate, a wrong URL, a refused login).
-
 ## Requirements
 
 - On the control host: a Linux host (the stream bookkeeping reads `/proc` to
@@ -435,6 +281,160 @@ private per-disk configuration file and passes it to nbdkit's VDDK plugin with
 `libdir`; the migration preflight installs it when it is missing. VMware's
 library does not implement this OpenVDDK-specific setting. The curl fallback
 and local-file tests are unchanged.
+
+## Azure
+
+`playbooks/migrate-azure-vm-vddk.yml` (wrapper `bin/migrate-azure-vm-vddk.sh`)
+uses the same snapshot, manifest, backends, resume, and discard as
+the OpenStack playbook ([OpenStack Usage](#openstack-usage)). `qemu-img`
+writes each stream as the fixed-format VHD Azure requires (`-O vpc -o
+subformat=fixed,force_size=on`, so the virtual size stays exact).
+Before upload, the Windows boot VHD gets the offline registry preparation
+described in [Windows guests](windows.md#guest-preparation-automatic).
+Then `bin/upload-page-blob.py` uploads each VHD as a page blob. The boot
+disk becomes a Linux managed image or a specialized Windows snapshot. Data
+disks become managed snapshots on either OS, as in `migrate-azure-vm.yml`.
+
+```text
+nbdkit -r  vddk | curl   → read-only NBD export on a Unix socket
+  → qemu-img convert -f raw -O vpc (fixed)  disks/disk-N.vhd
+  → Windows boot disk only: offline registry preparation
+  → page blob → Linux boot image, Windows boot snapshot, or data snapshot
+```
+
+```bash
+VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub ./bin/migrate-azure-vm-vddk.sh
+BACKEND=curl VM_NAME=my-vm ./bin/migrate-azure-vm-vddk.sh            # force a backend
+DISCARD_RUN_ID=<id> VM_NAME=my-vm ./bin/migrate-azure-vm-vddk.sh     # give up on a failed run
+./bin/migrate-azure-vddk-dialog.sh                                   # guided front end
+```
+
+The wrapper takes the same environment variables as `bin/migrate-azure-vm.sh`
+(including `PREFLIGHT_ONLY`) plus `BACKEND`, `REQUIRE_CBT`, `DISCARD_RUN_ID`,
+and `VCENTER_CA_BUNDLE`, which the standard wrapper refuses;
+there is no `COMPRESS` (Azure needs an uncompressed fixed VHD). The manifest
+records the source firmware, so the boot artifact's Hyper-V generation (V1 for BIOS,
+V2 for UEFI) follows the VM as with the OVF method. A discard removes the run's
+snapshot, run directory, staged blobs, and the Azure image or snapshots, found
+by the run-ID-derived names. A fixed VHD is staged at the disk's full virtual
+size, written sparse, so it costs only the used blocks on the controller.
+
+The Azure path shares `initialize`, `prepare-disks`, `import`, and
+`import-disk` with the OVF method; `export_format: datastore` selects
+`azure/convert-disk-vddk.yml` instead of `convert-disk.yml` and skips the OVF
+VMDK checks. That file and its OpenStack counterpart only set the output
+format and path. The nbdkit stream itself is shared. Azure migration has
+been tested with the `vddk` backend on a two-disk Debian VM (UEFI, so a V2
+image). See [Tested](#tested) for the later recovery tests.
+
+A clean Ubuntu 24.04.5 controller also migrated a one-disk, 40 GiB UEFI Ubuntu
+26.04.1 VM with VDDK to a V2 Azure image. The snapshot and controller staging
+files were removed after import. A `Standard_B2s_v2` VM launched without
+a public IP, and its serial console reached the guest login prompt. At the
+time of that test, Azure still reported `provisioningState=Creating` after
+13 minutes, so the launch play was still waiting and no deployment catalog
+entry had been written. This confirms image import and guest boot, but not
+completed Azure provisioning; check the [Azure guest setup requirement](providers/azure.md#azure-launch)
+before treating launch as validated.
+
+## OpenStack Usage
+
+```bash
+VM_NAME=my-vm VSPHERE_TARGET_VCENTER=my-vcenter ./bin/migrate-openstack-vm-vddk.sh
+GUEST_CONVERT=true VM_NAME=my-vm ./bin/migrate-openstack-vm-vddk.sh     # virtio and VMware tools
+GUEST_CONVERT=true VIRTIO_WIN=/iso/virtio-win.iso VM_NAME=my-win-vm ./bin/migrate-openstack-vm-vddk.sh
+BACKEND=curl VM_NAME=my-vm ./bin/migrate-openstack-vm-vddk.sh           # force a backend
+./bin/migrate-openstack-vddk-dialog.sh                                  # guided front end
+```
+
+The guided front end asks for the backend, whether to require source CBT,
+whether to discard a failed run, an optional vCenter CA bundle, QCOW2
+compression, and guest conversion.
+
+The wrapper takes the same environment variables as `bin/migrate-openstack-vm.sh`
+(`VM_NAME`, `VSPHERE_TARGET_VCENTER`, `VCENTER_DATACENTER`, `OS_PROJECT_NAME`,
+`QUIESCE_SNAPSHOT`, `VALIDATE_CERTS`, `ARTIFACT_ROOT`, `PREFLIGHT_ONLY`), plus `BACKEND`,
+`COMPRESS`, `GUEST_CONVERT` and `VIRTIO_WIN` (see above), `REQUIRE_CBT` (see
+below), `DISCARD_RUN_ID`, and `VCENTER_CA_BUNDLE`.
+Any Ansible arguments after the wrapper's own are passed through. The
+datastore-direct settings are named `vddk_<name>` and shared by both targets;
+the OpenStack playbook still accepts the older `openstack_vddk_<name>`
+spelling for existing settings. `vddk_plugin_path` selects the custom plugin
+(see [Installing the `vddk` backend](#installing-the-vddk-backend)). Other playbook settings:
+`vddk_libdir` (defaults to
+`$OPENVDDK_INSTALL_DIR`, else `$ARTIFACT_ROOT/tools/openvddk`; set empty to use
+the plugin's built-in default),
+`vddk_transports` (default `nbdssl`), and
+`vddk_thumbprint` (empty reads the vCenter certificate in preflight;
+with `validate_certs` true the certificate must verify against this host's CAs
+first, because VixDiskLib trusts whatever thumbprint it is given; a supplied
+value must be an upper-case colon-separated SHA-1, `AA:BB:...`).
+`vddk_ca_bundle` (wrapper: `VCENTER_CA_BUNDLE`) names a PEM file
+holding the CA that issued the vCenter certificate, for a vCenter this host does
+not already trust; the thumbprint check verifies against it and the curl backend
+gets it as `cainfo=`, which needs an nbdkit curl plugin that accepts it
+(preflight checks).
+
+Resume a failed run with `-e resume_run_id=<id>` (printed on failure). The
+snapshot is the resume checkpoint, so a failed run **keeps it**; a retained
+snapshot keeps growing as the VM writes, so resume or discard promptly. To give
+up on a failed run, discard it with `-e discard_run_id=<id>` (wrapper:
+`DISCARD_RUN_ID=<id>`, with the same `VM_NAME`): that removes the run's snapshot,
+its run directory, and any images it uploaded, including a partial upload, and
+migrates nothing. The discard reports only what it actually removed. It fails,
+rather than claiming success, when something could not be removed (it names
+what is left; rerun it once the cause is fixed), when a lookup failed, or when
+it found nothing at all for that run ID and VM name. The last usually means a
+mistyped `DISCARD_RUN_ID` or `VM_NAME`, or a run already discarded.
+A discard also works after the source VM was deleted: it removes the run's
+images, run directory and state, and reports that the snapshot could not be
+checked (if the VM was only renamed, remove the snapshot by hand with the
+`govc snapshot.remove` command it prints). A VM name that matches several VMs,
+or a vCenter lookup that fails, still stops the discard. A discard skips the
+backend checks, the OpenVDDK auto-install and the guest-conversion setup, which
+only a transfer needs. When removing the snapshot fails after a successful run,
+the warning names the snapshot and VM and gives the `govc` command to remove it.
+(Passing `-e discard_failed_artifacts=true` to a new run does not touch an
+earlier one.)
+
+Resume and discard verify the original source, method, artifact directory, and
+cloud destination before touching retained resources. Completed runs are
+protected from discard. For an older run with no recorded scope, verify its
+original settings and add `-e allow_legacy_run_scope=true` to the CLI recovery
+command. This records the scope for future recovery attempts.
+
+A resume reads the disks the way the failed run did, using the
+`transfer_backend` its manifest records; `auto` follows the recorded value
+rather than choosing again. Asking for the other backend explicitly fails, as
+does a resume of a `vddk` run when the `vddk` plugin or library no longer
+loads, because falling back to `curl` could read stale base disk files; the
+message points to resuming with the recorded backend or discarding the run. A
+manifest from before `transfer_backend` was recorded only draws a warning, and
+the backend is chosen as for a new run. Whenever a resume uses `curl`, the
+`curl` checks run again against the recorded disks, so a VM recorded with a
+snapshot chain fails instead of being read from its base files.
+
+A run that fails after taking its snapshot but before writing its manifest
+cannot be resumed at all; the failure message says to discard it with
+`-e discard_run_id=<id>` and start again. Do that promptly: the snapshot's
+delta keeps growing until it is removed.
+
+If a run fails while a disk is being uploaded, the next disk's background
+stream and conversion are stopped before cleanup, so nothing keeps reading the
+source or writing the staging directory while a resume or discard runs. If
+`ansible-playbook` itself was killed and never reached that cleanup, the
+resume or discard stops the streams the killed attempt left running before it
+does anything else. Only an nbdkit still serving that run's own socket is
+signalled, so a stale pidfile cannot stop an unrelated process. Each attempt's
+sockets live in a new private directory, `/tmp/.vddk-<random>` (mode 0700),
+recorded in `<run dir>/vddk-socket-dirs.json` so a later resume or discard can
+find a killed attempt's streams. A failed OpenStack run's staged QCOW2 files are
+deleted, because a resume streams every pending disk again; the retained run
+directory keeps the manifest, logs and markers.
+
+Each disk's nbdkit log is kept in the run directory as `nbdkit-disk-<N>.log`,
+and a failed conversion quotes it, so the failure says why the disk could not
+be read (an untrusted certificate, a wrong URL, a refused login).
 
 ## CBT (Changed Block Tracking)
 

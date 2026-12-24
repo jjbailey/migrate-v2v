@@ -17,4 +17,10 @@
   register: qemu_img_check
   failed_when: qemu_img_check.rc != 0
   changed_when: false
+  # A discard converts nothing.
+  when: not (migration_discard_only | default(false) | bool)
+
+- name: Check access to the OpenStack project
+  ansible.builtin.import_tasks: check-access.yml
+  when: not (migration_discard_only | default(false) | bool)
 

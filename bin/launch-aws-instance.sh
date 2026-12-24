@@ -23,10 +23,16 @@ AWS_SECURITY_GROUPS_JSON=${AWS_SECURITY_GROUPS_JSON:-'["default"]'}
 # pair") means launch without one, so this is "-" rather than ":-".
 AWS_KEY_NAME=${AWS_KEY_NAME-cloud}
 AWS_INSTANCE_TYPE=${AWS_INSTANCE_TYPE:-}
+AWS_NO_PUBLIC_IP=${AWS_NO_PUBLIC_IP:-false}
 AWS_ELASTIC_IP_ALLOCATION_ID=${AWS_ELASTIC_IP_ALLOCATION_ID:-}
 
 wrapper_require_json_array AWS_SECURITY_GROUPS_JSON "$AWS_SECURITY_GROUPS_JSON"
 wrapper_require_bool GUEST_PROBE "$GUEST_PROBE"
+wrapper_require_bool AWS_NO_PUBLIC_IP "$AWS_NO_PUBLIC_IP"
+if [ "$AWS_NO_PUBLIC_IP" = true ] && [ -n "$AWS_ELASTIC_IP_ALLOCATION_ID" ] ; then
+    echo "${wrapper_name}: AWS_ELASTIC_IP_ALLOCATION_ID cannot be used with AWS_NO_PUBLIC_IP=true" >&2
+    exit 1
+fi
 
 args=()
 [ -n "$VM_NAME" ] && args+=(-e "$(wrapper_var vm_name "$VM_NAME")")
@@ -38,6 +44,7 @@ args+=(-e "$(wrapper_var guest_probe_enabled "$GUEST_PROBE")")
 [ -n "$AWS_SECURITY_GROUPS_JSON" ] && args+=(-e "$(wrapper_json_var security_groups "$AWS_SECURITY_GROUPS_JSON")")
 [ -n "$AWS_KEY_NAME" ] && args+=(-e "$(wrapper_var key_name "$AWS_KEY_NAME")")
 [ -n "$AWS_INSTANCE_TYPE" ] && args+=(-e "$(wrapper_var instance_type "$AWS_INSTANCE_TYPE")")
+[ "$AWS_NO_PUBLIC_IP" = true ] && args+=(-e "$(wrapper_var assign_public_ip "false")")
 [ -n "$AWS_ELASTIC_IP_ALLOCATION_ID" ] && args+=(-e "$(wrapper_var elastic_ip_allocation_id "$AWS_ELASTIC_IP_ALLOCATION_ID")")
 
 wrapper_run_playbook playbooks/launch-aws-instance.yml "${args[@]}" "${wrapper_extra_args[@]}" -v

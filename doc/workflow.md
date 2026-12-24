@@ -31,21 +31,21 @@ flowchart LR
     subgraph RUNS["Separate Target Runs"]
         AWSRUN["AWS Run<br/>Snapshot / clone / export"]
         AZRUN["Azure Run<br/>OVF export or direct stream"]
-        OSRUN["OpenStack Run<br/>OVF export or direct stream"]
         GCPRUN["GCP Run<br/>Snapshot / clone / export"]
+        OSRUN["OpenStack Run<br/>OVF export or direct stream"]
     end
 
     subgraph LANDINGS["Native Cloud Landings"]
         AWS["S3 → AMI"]
         AZ["Fixed VHD → page blob<br/>Linux boot image or Windows boot snapshot<br/>+ data snapshots"]
-        OS["QCOW2 → Glance / Cinder"]
         GCP["GCS → M2VM images"]
+        OS["QCOW2 → Glance / Cinder"]
     end
 
     VM --> AWSRUN --> AWS
     VM --> AZRUN --> AZ
-    VM --> OSRUN --> OS
     VM --> GCPRUN --> GCP
+    VM --> OSRUN --> OS
 ```
 
 For a Windows guest, the target determines how the boot disk is prepared:
@@ -67,10 +67,9 @@ artifact is supplied explicitly. Successful runs remove temporary VMware,
 cloud-staging, and local artifacts. Failed Azure, GCP, and OpenStack runs
 retain resumable artifacts; datastore-direct failures also retain the source
 snapshot for resume or discard. Failed AWS imports delete the staged OVA from
-S3 unless `aws_keep_failed_ova=true` asks to keep it. Retained artifacts are
-deleted when `discard_failed_artifacts=true` is supplied; a datastore-direct
-run's retained source snapshot is removed with `discard_run_id=<run-id>`
-(`DISCARD_RUN_ID` for the wrappers).
+S3 unless `aws_keep_failed_ova=true` asks to keep it. To give up on a retained
+Azure, GCP, or OpenStack run, pass `discard_run_id=<run-id>` (`DISCARD_RUN_ID`
+for the wrappers): it removes what the run left behind and migrates nothing.
 
 See the [provider guides](README.md#migrate-and-launch) for command examples
 and platform-specific requirements. [Getting started](getting-started.md) walks

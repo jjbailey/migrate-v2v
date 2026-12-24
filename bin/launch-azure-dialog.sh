@@ -152,6 +152,30 @@ else
     AZURE_SSH_SOURCE_PREFIX=$(input_required "Allow SSH from (CIDR, IP, service tag, or * for anywhere).\nOnly used if the NSG is created now; an existing NSG keeps its own rules.\nFor a Windows guest it also admits RDP, even into an existing NSG that has no RDP rule. * allows anywhere:" "${AZURE_SSH_SOURCE_PREFIX:-}" "Enter a restricted source or explicitly enter * to allow SSH from anywhere.") || abort
 fi
 
+# The migration catalog's guest is not known here, so ask; both only matter to a
+# Windows guest and stay empty otherwise.
+AZURE_RDP_SOURCE_PREFIX=${AZURE_RDP_SOURCE_PREFIX:-}
+AZURE_LICENSE_TYPE=${AZURE_LICENSE_TYPE:-}
+windows_default=no
+[ -n "$AZURE_RDP_SOURCE_PREFIX$AZURE_LICENSE_TYPE" ] && windows_default=yes
+if yesno "Set Windows guest options?\n\nA separate RDP source and the Azure Hybrid Benefit license type. Answer No for a Linux guest." "$windows_default" ; then
+    AZURE_RDP_SOURCE_PREFIX=$(input "Allow RDP from (CIDR, IP, service tag, or * for anywhere ; blank uses the SSH source):" "$AZURE_RDP_SOURCE_PREFIX") || abort
+    license_none=OFF license_server=OFF license_client=OFF
+    case "$AZURE_LICENSE_TYPE" in
+        Windows_Server) license_server=ON ;;
+        Windows_Client) license_client=ON ;;
+        *) license_none=ON ;;
+    esac
+    AZURE_LICENSE_TYPE=$(radio "Which Windows license do you already own?" \
+        none "None (Azure bills for Windows)" "$license_none" \
+        Windows_Server "Windows Server (Azure Hybrid Benefit)" "$license_server" \
+        Windows_Client "Windows client (multitenant hosting rights)" "$license_client") || abort
+    [ "$AZURE_LICENSE_TYPE" != none ] || AZURE_LICENSE_TYPE=""
+else
+    AZURE_RDP_SOURCE_PREFIX=""
+    AZURE_LICENSE_TYPE=""
+fi
+
 AZURE_ADMIN_USERNAME=$(input_required "Admin user cloud-init creates:" "${AZURE_ADMIN_USERNAME:-azureuser}" "The admin user cannot be empty.") || abort
 
 # Like the AWS and OpenStack key pairs, the key is an SSH public key resource
@@ -203,8 +227,10 @@ say "Launch summary for $VM_NAME
   NSG..........: $AZURE_NSG_NAME
   Public IP....: $public_ip
   SSH source...: ${AZURE_SSH_SOURCE_PREFIX:-n/a (no public IP)}
+  RDP source...: ${AZURE_RDP_SOURCE_PREFIX:-same as SSH}
+  License type.: ${AZURE_LICENSE_TYPE:-none}
   Admin user...: $AZURE_ADMIN_USERNAME
-  SSH key......: $AZURE_SSH_KEY_NAME" 17
+  SSH key......: $AZURE_SSH_KEY_NAME" 19
 
 file=$(mktemp "${TMPDIR:-/tmp}/launch-azure.XXXXXX")
 dialog_tmp_files+=("$file")
@@ -214,5 +240,6 @@ write_command "$file" launch-azure-instance.sh "ARTIFACT_ROOT=$ARTIFACT_ROOT" "V
         "AZURE_SUBNET_NAME=$AZURE_SUBNET_NAME" "AZURE_NSG_NAME=$AZURE_NSG_NAME" \
         "AZURE_NO_PUBLIC_IP=$AZURE_NO_PUBLIC_IP" "AZURE_PUBLIC_IP_NAME=$AZURE_PUBLIC_IP_NAME" "AZURE_ADMIN_USERNAME=$AZURE_ADMIN_USERNAME" \
         "AZURE_SSH_KEY_NAME=$AZURE_SSH_KEY_NAME" "AZURE_SSH_KEY_FILE=$AZURE_SSH_KEY_FILE" \
-        "INSTANCE_NAME=$INSTANCE_NAME" "AZURE_SSH_SOURCE_PREFIX=$AZURE_SSH_SOURCE_PREFIX"
+        "INSTANCE_NAME=$INSTANCE_NAME" "AZURE_SSH_SOURCE_PREFIX=$AZURE_SSH_SOURCE_PREFIX" \
+        "AZURE_RDP_SOURCE_PREFIX=$AZURE_RDP_SOURCE_PREFIX" "AZURE_LICENSE_TYPE=$AZURE_LICENSE_TYPE"
 finish "$file" "$VM_NAME"

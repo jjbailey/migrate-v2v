@@ -45,6 +45,24 @@ else
     PREFLIGHT_ONLY=false
 fi
 
+# AWS runs do not resume and clean up after themselves, so only the others can
+# leave a failed run to discard.
+if [ "$MIGRATE_WRAPPER" != migrate-aws-vm.sh ] ; then
+    # DISCARD_RUN_ID is the ID of a failed run to remove, not a flag ; blank
+    # means a normal migration.
+    discard_default=no
+    [ -n "${DISCARD_RUN_ID:-}" ] && discard_default=yes
+    if yesno "Discard a failed run instead of migrating?\n\nThis removes what that run left behind. Only answer Yes if you want to give up on a failed run." "$discard_default" ; then
+        while : ; do
+            DISCARD_RUN_ID=$(input "Run ID to discard (digits, from the failed run's output):" "${DISCARD_RUN_ID:-}") || abort
+            [[ $DISCARD_RUN_ID =~ ^[0-9]{1,20}$ ]] && break
+            bad "The run ID must be digits only." || true
+        done
+    else
+        DISCARD_RUN_ID=""
+    fi
+fi
+
 if [[ $MIGRATE_WRAPPER == *-vddk.sh ]] ; then
     cbt_default=no
     [ "${REQUIRE_CBT:-false}" = true ] && cbt_default=yes
@@ -65,21 +83,7 @@ if [[ $MIGRATE_WRAPPER == *-vddk.sh ]] ; then
     BACKEND=$(radio "VDDK transport backend:" \
         auto "Automatic selection" "$backend_auto" \
         vddk "Use the VDDK library" "$backend_vddk" \
-        curl "Use HTTP PUT/GET (no VDDK)" "$backend_curl") || abort
-
-    # DISCARD_RUN_ID is the ID of a failed run to remove, not a flag ; blank
-    # means a normal migration.
-    discard_default=no
-    [ -n "${DISCARD_RUN_ID:-}" ] && discard_default=yes
-    if yesno "Discard a failed run instead of migrating?\n\nThis removes that run's snapshot and staged data. Only answer Yes if you want to give up on a failed run." "$discard_default" ; then
-        while : ; do
-            DISCARD_RUN_ID=$(input "Run ID to discard (digits, from the failed run's output):" "${DISCARD_RUN_ID:-}") || abort
-            [[ $DISCARD_RUN_ID =~ ^[0-9]{1,20}$ ]] && break
-            bad "The run ID must be digits only." || true
-        done
-    else
-        DISCARD_RUN_ID=""
-    fi
+        curl "Download the disks over HTTPS (no VDDK)" "$backend_curl") || abort
 
     ca_default=no
     [ -n "${VCENTER_CA_BUNDLE:-}" ] && ca_default=yes
@@ -135,10 +139,11 @@ summary="Migration summary for $VM_NAME$method
 [ "$MIGRATE_WRAPPER" != migrate-openstack-vm-vddk.sh ] || summary="$summary
   Compress images.: $COMPRESS
   Guest convert...: ${GUEST_CONVERT:-false}"
+[ "$MIGRATE_WRAPPER" = migrate-aws-vm.sh ] || summary="$summary
+  Discard run.....: ${DISCARD_RUN_ID:-none}"
 [[ $MIGRATE_WRAPPER == *-vddk.sh ]] && summary="$summary
   Require CBT.....: ${REQUIRE_CBT:-false}
   Backend.........: $BACKEND
-  Discard run.....: ${DISCARD_RUN_ID:-none}
   CA bundle.......: ${VCENTER_CA_BUNDLE:-none}"
 say "$summary" 16
 
@@ -165,18 +170,18 @@ dialog_tmp_files+=("$file")
     [[ $MIGRATE_WRAPPER == *-vddk.sh ]] && {
         printf 'export REQUIRE_CBT=%s\n' "$(quote "$REQUIRE_CBT")"
         printf 'export BACKEND=%s\n' "$(quote "$BACKEND")"
-        if [ -n "$DISCARD_RUN_ID" ] ; then
-            printf 'export DISCARD_RUN_ID=%s\n' "$(quote "$DISCARD_RUN_ID")"
-        else
-            printf 'unset DISCARD_RUN_ID\n'
-        fi
         if [ -n "$VCENTER_CA_BUNDLE" ] ; then
             printf 'export VCENTER_CA_BUNDLE=%s\n' "$(quote "$VCENTER_CA_BUNDLE")"
         else
             printf 'unset VCENTER_CA_BUNDLE\n'
         fi
     }
-    [[ $MIGRATE_WRAPPER == *-vddk.sh ]] || printf 'unset DISCARD_RUN_ID VCENTER_CA_BUNDLE\n'
+    [[ $MIGRATE_WRAPPER == *-vddk.sh ]] || printf 'unset VCENTER_CA_BUNDLE\n'
+    if [ "$MIGRATE_WRAPPER" != migrate-aws-vm.sh ] && [ -n "$DISCARD_RUN_ID" ] ; then
+        printf 'export DISCARD_RUN_ID=%s\n' "$(quote "$DISCARD_RUN_ID")"
+    else
+        printf 'unset DISCARD_RUN_ID\n'
+    fi
     printf '%s\n' "$(quote "$script_dir/$MIGRATE_WRAPPER")"
 } > "$file"
 chmod +x "$file"

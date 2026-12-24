@@ -37,7 +37,9 @@ so it never retries on every boot.
 `playbooks/migrate-openstack-vm.yml` exports an OVF package, converts each
 VMDK to QCOW2, and uploads each disk as a Glance image. The first disk is the
 boot candidate; later disks become data volumes at launch. The next disk can
-convert while the current one uploads.
+convert while the current one uploads. Before creating a snapshot, preflight
+signs in to the project and lists its images, so bad credentials or a wrong
+region stop the run early.
 Use `bin/migrate-openstack-vm.sh` or the guided
 `bin/migrate-openstack-dialog.sh` as alternatives to the playbook command below.
 
@@ -144,6 +146,11 @@ fails without deleting the server: it saves the entry as
 ```
 
 ## OpenStack Launch Networking
+
+When the server has a public address (a floating IP, or one from a provider
+network such as `Ext-Net`), the launch warns if one of its security groups
+admits SSH (RDP for a Windows guest) from `0.0.0.0/0`: the migrated guest keeps
+its source credentials.
 
 Copy-paste commands for every DHCP / fixed-IP and MAC / no-MAC combination live
 in [examples/README.md](../../examples/README.md#openstack-launch-matrix). This

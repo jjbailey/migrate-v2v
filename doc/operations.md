@@ -82,11 +82,11 @@ What each kind asks:
   for the source VM name, an optional certificate-validation override
   (`VALIDATE_CERTS`), and whether to quiesce the snapshot
   (`QUIESCE_SNAPSHOT`). Without a selected vCenter they also ask for the legacy
-  `VCENTER_DATACENTER` override. The datastore-direct dialogs
+  `VCENTER_DATACENTER` override. All but the AWS dialog ask whether to discard a
+  failed run instead of migrating (`DISCARD_RUN_ID`). The datastore-direct dialogs
   (`migrate-openstack-vddk-dialog.sh`, `migrate-azure-vddk-dialog.sh`) also ask
   for the transfer backend (`BACKEND`, default auto), whether to require
-  Changed Block Tracking on the source VM (`REQUIRE_CBT`), whether to discard a
-  failed run (`DISCARD_RUN_ID`), and an optional vCenter CA bundle
+  Changed Block Tracking on the source VM (`REQUIRE_CBT`), and an optional vCenter CA bundle
   (`VCENTER_CA_BUNDLE`). The OpenStack one also asks whether to compress the
   QCOW2 images (`COMPRESS`, default no; yes if `COMPRESS=true` is already set)
   and whether to run `virt-v2v-in-place` on the guest (`GUEST_CONVERT`, default
@@ -95,9 +95,10 @@ What each kind asks:
 - **Launch dialogs** pick the target project the same way and offer the
   migrated VM from the runtime migration catalog (newest completed
   migration for that platform first; a name can also be typed). They then ask
-  for the platform's launch settings: subnet, security groups, instance type
-  and key pair for AWS; VM size, network names, public IP, admin user, and SSH
-  key resource for Azure; zone, machine type, network, tags, external IP and
+  for the platform's launch settings: subnet, public IP, security groups,
+  instance type and key pair for AWS; VM size, network names, public IP, Windows
+  guest options (RDP source and license type), admin user, and SSH key resource
+  for Azure; zone, machine type, network, tags, external IP and
   optional SSH key for GCP; and IP, MAC, floating IP, security group,
   config-drive, user-data, flavor, optional key pair, and network choices for OpenStack
   (see [OpenStack Launch Networking](providers/openstack.md#openstack-launch-networking)).
@@ -158,13 +159,17 @@ available for resume unless `discard_failed_artifacts=true` is set. The
 playbook prints the run ID; resume it later with:
 
 ```bash
-./bin/run-playbook.sh playbooks/migrate-openstack-vm.yml \
+./bin/run-playbook.sh playbooks/migrate-azure-vm.yml \
   -e vm_name=my-vm -e datacenter=Datacenter \
-  -e openstack_target_project=my-project-a -e 'resume_run_id=<run-id>'
+  -e azure_target_project=my-sub -e 'resume_run_id=<run-id>'
 
 ./bin/run-playbook.sh playbooks/migrate-gcp-vm.yml \
   -e vm_name=my-vm -e datacenter=Datacenter \
   -e gcp_target_project=my-project -e 'resume_run_id=<run-id>'
+
+./bin/run-playbook.sh playbooks/migrate-openstack-vm.yml \
+  -e vm_name=my-vm -e datacenter=Datacenter \
+  -e openstack_target_project=my-project-a -e 'resume_run_id=<run-id>'
 ```
 
 Resume uses the original source, migration method, artifact path, and resolved
@@ -203,10 +208,27 @@ for supported options.
 If the import finished but a later step failed (the snapshot check, tagging,
 or the catalog append), the run deregisters the imported AMI and deletes its
 snapshots, since no catalog row will ever point at them.
-Use `-e discard_failed_artifacts=true` only when the retained artifacts should
-be deleted instead of being available for resume. On a resumed OpenStack run
-the discard also removes the Glance images earlier attempts of the same run
-uploaded, found by the run's image-name prefix. Import polling defaults to
+To give up on a failed Azure, GCP, or OpenStack run, discard it with the same
+VM, source, and destination settings:
+
+```bash
+DISCARD_RUN_ID=<migration-run-id> VM_NAME=my-vm \
+  OS_PROJECT_NAME=my-project-a ./bin/migrate-openstack-vm.sh
+```
+
+The playbook option is `-e discard_run_id=<id>`. A discard migrates nothing. It
+removes the run directory and the images, snapshots, imports, and staged objects
+whose names carry the run ID, including those earlier attempts created. It fails
+if it could not look everything up, could not remove something, or found nothing
+for that run, and it can be run again. A standard run removes its vSphere clone
+and snapshot whenever it ends, so a standard discard does not look for them; if
+the run was killed, check vCenter for the names the discard prints. A
+datastore-direct discard removes the retained snapshot
+([doc/datastore-direct.md](datastore-direct.md)). AWS runs do not resume and
+clean up after themselves, so the AWS wrapper refuses `DISCARD_RUN_ID`.
+
+`-e discard_failed_artifacts=true` instead applies to the run or resume being started: if
+it fails, its artifacts are deleted rather than kept for a resume. Import polling defaults to
 four hours for AWS (`import_poll_retries` 480 x `import_poll_delay` 30s) and
 GCP (`gcp_import_poll_retries` 960 x `gcp_import_poll_delay` 15s) and one hour
 for OpenStack (`openstack_import_poll_retries` 240 x
@@ -214,8 +236,8 @@ for OpenStack (`openstack_import_poll_retries` 240 x
 
 GCP imports run concurrently, so when one disk fails the others may still be
 importing. Without a discard they are left to finish, and a resume reuses
-their images without re-uploading those disks to GCS. With
-`discard_failed_artifacts=true` the run cancels them (a
+their images without re-uploading those disks to GCS. A discard (either
+option) cancels them (a
 best-effort call to the Migrate to Virtual Machines API), waits up to
 `gcp_cancel_poll_retries` (default 120) x `gcp_import_poll_delay` for them to
 stop, removes the import resources, and then deletes the images this attempt
@@ -264,8 +286,8 @@ command for the distribution's cloud-init default user (`debian`, `ubuntu`,
 this field existed, gets `root@`, which migrated images also give the key to;
 `-e launch_ssh_user=<user>` picks the SSH user outright, and
 `-e launch_ssh_private_key=<path>` sets the key in the printed SSH command
-(empty omits `-i`). Unset, it is the launch's public key file without `.pub`,
-else `~/.ssh/<key pair>` or `~/.ssh/id_<key pair>` for the key pair the
+(empty omits `-i`). Unset, it is the launch's public key file without `.pub`
+(or that name in `~/.ssh` when no private key is next to the public one), else `~/.ssh/<key pair>` or `~/.ssh/id_<key pair>` for the key pair the
 instance was launched with (whichever exists on the control host), else
 `~/.ssh/cloud`. Both also record `boot_order_source` (`bootOptions` when the
 VM's configured boot order named a disk, otherwise `controller`). The
@@ -386,16 +408,19 @@ picks the newest `completed` migration for one `vm_name` in one project and
 region, and the launch playbook refuses a migration from another project
 because Glance images and Cinder volumes cannot move across projects. GCP
 entries are resolved the same way: `bin/lookup-migration-gcp.py --project
-<key-or-project-id>` selects the newest `completed` migration for one
+<project-id>` selects the newest `completed` migration for one
 `vm_name` in one project, and the launch playbook uses it to derive the
 project, boot image, and data-disk image names unless explicit image names
 are supplied. Azure entries contain the boot image, data-snapshot IDs, and the
 subscription/resource group for one `vm_name`; `bin/lookup-migration-azure.py
---project <subscription-or-vault-key>` picks the newest `completed` migration
+--project <subscription-id>` picks the newest `completed` migration
 for one VM in one subscription, and the launch playbook uses it to derive the
 image and snapshot names unless explicit names are supplied. If no migration
 ID is supplied, the newest migration wins within the selected project and
-region. "Newest" compares `migrated_at` as a parsed instant,
+region. The Azure and GCP lookups match the subscription or project ID, not a
+vault key; the launch playbooks resolve the key first. A lookup stops if the
+VM's matching migrations come from more than one source vCenter: supply the
+migration ID, or `--source-vcenter-key` when running the tool. "Newest" compares `migrated_at` as a parsed instant,
 so timestamps with a non-`Z` UTC offset sort correctly, and the catalog files
 and launch dialogs order rows the same way. New writes are fully validated;
 the readers still tolerate rows written before the current schema.
@@ -431,21 +456,25 @@ record to `/work/migrate-v2v/catalogs/deployment-catalog.json` via
 `status`, and `launched_at`; they also record `aws_account_id` when
 known. Azure records contain the VM name, subscription, resource group,
 location, size, boot image ID, attached data-disk names, private and public
-IPs, source migration ID, `status`, and `launched_at`. OpenStack records
+IPs, `source_migration_id`, `status`, and `launched_at`. OpenStack records
 contain `vm_name`, `target_platform`, `openstack_server_id`, the ordered image
 IDs, project (key), optional project ID and region, flavor, network and per-NIC
 `openstack_network_ids`, the port-backed `openstack_nics` entries, explicit
 `openstack_port_ids` when ports were pre-created, attached data-volume IDs,
-`status`, and `launched_at`. Pre-created ports are not deleted automatically
+`source_migration_id`, `status`, and `launched_at`. Pre-created ports are not deleted automatically
 when a server is later deleted; remove them explicitly when their MACs or
 fixed IPs must be reused. `bin/reconcile-catalog-openstack.py` reports
 remaining port IDs as orphans when it removes a deployment whose server is
 already gone. GCP records contain the instance name, project, zone, machine
-type, boot image, attached data-disk names, status, and `launched_at`.
+type, boot image, attached data-disk names, `source_migration_id`, status, and
+`launched_at`. `source_migration_id` is empty when the image was given by hand;
+OpenStack and GCP records written before it was added do not have it.
 Deployment `status` is recorded as each cloud reports it, so its casing is
 per platform: AWS `running`, Azure and GCP `RUNNING`, OpenStack `ACTIVE`.
 Only the lowercase `retired` left by older reconciliation runs is shared.
 Compare `status` case-insensitively when filtering across platforms.
+A launch that reuses an earlier AWS, Azure, or GCP instance starts it first if
+it was stopped.
 Same accumulate-not-supersede reasoning as the migration catalog - the same
 AMI or image can legitimately be launched more than once, so history is
 kept rather than overwritten; only an exact rerun against the same target

@@ -29,6 +29,12 @@
     # set uefi or bios to override.
     openstack_boot_mode: ""
     resume_run_id: ""
+    # Discard a failed run instead of resuming it: removes its run directory
+    # and anything it left in OpenStack. Nothing else runs.
+    discard_run_id: ""
+    # The web recovery panel binds this to a run ID from a saved failed job;
+    # in that flow, an already-clean run is a successful no-op.
+    discard_allow_empty: false
     openstack_import_poll_retries: 240
     openstack_import_poll_delay: 15
     # Extra qemu-img convert arguments. -m keeps several coroutines in flight
@@ -43,8 +49,13 @@
     openstack_convert_poll_delay: 5
 
   tasks:
+    - name: Decide whether this run only discards an earlier one
+      ansible.builtin.import_tasks: tasks/migration/common/select-discard.yml
+
     - name: Run shared VMware preflight checks
       ansible.builtin.import_tasks: tasks/migration/common/preflight.yml
+      vars:
+        preflight_requires_ovftool: "{{ not (migration_discard_only | bool) }}"
 
     - name: Run OpenStack preflight checks
       ansible.builtin.import_tasks: tasks/migration/openstack/preflight.yml
@@ -79,15 +90,19 @@
 
         - name: Prepare OpenStack disk artifacts
           ansible.builtin.import_tasks: tasks/migration/openstack/prepare-disks.yml
+          when: not (migration_discard_only | bool)
 
         - name: Import disks into OpenStack
           ansible.builtin.import_tasks: tasks/migration/openstack/import.yml
+          when: not (migration_discard_only | bool)
 
         - name: Build the OpenStack catalog entry
           ansible.builtin.import_tasks: tasks/migration/openstack/build-catalog-entry.yml
+          when: not (migration_discard_only | bool)
 
         - name: Append the migration catalog entry
           ansible.builtin.import_tasks: tasks/migration/common/append-catalog.yml
+          when: not (migration_discard_only | bool)
 
       always:
         # Before the target cleanup waits for background conversions: the clone and

@@ -187,7 +187,7 @@ python -m pip install \
 Target-specific Ubuntu packages are:
 
 ```bash
-sudo apt-get install -y qemu-utils      # Azure or OpenStack
+sudo apt-get install -y qemu-utils      # Azure, OpenStack, or GCP Windows guests
 sudo apt-get install -y nbdkit nbdkit-plugin-dev pkg-config build-essential perl
                                         # datastore-direct plugin builds
 sudo apt-get install -y dialog          # interactive dialogs (or install whiptail)
@@ -221,8 +221,8 @@ ansible --version
 govc version
 ./bin/install-ovftool.py                    # optional; downloads OVF Tool under Broadcom's terms
 "${OVFTOOL_INSTALL_DIR:-${ARTIFACT_ROOT:-/work/migrate-v2v}/tools/ovftool-5.1.0}/ovftool" --version
-qemu-img --version                          # OpenStack migrations
-nbdkit --version                            # datastore-direct OpenStack migrations
+qemu-img --version                          # Azure and OpenStack migrations, and GCP Windows guests
+nbdkit --version                            # datastore-direct Azure and OpenStack migrations
 ./bin/install-nbdkit-vddk-plugin.py         # optional; built by datastore-direct preflight when absent
 ./bin/install-openvddk.py                   # optional; auto-installed by datastore-direct preflight
 nbdkit "${ARTIFACT_ROOT:-/work/migrate-v2v}/tools/nbdkit-vddk-plugin/lib/nbdkit/plugins/nbdkit-vddk-plugin.so" \

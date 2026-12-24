@@ -27,6 +27,12 @@
     migration_target: azure
     export_format: ovf
     resume_run_id: ""
+    # Discard a failed run instead of resuming it: removes its run directory
+    # and anything it left in Azure. Nothing else runs.
+    discard_run_id: ""
+    # The web recovery panel binds this to a run ID from a saved failed job;
+    # in that flow, an already-clean run is a successful no-op.
+    discard_allow_empty: false
     qemu_img_bin: qemu-img
     # Extra qemu-img convert arguments. -m keeps several coroutines in flight
     # and -W lets them write out of order, which a default single-threaded
@@ -61,8 +67,13 @@
          | default(artifact_root ~ '/libguestfs-appliance', true) }}
 
   tasks:
+    - name: Decide whether this run only discards an earlier one
+      ansible.builtin.import_tasks: tasks/migration/common/select-discard.yml
+
     - name: Run shared VMware preflight checks
       ansible.builtin.import_tasks: tasks/migration/common/preflight.yml
+      vars:
+        preflight_requires_ovftool: "{{ not (migration_discard_only | bool) }}"
 
     - name: Run Azure preflight checks
       ansible.builtin.import_tasks: tasks/migration/azure/preflight.yml
@@ -97,15 +108,19 @@
 
         - name: Prepare Azure disk artifacts
           ansible.builtin.import_tasks: tasks/migration/azure/prepare-disks.yml
+          when: not (migration_discard_only | bool)
 
         - name: Import disks into Azure
           ansible.builtin.import_tasks: tasks/migration/azure/import.yml
+          when: not (migration_discard_only | bool)
 
         - name: Build the Azure catalog entry
           ansible.builtin.import_tasks: tasks/migration/azure/build-catalog-entry.yml
+          when: not (migration_discard_only | bool)
 
         - name: Append the migration catalog entry
           ansible.builtin.import_tasks: tasks/migration/common/append-catalog.yml
+          when: not (migration_discard_only | bool)
 
       always:
         # Before the target cleanup waits for background conversions: the clone and

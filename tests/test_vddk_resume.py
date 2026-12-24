@@ -106,6 +106,8 @@ def main():
     wanted = module.params["name"]
     images = [dict(image, name=name) for name, image in sorted(state["images"].items())
               if wanted is None or wanted == name]
+    if state.get("fail_list"):
+        module.fail_json(msg="fake image list failure")
     module.exit_json(changed=False, images=images)
 
 main()
@@ -693,7 +695,7 @@ class CleanupOpenStack(ResumeTestCase):
     """openstack/cleanup.yml and common/cleanup-vddk.yml after a failed run
     and after a discard."""
 
-    def cleanup(self, discard, before=(), **overrides):
+    def cleanup(self, discard, before=(), shared="cleanup-vddk.yml", **overrides):
         variables = {
             "migration_target": "openstack", "export_format": "datastore",
             "migration_succeeded": False, "migration_resume_mode": discard,
@@ -713,7 +715,7 @@ class CleanupOpenStack(ResumeTestCase):
         }
         tasks = [*before,
                  {"ansible.builtin.import_tasks": str(OPENSTACK / "cleanup.yml")},
-                 {"ansible.builtin.import_tasks": str(COMMON / "cleanup-vddk.yml")}]
+                 {"ansible.builtin.import_tasks": str(COMMON / shared)}]
         # cleanup-vddk.yml names the repository's migration_run action.
         return self.play(tasks, variables,
                          ANSIBLE_ACTION_PLUGINS=str(ROOT / "playbooks/action_plugins"))
@@ -757,6 +759,29 @@ class CleanupOpenStack(ResumeTestCase):
         self.assertFalse(self.run_dir.exists())
         self.assertIn(f"Discarded run 123: removed {self.run_dir}", self.output(played))
         self.assertIn("source VM 'my-vm' was not found", self.output(played))
+
+    def test_a_discard_that_cannot_list_images_keeps_the_run_directory(self):
+        # Both shared cleanups: the standard method's and the datastore-direct one.
+        # The standard one also names the vSphere clone and snapshot modules,
+        # which this run (no clone, no snapshot) must resolve but never call.
+        vmware = self.tmp / "collections/ansible_collections/community/vmware/plugins/modules"
+        vmware.mkdir(parents=True)
+        for name in ("vmware_guest", "vmware_guest_snapshot"):
+            (vmware / f"{name}.py").write_text(
+                "#!/usr/bin/python\nraise SystemExit('unexpected vSphere call')\n")
+        for shared, listing_fails in (("cleanup.yml", True), ("cleanup-vddk.yml", True),
+                                      ("cleanup.yml", False), ("cleanup-vddk.yml", False)):
+            with self.subTest(shared=shared, listing_fails=listing_fails):
+                self.staging.mkdir(parents=True, exist_ok=True)
+                (self.run_dir / "artifact-manifest.json").write_text("{}")
+                self.set_glance()
+                self.glance_state.write_text(json.dumps(
+                    {**self.glance(), "fail_list": listing_fails}))
+                played = self.cleanup(discard=True, shared=shared, migration_discard_only=False)
+                self.assertEqual(played.returncode, 0, played.stdout + played.stderr)
+                self.assertEqual(self.run_dir.exists(), listing_fails)
+                self.assertEqual("the run directory was kept" in self.output(played),
+                                 listing_fails)
 
 if __name__ == "__main__":
     unittest.main()

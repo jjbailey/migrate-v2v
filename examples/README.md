@@ -73,6 +73,82 @@ the Caddy root certificate printed by the script on each client. TCP port
 
 ---
 
+## Caddy on the Ansible Control Host
+
+Caddy can run on the control host as the HTTPS reverse proxy for the migration
+web app. For a first-time host setup, `examples/controller-v2v.sh` installs
+Caddy from its official Debian/Ubuntu package repository if needed, then
+generates and enables `migrate-v2v-web.service` and
+`migrate-v2v-caddy.service`. When it installs Caddy, it disables the package's
+generic `caddy.service` and uses the project-specific unit instead. The script
+does not install or copy the unit files kept in `examples/`.
+
+The files in `examples/` show the manual service options:
+
+- `caddy.service` — runs Caddy using `/etc/caddy/Caddyfile` as the `caddy`
+  account. Copy this project's `web/Caddyfile` there and adjust the service
+  account or paths if needed.
+
+- `caddy-api.service` — runs Caddy with `--resume` and no Caddyfile; configure
+  it through Caddy's API instead. This is an alternative to `caddy.service`.
+
+- `migrate-v2v-web.service` — runs the app on `127.0.0.1:8080`. Edit its
+  account, group, Python environment, checkout path and vault password file.
+
+- `migrate-v2v-caddy.service` — a concrete LAN unit with host-specific paths
+  and address values. Edit those values before using it on another host.
+
+- `run-caddy-example.sh` — runs the web app and Caddy in the foreground for
+  testing.
+
+Use only one Caddy service for this site. `caddy.service` and
+`caddy-api.service` are alternatives. Do not run either alongside
+`migrate-v2v-caddy.service`; they can contend for the same listener on port 8443. Stop and disable the previous Caddy unit before switching methods.
+
+See [web/caddy.md](../web/caddy.md) for Caddyfile variables, TLS names and
+certificate trust. The checked-in `caddy.service` uses Caddy's standard
+`/etc/caddy/Caddyfile`; the manual instructions below copy this project's
+Caddyfile there. Add `CADDY_HOSTS` and `CADDY_DEFAULT_SNI` to the unit when
+serving clients over the LAN.
+
+`web/Caddyfile` serves only `localhost`, `127.0.0.1` and `[::1]` on port
+8443 unless `CADDY_HOSTS` is set. To reach the site from other machines, add
+every address clients will use to the unit, for example
+`Environment="CADDY_HOSTS=localhost:8443, 127.0.0.1:8443, 192.0.2.10:8443"`.
+For clients opening an IP-literal URL, also set
+`CADDY_DEFAULT_SNI=192.0.2.10`; IP-literal URLs omit SNI, and Caddy requires
+the HTTP Host to match this default name.
+Serve the site over HTTPS only: the login cookie is `Secure`, so a plain
+`http://` site cannot sign anyone in. Use a `redir` to the HTTPS address if
+you want port 80 to answer.
+
+For the manual service setup, install the web unit and either the Caddyfile
+unit or the API unit. Adjust paths and accounts in both selected units, then
+create the local web login and enable them. The `operator` in
+`migrate-v2v-web.service` is a Unix account, separate from the site's local
+web login; replace it with the account that owns the artifact root, or create
+that account. See [web/README.md](../web/README.md#on-the-control-host) for
+creating the web login with the service environment. For a Caddyfile service:
+
+```bash
+sudo cp examples/caddy.service /etc/systemd/system/caddy.service
+sudo cp examples/migrate-v2v-web.service /etc/systemd/system/migrate-v2v-web.service
+sudo cp web/Caddyfile /etc/caddy/Caddyfile
+sudo systemctl daemon-reload
+sudo systemctl enable migrate-v2v-web caddy
+sudo systemctl restart migrate-v2v-web caddy
+```
+
+For the API-managed alternative, copy `examples/caddy-api.service` to
+`/etc/systemd/system/caddy.service` instead. Do not enable both Caddy variants.
+Install Caddy first for this manual path using
+[Caddy's install guide](https://caddyserver.com/docs/install). The Caddy
+unit's user needs to read the Caddyfile and keeps its certificates and local
+CA under its own home. The web unit's user needs to read the vault password
+file and write `ARTIFACT_ROOT`.
+
+---
+
 ## AWS
 
 ```bash
@@ -99,6 +175,10 @@ VM_NAME=my-vm \
   -e '{"security_groups": ["sg-0123456789abcdef0"]}' \
   -e key_name=my-ssh-key \
   -e assign_public_ip=true
+
+# Without a public address
+VM_NAME=my-vm AWS_SUBNET_ID=subnet-0123456789abcdef0 \
+  AWS_NO_PUBLIC_IP=true ./bin/launch-aws-instance.sh
 ```
 
 `AWS_KEY_NAME` defaults to an EC2 key pair named `cloud`, which must already
@@ -117,6 +197,12 @@ VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub ./bin/migrate-azure-vm.sh
 
 # Or datastore-direct (see its requirements before choosing this route)
 VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub ./bin/migrate-azure-vm-vddk.sh
+
+# Resume a failed standard run, or give up on it
+./bin/migrate-azure-vm.sh -e vm_name=my-vm -e azure_target_project=my-sub \
+  -e 'resume_run_id=<migration-run-id>'
+DISCARD_RUN_ID=<migration-run-id> VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub \
+  ./bin/migrate-azure-vm.sh
 
 # Launch without a public IP; Linux needs a registered SSH public key
 VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub AZURE_NO_PUBLIC_IP=true \
@@ -151,6 +237,106 @@ VM_NAME=my-vm \
   GCP_MACHINE_TYPE=e2-standard-2 \
   GCP_NETWORK=default \
   ./bin/launch-gcp-instance.sh
+```
+
+---
+
+## Stage a CentOS 7 Guest for OpenStack
+
+Only for CentOS 7 guests with a static address, before the OpenStack migration:
+installs a one-time boot script that switches the guest to DHCP. See
+[Staging CentOS 7 Guests](../doc/providers/openstack.md#staging-centos-7-guests-for-openstack).
+
+```bash
+./bin/stage-v2v.sh -c my-vcenter -H my-vm
+
+# The VM name is not in DNS, or the login is not in the vSphere vault
+./bin/stage-v2v.sh -c my-vcenter -H my-vm -a 192.0.2.10 -u root -k ~/.ssh/id_ed25519
+```
+
+---
+
+## OpenStack Migrate
+
+Export, convert, and upload disks as Glance images; records the migration
+catalog entry (including `source_mac_addresses` when govc reports them).
+
+```bash
+# Wrapper
+VM_NAME=my-vm \
+  VCENTER_DATACENTER=Datacenter \
+  OS_PROJECT_NAME=my-project-a \
+  ./bin/migrate-openstack-vm.sh
+
+# Playbook
+./bin/run-playbook.sh playbooks/migrate-openstack-vm.yml \
+  -e vm_name=my-vm \
+  -e datacenter=Datacenter \
+  -e openstack_target_project=my-project-a
+
+# Force BIOS (the default follows the source VM's firmware)
+./bin/run-playbook.sh playbooks/migrate-openstack-vm.yml \
+  -e vm_name=my-vm \
+  -e datacenter=Datacenter \
+  -e openstack_target_project=my-project-a \
+  -e openstack_boot_mode=bios
+
+# Resume a failed run that retained artifacts
+./bin/run-playbook.sh playbooks/migrate-openstack-vm.yml \
+  -e vm_name=my-vm \
+  -e datacenter=Datacenter \
+  -e openstack_target_project=my-project-a \
+  -e 'resume_run_id=<migration-run-id>'
+
+# Or give up on it: remove its run directory and uploaded images. The Azure and
+# GCP wrappers take DISCARD_RUN_ID the same way.
+DISCARD_RUN_ID=<migration-run-id> VM_NAME=my-vm \
+  VCENTER_DATACENTER=Datacenter OS_PROJECT_NAME=my-project-a \
+  ./bin/migrate-openstack-vm.sh
+```
+
+---
+
+## OpenStack Migrate, datastore-direct
+
+No clone and no OVF export: snapshots the running
+VM and streams its disks from the datastore (see
+[../doc/datastore-direct.md](../doc/datastore-direct.md)). Writes the same
+catalog entry, so the launch examples below apply unchanged.
+
+```bash
+# Wrapper (VixDiskLib when installed, else the curl fallback)
+VM_NAME=my-vm \
+  VSPHERE_TARGET_VCENTER=my-vcenter \
+  OS_PROJECT_NAME=my-project-a \
+  ./bin/migrate-openstack-vm-vddk.sh
+
+# Slow upload link: compress the QCOW2 images
+COMPRESS=true VM_NAME=my-vm ./bin/migrate-openstack-vm-vddk.sh
+
+# Force a backend (vddk fails if VixDiskLib is missing; curl needs flat,
+# unsnapshotted disks)
+BACKEND=vddk VM_NAME=my-vm ./bin/migrate-openstack-vm-vddk.sh
+BACKEND=curl VM_NAME=my-vm ./bin/migrate-openstack-vm-vddk.sh
+
+# Playbook
+./bin/run-playbook.sh playbooks/migrate-openstack-vm-vddk.yml \
+  -e vm_name=my-vm \
+  -e vsphere_target_vcenter=my-vcenter \
+  -e openstack_target_project=my-project-a \
+  -e openstack_convert_compress=true
+
+# Resume a failed run (its snapshot was kept on the source VM)
+./bin/run-playbook.sh playbooks/migrate-openstack-vm-vddk.yml \
+  -e vm_name=my-vm \
+  -e vsphere_target_vcenter=my-vcenter \
+  -e openstack_target_project=my-project-a \
+  -e 'resume_run_id=<migration-run-id>'
+
+# Or give up on it: remove its snapshot, run directory, and uploaded images
+DISCARD_RUN_ID=<migration-run-id> VM_NAME=my-vm \
+  VSPHERE_TARGET_VCENTER=my-vcenter OS_PROJECT_NAME=my-project-a \
+  ./bin/migrate-openstack-vm-vddk.sh
 ```
 
 ---
@@ -473,85 +659,6 @@ openstack port delete '<port-id-1>' '<port-id-2>'  # repeat IDs as needed
 
 ---
 
-## OpenStack Migrate
-
-Export, convert, and upload disks as Glance images; records the migration
-catalog entry (including `source_mac_addresses` when govc reports them).
-
-```bash
-# Wrapper
-VM_NAME=my-vm \
-  VCENTER_DATACENTER=Datacenter \
-  OS_PROJECT_NAME=my-project-a \
-  ./bin/migrate-openstack-vm.sh
-
-# Playbook
-./bin/run-playbook.sh playbooks/migrate-openstack-vm.yml \
-  -e vm_name=my-vm \
-  -e datacenter=Datacenter \
-  -e openstack_target_project=my-project-a
-
-# Force BIOS (the default follows the source VM's firmware)
-./bin/run-playbook.sh playbooks/migrate-openstack-vm.yml \
-  -e vm_name=my-vm \
-  -e datacenter=Datacenter \
-  -e openstack_target_project=my-project-a \
-  -e openstack_boot_mode=bios
-
-# Resume a failed run that retained artifacts
-./bin/run-playbook.sh playbooks/migrate-openstack-vm.yml \
-  -e vm_name=my-vm \
-  -e datacenter=Datacenter \
-  -e openstack_target_project=my-project-a \
-  -e 'resume_run_id=<migration-run-id>'
-```
-
----
-
-## OpenStack Migrate, datastore-direct
-
-No clone and no OVF export: snapshots the running
-VM and streams its disks from the datastore (see
-[../doc/datastore-direct.md](../doc/datastore-direct.md)). Writes the same
-catalog entry, so the launch examples above apply unchanged.
-
-```bash
-# Wrapper (VixDiskLib when installed, else the curl fallback)
-VM_NAME=my-vm \
-  VSPHERE_TARGET_VCENTER=my-vcenter \
-  OS_PROJECT_NAME=my-project-a \
-  ./bin/migrate-openstack-vm-vddk.sh
-
-# Slow upload link: compress the QCOW2 images
-COMPRESS=true VM_NAME=my-vm ./bin/migrate-openstack-vm-vddk.sh
-
-# Force a backend (vddk fails if VixDiskLib is missing; curl needs flat,
-# unsnapshotted disks)
-BACKEND=vddk VM_NAME=my-vm ./bin/migrate-openstack-vm-vddk.sh
-BACKEND=curl VM_NAME=my-vm ./bin/migrate-openstack-vm-vddk.sh
-
-# Playbook
-./bin/run-playbook.sh playbooks/migrate-openstack-vm-vddk.yml \
-  -e vm_name=my-vm \
-  -e vsphere_target_vcenter=my-vcenter \
-  -e openstack_target_project=my-project-a \
-  -e openstack_convert_compress=true
-
-# Resume a failed run (its snapshot was kept on the source VM)
-./bin/run-playbook.sh playbooks/migrate-openstack-vm-vddk.yml \
-  -e vm_name=my-vm \
-  -e vsphere_target_vcenter=my-vcenter \
-  -e openstack_target_project=my-project-a \
-  -e 'resume_run_id=<migration-run-id>'
-
-# Or give up on it: remove its snapshot, run directory, and uploaded images
-DISCARD_RUN_ID=<migration-run-id> VM_NAME=my-vm \
-  VSPHERE_TARGET_VCENTER=my-vcenter OS_PROJECT_NAME=my-project-a \
-  ./bin/migrate-openstack-vm-vddk.sh
-```
-
----
-
 ## Catalog Reconciliation
 
 Dry-run first. OpenStack reconciliation is one project per invocation and will
@@ -564,104 +671,29 @@ The OpenStack script takes its credentials from `--cloud
 [OpenStack Catalog Reconciliation](../doc/operations.md#openstack-catalog-reconciliation).
 
 ```bash
-# Option A: source an RC file for the project being reconciled
+./bin/reconcile-catalog-aws.py --region us-west-2 --dry-run
+./bin/reconcile-catalog-azure.py --project my-sub --dry-run
+./bin/reconcile-catalog-gcp.py --dry-run
+
+# OpenStack, option A: source an RC file for the project being reconciled
 source ~/my-project-a-openrc.sh
 ./bin/reconcile-catalog-openstack.py \
   --region-name US-WEST-OR-1 \
   --project-id my-project-a \
   --dry-run
 
-# Option B: name a clouds.yaml entry instead
+# OpenStack, option B: name a clouds.yaml entry instead
 ./bin/reconcile-catalog-openstack.py --cloud my-cloud \
   --region-name US-WEST-OR-1 \
   --project-id my-project-a \
   --dry-run
 
-# Option C: nothing exported; the vault entry for the project is used
+# OpenStack, option C: nothing exported; the vault entry for the project is used
 ./bin/reconcile-catalog-openstack.py \
   --region-name US-WEST-OR-1 \
   --project-id my-project-a \
   --dry-run
-
-./bin/reconcile-catalog-aws.py --region us-west-2 --dry-run
-./bin/reconcile-catalog-gcp.py --dry-run
 ```
-
----
-
-## Caddy on the Ansible Control Host
-
-Caddy can run on the control host as the HTTPS reverse proxy for the migration
-web app. For a first-time host setup, `examples/controller-v2v.sh` installs
-Caddy from its official Debian/Ubuntu package repository if needed, then
-generates and enables `migrate-v2v-web.service` and
-`migrate-v2v-caddy.service`. When it installs Caddy, it disables the package's
-generic `caddy.service` and uses the project-specific unit instead. The script
-does not install or copy the unit files kept in `examples/`.
-
-The files in `examples/` show the manual service options:
-
-- `caddy.service` — runs Caddy using `/etc/caddy/Caddyfile` as the `caddy`
-  account. Copy this project's `web/Caddyfile` there and adjust the service
-  account or paths if needed.
-
-- `caddy-api.service` — runs Caddy with `--resume` and no Caddyfile; configure
-  it through Caddy's API instead. This is an alternative to `caddy.service`.
-
-- `migrate-v2v-web.service` — runs the app on `127.0.0.1:8080`. Edit its
-  account, group, Python environment, checkout path and vault password file.
-
-- `migrate-v2v-caddy.service` — a concrete LAN unit with host-specific paths
-  and address values. Edit those values before using it on another host.
-
-- `run-caddy-example.sh` — runs the web app and Caddy in the foreground for
-  testing.
-
-Use only one Caddy service for this site. `caddy.service` and
-`caddy-api.service` are alternatives. Do not run either alongside
-`migrate-v2v-caddy.service`; they can contend for the same listener on port 8443. Stop and disable the previous Caddy unit before switching methods.
-
-See [web/caddy.md](../web/caddy.md) for Caddyfile variables, TLS names and
-certificate trust. The checked-in `caddy.service` uses Caddy's standard
-`/etc/caddy/Caddyfile`; the manual instructions below copy this project's
-Caddyfile there. Add `CADDY_HOSTS` and `CADDY_DEFAULT_SNI` to the unit when
-serving clients over the LAN.
-
-`web/Caddyfile` serves only `localhost`, `127.0.0.1` and `[::1]` on port
-8443 unless `CADDY_HOSTS` is set. To reach the site from other machines, add
-every address clients will use to the unit, for example
-`Environment="CADDY_HOSTS=localhost:8443, 127.0.0.1:8443, 192.0.2.10:8443"`.
-For clients opening an IP-literal URL, also set
-`CADDY_DEFAULT_SNI=192.0.2.10`; IP-literal URLs omit SNI, and Caddy requires
-the HTTP Host to match this default name.
-Serve the site over HTTPS only: the login cookie is `Secure`, so a plain
-`http://` site cannot sign anyone in. Use a `redir` to the HTTPS address if
-you want port 80 to answer.
-
-For the manual service setup, install the web unit and either the Caddyfile
-unit or the API unit. Adjust paths and accounts in both selected units, then
-create the local web login and enable them. The `operator` in
-`migrate-v2v-web.service` is a Unix account, separate from the site's local
-web login; replace it with the account that owns the artifact root, or create
-that account. See [web/README.md](../web/README.md#on-the-control-host) for
-creating the web login with the service environment. For a Caddyfile service:
-
-```bash
-sudo cp examples/caddy.service /etc/systemd/system/caddy.service
-sudo cp examples/migrate-v2v-web.service /etc/systemd/system/migrate-v2v-web.service
-sudo cp web/Caddyfile /etc/caddy/Caddyfile
-sudo systemctl daemon-reload
-sudo systemctl enable migrate-v2v-web caddy
-sudo systemctl restart migrate-v2v-web caddy
-```
-
-For the API-managed alternative, copy `examples/caddy-api.service` to
-`/etc/systemd/system/caddy.service` instead. Do not enable both Caddy variants.
-Install Caddy first for this manual path using
-[Caddy's install guide](https://caddyserver.com/docs/install). The Caddy
-unit's user needs to read the Caddyfile and keeps its certificates and local
-CA under its own home. The web unit's user needs to read the vault password
-file and write `ARTIFACT_ROOT`.
 
 ---
 

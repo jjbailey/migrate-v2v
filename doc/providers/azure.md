@@ -54,8 +54,8 @@ azure_upload_workers=N`) and retries each one on its own; the
    disk again because an interrupted upload can leave an incomplete page blob.
    A failed run keeps the run directory so `-e resume_run_id=<id>` can reuse
    completed images and snapshots and redo only what is left;
-   `discard_failed_artifacts=true` removes this run's images and snapshots
-   instead.
+   `-e discard_run_id=<id>` (`DISCARD_RUN_ID`) removes that run's images and
+   snapshots instead.
 
 Select a subscription with `-e azure_target_project=<vault-key-or-subscription-id>`
 (`AZURE_TARGET_PROJECT` for the wrappers); a single-entry vault is selected
@@ -151,7 +151,8 @@ VM_NAME=my-vm AZURE_TARGET_PROJECT=my-sub ./bin/launch-azure-instance.sh
   The VM name follows
   `INSTANCE_NAME` or `VM_NAME`, lowercased to letters, digits, and hyphens.
   An existing VM of that name is reused only when its tags mark it as a
-  launch of the same migration. When there is no such VM but its
+  launch of the same migration, and is started if it was stopped. When there
+  is no such VM but its
   `<vm>-osdisk` or `<vm>-data-N` disks remain (Azure keeps them when a VM is
   deleted), the launch stops before creating anything rather than attaching
   them in place of fresh copies of the snapshots;

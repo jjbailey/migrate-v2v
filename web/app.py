@@ -53,6 +53,8 @@ ARTIFACT_ROOT = Path(os.environ.get("ARTIFACT_ROOT")
 STATE = Path(os.environ.get("WEB_STATE_DIR", str(ARTIFACT_ROOT / "web-state")))
 INPUT_DIR = Path(os.environ.get(
     "WEB_INPUT_DIR", str(ARTIFACT_ROOT / "web-inputs")))
+# The container has no ~/.ssh, so compose.yaml points this at WEB_INPUT_DIR.
+SSH_KEY_DIR = Path(os.environ.get("WEB_SSH_KEY_DIR") or "~/.ssh").expanduser()
 VAULT_DIR = default_vault_path("")
 CATALOG_DIR = default_catalog_path("")
 PASSFILE = Path(os.environ.get("VAULT_PASSWORD_FILE",
@@ -60,6 +62,7 @@ PASSFILE = Path(os.environ.get("VAULT_PASSWORD_FILE",
 USERS = STATE / "users.json"
 KEY = STATE / "session.key"
 DB = STATE / "jobs.sqlite3"
+SSH_KEY_FILE_FIELDS = ("AZURE_SSH_KEY_FILE", "GCP_SSH_KEY_FILE")
 MAX_BODY = 64 * 1024
 MAX_FIELD = 16 * 1024
 # bin/wrapper-common.sh refuses these in any value it passes to ansible-playbook
@@ -141,6 +144,26 @@ def verify_password(password, encoded):
         return False
 
 DUMMY_PASSWORD_HASH = password_hash(secrets.token_urlsafe(32))
+
+def checked_ssh_public_key(value):
+    """Resolve a public key name, with or without .pub, inside SSH_KEY_DIR.
+
+    Private keys live there too, so only a file whose real name ends in .pub
+    is ever accepted. A key named by a symlink (cloud -> cloud_ed25519.prod)
+    finds the .pub next to the link's target.
+    """
+    try:
+        path = SSH_KEY_DIR / (Path(value).expanduser() if value.startswith("~/") else value)
+        root = SSH_KEY_DIR.resolve(strict=True)
+        private = Path(str(path).removesuffix(".pub"))
+        for name in (Path(f"{private}.pub"), Path(f"{private.resolve()}.pub")):
+            key = name.resolve()
+            if (key.is_relative_to(root) and key.name.endswith(".pub")
+                    and key.is_file() and os.access(key, os.R_OK)):
+                return key
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None
 
 def checked_input_path(value, allow_missing=False, allow_directory=False):
     """Resolve an input path inside the operator-managed input area."""
@@ -506,14 +529,20 @@ def validate(mode, cloud, method, posted, *, catalog=None):
             allow_missing_virtio_default = (
                 name == "VIRTIO_WIN"
                 and posted.get("GUEST_CONVERT") == "true"
-                and Path(value) == INPUT_DIR / "virtio-win.iso"
+                and INPUT_DIR / value == INPUT_DIR / "virtio-win.iso"
             )
-            resolved = checked_input_path(
-                value,
-                allow_missing=allow_missing_virtio_default,
-                allow_directory=name == "VIRTIO_WIN",
-            )
-            if resolved is None:
+            if name in SSH_KEY_FILE_FIELDS:
+                resolved = checked_ssh_public_key(value)
+            else:
+                resolved = checked_input_path(
+                    str(INPUT_DIR / value),
+                    allow_missing=allow_missing_virtio_default,
+                    allow_directory=name == "VIRTIO_WIN",
+                )
+            if resolved is None and name in SSH_KEY_FILE_FIELDS:
+                errors.append(
+                    f"{meta.label} must name a readable .pub file in {SSH_KEY_DIR}.")
+            elif resolved is None:
                 if name == "VIRTIO_WIN":
                     errors.append(
                         f"{meta.label} must name a readable file or directory under {INPUT_DIR}, or the default virtio-win ISO path.")
@@ -560,6 +589,8 @@ def validate(mode, cloud, method, posted, *, catalog=None):
                 if picked and not set(picked).issubset({item[0] for item in available.get(name, [])}):
                     errors.append(
                         f"Refresh {F[name].label} choices for the selected network.")
+        if cloud == "aws" and values.get("AWS_NO_PUBLIC_IP") == "true":
+            values["AWS_ELASTIC_IP_ALLOCATION_ID"] = ""
         if cloud == "azure" and values.get("AZURE_NO_PUBLIC_IP") == "true":
             values["AZURE_SSH_SOURCE_PREFIX"] = ""
             values["AZURE_PUBLIC_IP_NAME"] = ""
@@ -797,11 +828,11 @@ def recovery_actions(row, resolved_runs=None):
         if ((run_dir / "artifact-manifest.json").is_file()
                 and (row["method"] == "vddk" or (run_dir / "export.ovf").is_file())):
             resume_id = known_id
-        if row["method"] == "vddk":
+        if row["cloud"] in RESUMABLE_TARGETS:
             discard_id = known_id
     if row["cloud"] in RESUMABLE_TARGETS and resume_id:
         actions["resume_run_id"] = resume_id
-    if row["method"] == "vddk" and row["cloud"] in ("azure", "openstack") and discard_id:
+    if row["cloud"] in RESUMABLE_TARGETS and discard_id:
         actions["discard_run_id"] = discard_id
     return actions
 
@@ -1372,12 +1403,13 @@ def form_html(mode, cloud, method, token, posted=None, errors=(), user=None, *, 
             if not posted.get("MIGRATION_ID") and options:
                 value = options[0][0]
         elif meta.kind == "boolean":
-            if name in ("AZURE_NO_PUBLIC_IP", "GCP_NO_ADDRESS"):
+            if name in ("AWS_NO_PUBLIC_IP", "AZURE_NO_PUBLIC_IP", "GCP_NO_ADDRESS"):
                 options = [("false", "Yes"), ("true", "No")]
             else:
                 options = [("true", "Yes"), ("false", "No")]
         elif meta.kind == "choice":
-            options = [(v, v or "Vault default") for v in meta.choices]
+            blank = "None" if name == "AZURE_LICENSE_TYPE" else "Vault default"
+            options = [(v, v or blank) for v in meta.choices]
         suggested = choices.get(name, [])
         if name == "AWS_ELASTIC_IP_ALLOCATION_ID" and suggested:
             options = [("", "Automatically assigned public IP"), *suggested]
@@ -2085,7 +2117,7 @@ def maintenance_failed_jobs(user, token, error=""):
     body = f'''<div class="page-heading"><div><div class="eyebrow">MAINTENANCE / MIGRATION RECOVERY</div><h1>Manage failed jobs</h1>
 <p>Resume or discard retained runs when recovery is available. Review interrupted migrations without a recovery action before clearing their history.</p></div>
 <a class="back" href="/maintenance">← Maintenance</a></div>
-{notice}<div class="notice recovery-note">Retained Azure, GCP, and OpenStack migrations can resume. Datastore-direct Azure and OpenStack runs can also be discarded.</div>
+{notice}<div class="notice recovery-note">Retained Azure, GCP, and OpenStack migrations can be resumed or discarded. After discarding an interrupted standard migration, check vCenter for its snapshot and clone; the job output names them.</div>
 {table}'''
     return page("Manage failed jobs", body, user, token)
 

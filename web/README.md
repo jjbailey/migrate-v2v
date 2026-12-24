@@ -127,8 +127,9 @@ them there first if they should go too.
 records and their output logs. Jobs awaiting recovery or interruption review
 are retained, as are failed or interrupted image deletions whose set is still
 incomplete. **Manage failed jobs** uses the saved run ID and local
-checkpoint to offer resume for Azure, GCP, and OpenStack and discard for
-datastore-direct Azure and OpenStack. Older jobs may identify the run in
+checkpoint to offer resume and discard for Azure, GCP, and OpenStack. After
+discarding an interrupted standard migration, check vCenter for the snapshot and
+clone its output names. Older jobs may identify the run in
 their output. For those runs, verify the original source and destination before
 confirming recovery. To recover an older run by entering its ID manually,
 use the CLI with `-e allow_legacy_run_scope=true`.
@@ -230,13 +231,21 @@ deleted.
 
 ## Files selected in the forms
 
-Files selected in the web forms (SSH public keys, a vCenter CA bundle,
-OpenStack cloud-init data, or virtio-win driver files) must be placed under
-`WEB_INPUT_DIR`, which defaults to `ARTIFACT_ROOT/web-inputs`
-(`/work/migrate-v2v/web-inputs` in Compose). The site resolves symlinks and
-rejects input paths outside that directory, including vault and web-state
-files. Do not put secrets in the input directory. The virtio-win field accepts
-an ISO file or an unpacked driver directory.
+Files selected in the web forms (a vCenter CA bundle, OpenStack cloud-init
+data, or virtio-win driver files) must be placed under `WEB_INPUT_DIR`, which
+defaults to `ARTIFACT_ROOT/web-inputs` (`/work/migrate-v2v/web-inputs` in
+Compose). Enter just the file name; a full path under that directory also
+works. The site resolves symlinks and rejects input paths outside that
+directory, including vault and web-state files. Do not put secrets in the input
+directory. The virtio-win field accepts an ISO file or an unpacked driver
+directory.
+
+SSH public keys are the exception: the site looks for them only in `~/.ssh` of
+the user it runs as. Enter the key's name, with or without `.pub`. The name of a
+symlink to a private key finds the `.pub` file next to the link's target. Only
+`.pub` files are accepted, so the forms cannot read a private key. Set
+`WEB_SSH_KEY_DIR` to use another directory. The container has no `~/.ssh`, so
+Compose sets it to `WEB_INPUT_DIR`; put only the public keys there.
 
 For an OpenStack datastore-direct migration with guest conversion enabled, the
 host play installs Ubuntu's `virt-v2v`, `libguestfs-tools`, and Windows

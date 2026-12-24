@@ -1,0 +1,31 @@
+---
+# playbooks/tasks/migration/openstack/check-access.yml
+# vim: set tabstop=2 shiftwidth=2 expandtab:
+
+# Sign in and read the image service, as the AWS, Azure and GCP preflights
+# read their project, so that bad credentials, a wrong region, or an
+# unreachable endpoint stop the run before the snapshot and export. It cannot
+# prove that the project may upload images or has quota left.
+
+- name: Look for an image as this project
+  openstack.cloud.image_info:
+    auth: "{{ openstack_auth }}"
+    region_name: "{{ openstack_region_name }}"
+    # Matches nothing: only whether the lookup works matters.
+    name: migrate-v2v-preflight
+  register: openstack_access_check
+  no_log: true
+  # no_log hides the reason, so the next task reports the failure.
+  ignore_errors: true
+
+- name: Require access to the OpenStack image service
+  ansible.builtin.fail:
+    msg: >-
+      Could not list images in OpenStack project
+      '{{ openstack_target_project_name }}'
+      {{ ("(region '" ~ openstack_region_name ~ "') ") if (openstack_region_name | length > 0) else '' }}at
+      {{ openstack_auth.auth_url }}. Check the credentials, endpoint and region
+      in {{ vault_dir }}/openstack.yml; the export was not started.
+      {{ openstack_access_check.msg | default('') }}
+  when: openstack_access_check is failed
+

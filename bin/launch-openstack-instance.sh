@@ -64,7 +64,8 @@ args+=(-e "$(wrapper_var openstack_auto_ip "$OS_AUTO_IP")")
 args+=(-e "$(wrapper_var openstack_dhcp_user_data "$OS_DHCP_USER_DATA")")
 args+=(-e "$(wrapper_var openstack_config_drive "$OS_CONFIG_DRIVE")")
 
-if [ -n "$OS_SECURITY_GROUP_IDS_JSON" ] ; then
+# An empty array (the web form's default) picks no IDs, so the names still apply.
+if [ -n "$OS_SECURITY_GROUP_IDS_JSON" ] && [ "${OS_SECURITY_GROUP_IDS_JSON//[[:space:]]/}" != "[]" ] ; then
     args+=(-e "$(wrapper_json_var openstack_security_groups '[]')")
     args+=(-e "$(wrapper_json_var openstack_security_group_ids "$OS_SECURITY_GROUP_IDS_JSON")")
 else

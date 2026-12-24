@@ -22,7 +22,19 @@
     # Set by a platform cleanup whose discard could not list everything the
     # run left in the cloud: keep the run directory so the discard can rerun.
     - not (migration_discard_incomplete | default(false) | bool)
-  failed_when: false
+  register: cleanup_run_dir_remove
+  # ignore_errors, not failed_when: false, so a discard can count a failure.
+  ignore_errors: true
+
+- name: Count a run directory the discard could not remove
+  ansible.builtin.set_fact:
+    discard_unremoved_artifacts: >-
+      {{ discard_unremoved_artifacts | default([])
+         + ['run directory ' ~ migration_run_dir] }}
+  when:
+    - cleanup_run_dir_remove is not skipped
+    - cleanup_run_dir_remove is failed
+    - discard_failed_artifacts | bool
 
 - name: Check whether the failed OVF run has both resume artifacts
   ansible.builtin.stat:
@@ -70,7 +82,9 @@
     msg: >-
       Migration did not complete. Artifacts were retained at
       {{ migration_run_dir }}. Resume with
-      -e resume_run_id={{ migration_run_id }} after correcting the failure.
+      -e resume_run_id={{ migration_run_id }} after correcting the failure, or
+      discard the run (run directory and uploaded images) with
+      -e discard_run_id={{ migration_run_id }}.
   when:
     - migration_target in ['azure', 'gcp', 'openstack']
     - not (migration_succeeded | default(false) | bool)
@@ -95,4 +109,14 @@
       Best-effort cleanup did not remove the temporary catalog entry
       {{ catalog_entry_path }}. Remove it manually.
   when: cleanup_catalog_entry.failed | default(false) | bool
+
+# The target's cleanup looks a standard run's artifacts up by name and sets
+# migration_discard_incomplete when it could not.
+- name: Note whether the discard could look everything up
+  ansible.builtin.set_fact:
+    discard_lookup_complete: "{{ not (migration_discard_incomplete | default(false) | bool) }}"
+  when: migration_discard_only | default(false) | bool
+
+- name: Report what a discard removed and left
+  ansible.builtin.import_tasks: discard-outcome.yml
 
