@@ -414,7 +414,7 @@ nbdkit "${ARTIFACT_ROOT:-/work/migrate-v2v}/tools/nbdkit-vddk-plugin/lib/nbdkit/
     --dump-plugin | grep vddk_library_version
 ```
 
-nbdkit looks for the OpenVDDK library under `lib64/`. Kits from 0.7.6 on
+nbdkit looks for the OpenVDDK library under `lib64/`. Kits from 0.7.7 on
 ship `lib64 -> lib` themselves, and the installer only verifies that the
 link reaches `libvixDiskLib.so.8`; for older kits it creates the relative
 link. Existing installations in other locations are still usable by setting
