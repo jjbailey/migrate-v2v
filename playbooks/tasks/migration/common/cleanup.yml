@@ -83,7 +83,7 @@
       Migration did not complete. Artifacts were retained at
       {{ migration_run_dir }}. Resume with
       -e resume_run_id={{ migration_run_id }} after correcting the failure, or
-      discard the run (run directory and uploaded images) with
+      discard the run ({{ 'run directory and ' if (migration_run_dir_derived | default(false) | bool) else '' }}uploaded images) with
       -e discard_run_id={{ migration_run_id }}.
   when:
     - migration_target in ['azure', 'gcp', 'openstack']

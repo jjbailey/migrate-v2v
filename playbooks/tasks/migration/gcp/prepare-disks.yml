@@ -26,7 +26,10 @@
         item.stat.size == (artifact_manifest.disks[loop_index].file_size_bytes | int)
     fail_msg: >-
       OVF disk {{ artifact_manifest.disks[loop_index].index }} is missing or
-      incomplete; delete the stale artifact and resume again.
+      incomplete: {{ migration_run_dir }}/{{ artifact_manifest.disks[loop_index].path }}.
+      A resume does not export it again. Restore the file from a valid copy
+      and resume, or discard the run with
+      -e discard_run_id={{ migration_run_id }} and start a new migration.
   loop: "{{ gcp_source_disk_stats.results }}"
   loop_control:
     index_var: loop_index

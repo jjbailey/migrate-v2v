@@ -64,9 +64,11 @@ for launch and RDP access by target.
 The migration catalog records each completed target artifact and its provenance.
 The launch playbooks select the newest completed migration for a VM unless an
 artifact is supplied explicitly. Successful runs remove temporary VMware,
-cloud-staging, and local artifacts. Failed Azure, GCP, and OpenStack runs
-retain resumable artifacts; datastore-direct failures also retain the source
-snapshot for resume or discard. Failed AWS imports delete the staged OVA from
+cloud-staging, and local artifacts. Azure, GCP, and OpenStack runs that fail
+after their export is complete retain resumable artifacts, unless
+`discard_failed_artifacts=true` is set; an OVF run that fails earlier must be
+started again. Datastore-direct failures also retain the source snapshot, if one
+was taken, for resume or discard. Failed AWS imports delete the staged OVA from
 S3 unless `aws_keep_failed_ova=true` asks to keep it. To give up on a retained
 Azure, GCP, or OpenStack run, pass `discard_run_id=<run-id>` (`DISCARD_RUN_ID`
 for the wrappers): it removes what the run left behind and migrates nothing.

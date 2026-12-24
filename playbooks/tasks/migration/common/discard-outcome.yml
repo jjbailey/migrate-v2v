@@ -110,11 +110,16 @@
                if (source_vm_unresolved | default(false) | bool)
                else 'no snapshot (none was left), ') }}
     discard_removed: "{{ discard_removed_artifacts | default([]) }}"
+    # The shared cleanups never delete a directory the operator supplied.
+    discard_run_dir_removed: "{{ migration_run_dir_derived | default(false) | bool }}"
   ansible.builtin.debug:
     msg: >-
-      Discarded run {{ migration_run_id }}: removed {{ migration_run_dir }},
-      {{ discard_snapshot_text }}and {{ discard_removed | length }} target artifact(s){{
-      (': ' ~ (discard_removed | join(', '))) if (discard_removed | length > 0) else '' }}.
+      Discarded run {{ migration_run_id }}: removed
+      {{ (migration_run_dir ~ ', ') if (discard_run_dir_removed | bool) else '' }}{{ discard_snapshot_text }}{{ 'and ' if (discard_run_dir_removed | bool) or (discard_snapshot_text | length > 0) else '' }}{{ discard_removed | length }} target artifact(s){{
+      (': ' ~ (discard_removed | join(', '))) if (discard_removed | length > 0) else '' }}.{{
+      '' if (discard_run_dir_removed | bool)
+         else (' The run directory ' ~ migration_run_dir ~ ' was set with migration_run_dir, so it was'
+               ~ ' not removed; delete it yourself when you no longer need it.') }}
   when:
     - migration_discard_only | default(false) | bool
     - discard_lookup_complete | default(false) | bool

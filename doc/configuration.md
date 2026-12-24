@@ -95,8 +95,15 @@ Notes:
   as the original run. If you change the root between attempts, move the
   existing `<target>/<vm-name>/<run-id>` tree to the new root first.
 
-- In a container, bind-mount the chosen root at the same path inside the
-  container so resume finds the runs from either side.
+- The supplied [Compose file](../web/compose.yaml) mounts the host directory
+  `ARTIFACT_ROOT_HOST` at `/work/migrate-v2v` inside the container, whatever
+  its host path. Use the host path (for example
+  `ARTIFACT_ROOT=/mnt/migrations`) for commands run on the host, and
+  `/work/migrate-v2v` for commands run in the container and paths entered in the
+  web forms. Default run directories are recorded relative to the root, so
+  either side can resume them. A `migration_run_dir` outside the root is
+  recorded as an absolute path: to resume or discard such a run from the other
+  side, that directory must be mounted at the same path in both.
 
 - To back up the control host, or to move it to another host, keep these
   together:
@@ -106,12 +113,23 @@ Notes:
     launches, reconciles and image deletion work from;
   - `.migration-runs/`, which records each run's ownership and state;
   - `web-state/` (`users.json`, `session.key`, `session-generations.json`
-    and `jobs.sqlite3`): web accounts, sessions, and job history with logs.
+    and `jobs.sqlite3`): web accounts, sessions, and job history with logs;
+  - the files you put in `web-inputs/`, such as CA bundles, cloud-init
+    user-data, and driver files. The virtio-win ISO there can be downloaded
+    again;
+  - Caddy's data, which is not under the artifact root and holds the private key
+    of its local CA: the `caddy-data` volume with Compose, or the Caddy
+    account's home on a host (see [caddy.md](../web/caddy.md)). Without it Caddy
+    creates a new CA, and every client must trust the new root certificate.
+    Protect the backup like any other private key.
+
+  If you set `MIGRATE_V2V_VAULT_DIR`, `MIGRATE_V2V_CATALOG_DIR`,
+  `WEB_STATE_DIR`, or `WEB_INPUT_DIR`, back up those directories instead of the
+  defaults under the artifact root.
 
   A `<target>/<vm-name>/<run-id>/` run directory matters only while you may
   still resume or discard that run, and it can be large. `tools/` and
-  `libguestfs-appliance/` are reinstalled or rebuilt when a run needs them,
-  and `web-inputs/` holds files you supplied and the downloaded virtio-win ISO.
+  `libguestfs-appliance/` are reinstalled or rebuilt when a run needs them.
   Restore everything at the same path under the same owning account (see the
   first note).
 

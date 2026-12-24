@@ -315,7 +315,7 @@ and `VCENTER_CA_BUNDLE`, which the standard wrapper refuses;
 there is no `COMPRESS` (Azure needs an uncompressed fixed VHD). The manifest
 records the source firmware, so the boot artifact's Hyper-V generation (V1 for BIOS,
 V2 for UEFI) follows the VM as with the OVF method. A discard removes the run's
-snapshot, run directory, staged blobs, and the Azure image or snapshots, found
+snapshot, default run directory, staged blobs, and the Azure image or snapshots, found
 by the run-ID-derived names. A fixed VHD is staged at the disk's full virtual
 size, written sparse, so it costs only the used blocks on the controller.
 
@@ -380,14 +380,15 @@ snapshot is the resume checkpoint, so a failed run **keeps it**; a retained
 snapshot keeps growing as the VM writes, so resume or discard promptly. To give
 up on a failed run, discard it with `-e discard_run_id=<id>` (wrapper:
 `DISCARD_RUN_ID=<id>`, with the same `VM_NAME`): that removes the run's snapshot,
-its run directory, and any images it uploaded, including a partial upload, and
-migrates nothing. The discard reports only what it actually removed. It fails,
+its default run directory, and any images it uploaded, including a partial
+upload, and migrates nothing. A directory you supplied with `migration_run_dir`
+is kept, so delete it yourself. The discard reports only what it actually removed. It fails,
 rather than claiming success, when something could not be removed (it names
 what is left; rerun it once the cause is fixed), when a lookup failed, or when
 it found nothing at all for that run ID and VM name. The last usually means a
 mistyped `DISCARD_RUN_ID` or `VM_NAME`, or a run already discarded.
 A discard also works after the source VM was deleted: it removes the run's
-images, run directory and state, and reports that the snapshot could not be
+images and default run directory, and reports that the snapshot could not be
 checked (if the VM was only renamed, remove the snapshot by hand with the
 `govc snapshot.remove` command it prints). A VM name that matches several VMs,
 or a vCenter lookup that fails, still stops the discard. A discard skips the

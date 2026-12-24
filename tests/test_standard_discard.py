@@ -174,6 +174,21 @@ class DiscardTests:
         self.assertEqual(self.status(), "discarded")
         self.assertFalse(self.vsphere_log.exists())
 
+    def test_a_supplied_run_directory_is_kept_and_not_reported_removed(self):
+        supplied = self.tmp / "supplied-run"
+        supplied.mkdir()
+        (supplied / "export.ovf").write_text("x")
+        played = self.discard(migration_run_dir=str(supplied))
+        output = self.output(played)
+        self.assertEqual(played.returncode, 0, played.stdout + played.stderr)
+        self.assertTrue((supplied / "export.ovf").exists())
+        self.assertNotIn(f"removed {supplied}", output)
+        self.assertIn(f"Discarded run {RUN_ID}: removed {len(self.removed)} "
+                      "target artifact(s)", output)
+        self.assertIn(f"The run directory {supplied} was set with migration_run_dir, "
+                      "so it was not removed", output)
+        self.assertEqual(self.status(), "discarded")
+
     def test_nothing_found_fails_unless_an_empty_discard_is_allowed(self):
         self.set_cloud(False)
         played = self.discard()

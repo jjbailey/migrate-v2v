@@ -99,7 +99,7 @@
       Migration did not complete. Artifacts were retained at
       {{ migration_run_dir }}{{ (", and snapshot '" ~ snapshot_name ~ "' was kept on the source VM as the resume checkpoint") if (snapshot_cleanup_required | default(false) | bool) else "" }}. Resume with
       -e resume_run_id={{ migration_run_id }} after correcting the failure, or
-      discard the run (snapshot, run directory, and uploaded images) with
+      discard the run (snapshot{{ ', run directory,' if (migration_run_dir_derived | default(false) | bool) else '' }} and uploaded images) with
       -e discard_run_id={{ migration_run_id }}. Do not leave a retained snapshot
       in place: its delta keeps growing.
   when:
@@ -116,7 +116,7 @@
       '{{ snapshot_name }}' on '{{ vm_name }}' but before writing
       {{ artifact_manifest_path }}, so this run cannot be resumed. Discard it
       with -e discard_run_id={{ migration_run_id }}, which removes the snapshot
-      and {{ migration_run_dir }}, then start a new run. Do not leave the
+      {{ ('and ' ~ migration_run_dir) if (migration_run_dir_derived | default(false) | bool) else ('(delete ' ~ migration_run_dir ~ ' yourself)') }}, then start a new run. Do not leave the
       snapshot in place: its delta keeps growing until it is removed.
   when:
     - migration_target in ['azure', 'gcp', 'openstack']

@@ -242,8 +242,9 @@ directory.
 
 SSH public keys are the exception: the site looks for them only in `~/.ssh` of
 the user it runs as. Enter the key's name, with or without `.pub`. The name of a
-symlink to a private key finds the `.pub` file next to the link's target. Only
-`.pub` files are accepted, so the forms cannot read a private key. Set
+symlink to a private key finds the `.pub` file next to the link's target, but
+that file must itself be inside the key directory: a link to a key pair kept
+elsewhere is rejected, so copy its public key into the directory. Only `.pub` files are accepted, so the forms cannot read a private key. Set
 `WEB_SSH_KEY_DIR` to use another directory. The container has no `~/.ssh`, so
 Compose sets it to `WEB_INPUT_DIR`; put only the public keys there.
 

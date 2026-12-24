@@ -17,8 +17,11 @@ Common failures:
 
 - A VM name matches more than one vSphere object: use a unique VM name.
 
-- A retained resume artifact is reported incomplete: remove that disk artifact
-  from the run directory and resume; it will be recreated atomically.
+- A resume reports an exported OVF disk (VMDK) missing or incomplete: do not
+  delete it, because a resume never exports again. Restore the file in the run
+  directory from a valid copy and resume, or discard the run
+  (`-e discard_run_id=<id>`) and start a new migration. Converted disk files
+  need no attention: each attempt makes its own from the VMDKs.
 
 - An OpenStack resume fails because an existing Glance image is not `active`
   (an interrupted upload left it `queued`, `saving`, or `killed`): delete that
@@ -46,7 +49,7 @@ Common failures:
 
 - Datastore-direct: a failed run keeps its migration snapshot on the source VM
   as the resume checkpoint. Resume with the printed `resume_run_id`, or discard
-  the run (snapshot, run directory, uploaded images) with
+  the run (snapshot, default run directory, uploaded images) with
   `-e discard_run_id=<id>` (wrapper: `DISCARD_RUN_ID`); a retained snapshot keeps
   growing.
 

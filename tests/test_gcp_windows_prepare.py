@@ -83,7 +83,7 @@ class GcpWindowsPrepareTests(unittest.TestCase):
             "ANSIBLE_LOCALHOST_WARNING": "false",
         }
 
-    def run_migration(self, guest_id, **extra):
+    def run_migration(self, guest_id, returncode=0, file_size=None, **extra):
         self.state_file.write_text(json.dumps({"0": {}}))
         if self.log_file.exists():
             self.log_file.unlink()
@@ -95,7 +95,7 @@ class GcpWindowsPrepareTests(unittest.TestCase):
                 "source_guest_id": guest_id,
                 "disks": [{"index": 0, "path": "disk-0.vmdk", "capacity_bytes": SIZE,
                            "boot_candidate": True,
-                           "file_size_bytes": None}],
+                           "file_size_bytes": file_size}],
             },
             "artifact_manifest_path": str(self.run_dir / "manifest.json"),
             "gcs_prefix": "migrate-v2v/123",
@@ -103,6 +103,7 @@ class GcpWindowsPrepareTests(unittest.TestCase):
             "gcp_image_prefix": "vm-migration-123",
             "gcp_project": "p",
             "gcp_import_location": "l",
+            "migration_run_id": "123",
             "migration_run_dir": str(self.run_dir),
             "migration_resume_mode": False,
             "gcp_windows_prepare_script": str(self.preparer),
@@ -135,7 +136,9 @@ class GcpWindowsPrepareTests(unittest.TestCase):
             ["ansible-playbook", "-i", "localhost,", str(playbook)],
             env=self.env, cwd=self.tmp, text=True, capture_output=True, timeout=180,
         )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, returncode, result.stdout + result.stderr)
+        if returncode:
+            return " ".join(result.stdout.split())
         return self.log_file.read_text().splitlines()
 
     def staged(self, calls):
@@ -181,6 +184,13 @@ class GcpWindowsPrepareTests(unittest.TestCase):
                 self.assertEqual(self.staged(calls), self.run_dir / "disk-0.vmdk")
                 self.assertEqual(self.prepare_calls(), [])
                 self.assertFalse((self.run_dir / PREPARED).exists())
+
+    def test_a_truncated_export_is_to_be_restored_not_deleted(self):
+        actual = (self.run_dir / "disk-0.vmdk").stat().st_size
+        output = self.run_migration("ubuntu64Guest", returncode=2, file_size=actual + 1)
+        self.assertIn(f"missing or incomplete: {self.run_dir}/disk-0.vmdk.", output)
+        self.assertIn("Restore the file from a valid copy", output)
+        self.assertIn("-e discard_run_id=123", output)
 
 if __name__ == "__main__":
     unittest.main()

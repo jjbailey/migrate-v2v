@@ -142,8 +142,12 @@ Failure handling has been tested against a real vCenter and the real clouds
 for every target, and resume for every target that has it (Azure, Google
 Cloud and OpenStack; AWS does not resume, see below).
 
-After an Azure, GCP, or OpenStack OVF run fails, the package, manifest, and
-referenced VMDKs are retained for resume. GCP also retains its GCS staging
+An Azure, GCP, or OpenStack OVF run can be resumed once it has produced both the
+OVF package and its manifest. If it fails after that, the package, manifest, and
+referenced VMDKs are retained for resume. If it fails earlier, the default run
+directory is removed and the playbook reports that the run cannot be resumed:
+fix the cause and start a new migration. With `discard_failed_artifacts=true`, a
+failed run is cleaned up instead of retained. GCP also retains its GCS staging
 objects. Azure removes its staged VHD blobs, because a resume uploads every
 disk it still needs again.
 
@@ -201,10 +205,24 @@ aws ec2 describe-import-image-tasks --region <region> \
 
 Use the licensing option appropriate for the guest OS when starting the import;
 AWS recommends specifying `--license-type` or `--usage-operation`. The
-returned AMI is not added to this project's migration catalog, so record and
-tag it yourself if you plan to launch it through this application. See the
+returned AMI is not added to this project's migration catalog, and tagging it
+does not add it, so the web form and the launch dialog cannot offer it. Record
+the AMI ID and launch it from the command line in the region that holds it:
+
+```bash
+./bin/run-playbook.sh playbooks/launch-aws-instance.yml \
+  -e vm_name=my-vm -e ami_id=<ami-id> \
+  -e aws_target_project=<project> -e aws_region=<region> \
+  -e vpc_subnet_id=<subnet-id> -e '{"security_groups": ["<sg-id>"]}' \
+  -e key_name=<key-pair>
+```
+
+An explicit AMI has no recorded guest type, so the playbook cannot leave out the
+key pair for a Windows guest as it normally does: omit `key_name` for a Windows
+AMI. See the
 [AWS VM Import image guide](https://docs.aws.amazon.com/vm-import/latest/userguide/import-vm-image.html)
-for supported options.
+for supported import options.
+
 If the import finished but a later step failed (the snapshot check, tagging,
 or the catalog append), the run deregisters the imported AMI and deletes its
 snapshots, since no catalog row will ever point at them.
@@ -217,10 +235,12 @@ DISCARD_RUN_ID=<migration-run-id> VM_NAME=my-vm \
 ```
 
 The playbook option is `-e discard_run_id=<id>`. A discard migrates nothing. It
-removes the run directory and the images, snapshots, imports, and staged objects
-whose names carry the run ID, including those earlier attempts created. It fails
-if it could not look everything up, could not remove something, or found nothing
-for that run, and it can be run again. A standard run removes its vSphere clone
+removes the default run directory and the images, snapshots, imports, and staged
+objects whose names carry the run ID, including those earlier attempts created.
+A directory you supplied with `migration_run_dir` is kept; pass the same setting
+to the discard, then delete the directory yourself, since it can hold full guest
+disks. A discard fails if it could not look everything up, could not remove
+something, or found nothing for that run, and it can be run again. A standard run removes its vSphere clone
 and snapshot whenever it ends, so a standard discard does not look for them; if
 the run was killed, check vCenter for the names the discard prints. A
 datastore-direct discard removes the retained snapshot
