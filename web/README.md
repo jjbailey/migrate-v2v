@@ -114,8 +114,11 @@ offer arbitrary shell arguments or a terminal.
 
 The **Maintenance** page shows concise migration and launch catalog entries
 grouped by cloud provider in a print-friendly view, with a separate option
-to inspect both catalog files as raw JSON. In **Catalog**, choose **Remove
-record** on a migration or launch panel, review the record, and confirm.
+to inspect both catalog files as raw JSON. **Image catalog** lists migration
+image details in the same format as `bin/list-image-catalog.py`; filter it by
+status, provider, VM name, project/account, or region/location, then print or
+save it as PDF. Azure region matching ignores spaces and case. In **Catalog**,
+choose **Remove record** on a migration or launch panel, review the record, and confirm.
 This removes the catalog record without deleting cloud resources. A
 migration record cannot be removed while its image set is marked retained,
 is being deleted, or has an image deletion queued. For a completed migration
@@ -223,11 +226,12 @@ Deletion and launch are serialized. A launch fails at its first task while a
 deletion job is running, and a deletion job waits for running launches to
 finish before it removes anything.
 
-**Printable inventory** (`/maintenance/images/print`) lists image sets grouped
-by cloud provider in the same order as `bin/list-image-catalog.py`: by VM name,
-newest migration first. It shows completed sets by default and marks retained
-ones; **Include all statuses** adds sets that are being deleted or already
-deleted.
+**Image catalog** (`/maintenance/images/print`) lists image sets grouped by
+cloud provider in the same order as `bin/list-image-catalog.py`: by VM name,
+newest migration first. It shows completed sets by default, marks retained
+ones, and provides filters for status, provider, VM name, project/account, and
+region/location. Choose all statuses to include sets that are being deleted or
+already deleted.
 
 ## Files selected in the forms
 
