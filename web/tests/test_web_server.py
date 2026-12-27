@@ -264,6 +264,20 @@ class LoginTests(IsolatedState):
         self.assertEqual(self.post_login("operator", PASSWORD, ip="192.0.2.10").status, 303)
         self.assertNotIn(("account", "operator"), app.LOGIN_FAILURES)
 
+    def test_successes_do_not_lock_the_address(self):
+        for _ in range(app.LOGIN_IP_LIMIT + 1):
+            self.assertEqual(self.post_login("operator", PASSWORD, ip="192.0.2.30").status, 303)
+        self.assertNotIn(("ip", "192.0.2.30"), app.LOGIN_FAILURES)
+
+    def test_success_keeps_the_address_failures(self):
+        for index in range(app.LOGIN_IP_LIMIT - 1):
+            self.assertEqual(self.post_login(f"user{index}", WRONG_PASSWORD,
+                                             ip="192.0.2.31").status, 401)
+        self.assertEqual(self.post_login("operator", PASSWORD, ip="192.0.2.31").status, 303)
+        self.assertEqual(len(app.LOGIN_FAILURES[("ip", "192.0.2.31")]), app.LOGIN_IP_LIMIT - 1)
+        self.assertEqual(self.post_login("another", WRONG_PASSWORD, ip="192.0.2.31").status, 401)
+        self.assertEqual(self.post_login("operator", PASSWORD, ip="192.0.2.31").status, 429)
+
     def test_logout_expires_the_cookie(self):
         response = self.request("POST", "/logout", {"_csrf": "test-csrf"}, cookie=self.session())
         self.assertEqual(response.status, 303)

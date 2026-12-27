@@ -1757,6 +1757,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(401, page("Sign in", '<div class="alert">Invalid username or password.</div><a href="/login">Try again</a>'))
             with LOGIN_LOCK:
                 LOGIN_FAILURES.pop(failure_key, None)
+                # Uncount only this attempt for the address. Clearing them all
+                # would let one valid account reset the limit while guessing
+                # passwords for others.
+                ip_failures = LOGIN_FAILURES.get(ip_key, [])
+                if now in ip_failures:
+                    ip_failures.remove(now)
+                if not ip_failures:
+                    LOGIN_FAILURES.pop(ip_key, None)
             token = session_token(
                 name, stored, secrets.token_urlsafe(24), now + SESSION_AGE)
             return self.redirect("/", {"Set-Cookie": self.session_cookie(token)})
