@@ -89,7 +89,7 @@ fi
 # This project documents Ubuntu 24.04 as its host baseline. python3-venv is
 # needed because Ubuntu marks the system Python as externally managed.
 sudo apt-get update
-sudo apt-get install -y python3-venv
+sudo apt-get install -y git python3-venv
 
 if ! command -v caddy > /dev/null 2>&1 ; then
     # Follow Caddy's official stable Debian/Ubuntu package instructions.
@@ -129,10 +129,7 @@ python3 -m venv "$VENV_DIR"
 export DIB7_VENV_BIN=$VENV_DIR/bin
 export PATH="$DIB7_VENV_BIN:$PATH"
 python -m pip install -r requirements.txt
-ansible-galaxy collection install -r requirements.yml || {
-    echo "Ansible Galaxy install failed; using requirements-git.yml" >&2
-    ansible-galaxy collection install -r requirements-git.yml
-}
+ansible-galaxy collection install --no-deps -r requirements.yml
 
 # Install the Azure collection's Python SDK dependencies into the same
 # environment as ansible-core, matching the host setup in README.md.

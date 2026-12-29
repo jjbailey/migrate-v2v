@@ -166,16 +166,16 @@ work if you set `DIB7_VENV_BIN` and `VAULT_PASSWORD_FILE` to match:
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y python3-venv
+sudo apt-get install -y git python3-venv
 python3 -m venv "$HOME/.dib7"
 export DIB7_VENV_BIN="$HOME/.dib7/bin"
 export PATH="$DIB7_VENV_BIN:$PATH"
 python -m pip install -r requirements.txt
-ansible-galaxy collection install -r requirements.yml
+ansible-galaxy collection install --no-deps -r requirements.yml
 ```
 
-If Ansible Galaxy is down, install the same versions from their Git
-repositories instead with `ansible-galaxy collection install -r requirements-git.yml`.
+The collections come from their Git repositories at pinned commits, not from
+Ansible Galaxy. Keep `--no-deps`, so that nothing is looked up on Galaxy.
 
 Keep the `PATH` and `DIB7_VENV_BIN` exports in your shell profile, or run them
 in each shell before using the wrappers. Install Azure's collection SDK into

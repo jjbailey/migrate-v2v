@@ -335,19 +335,24 @@ echo "== Ansible collection versions =="
 if python3 - << 'PYTHON' ; then
 import re
 import subprocess
+from pathlib import Path
 
 import yaml
 
-requirements = yaml.safe_load(open("requirements.yml", encoding="utf-8"))
+# Each pin is a commit; the comment after it gives the collection and version.
+text = Path("requirements.yml").read_text(encoding="utf-8")
+entries = yaml.safe_load(text)["collections"]
+pins = re.findall(r"^    version: [0-9a-f]{40} # (\S+) (\S+)$", text, flags=re.MULTILINE)
+if len(pins) != len(entries) or any(entry.get("type") != "git" for entry in entries):
+    raise SystemExit("requirements.yml: every collection needs type: git and "
+                     "'version: <40-digit commit> # <collection> <version>'")
 result = subprocess.run(
     ["ansible-galaxy", "collection", "list"],
     check=True,
     capture_output=True,
     text=True,
 )
-for requirement in requirements.get("collections", []):
-    name = requirement["name"]
-    expected = str(requirement["version"])
+for name, expected in pins:
     versions = re.findall(
         rf"^{re.escape(name)}\s+(\S+)\s*$",
         result.stdout,
@@ -360,34 +365,6 @@ PYTHON
     echo "  ok   installed collections match requirements.yml"
 else
     fail "installed Ansible collections do not match requirements.yml"
-fi
-
-echo "== Galaxy fallback =="
-if python3 - << 'PYTHON' ; then
-import yaml
-
-def load(path):
-    with open(path, encoding="utf-8") as stream:
-        return yaml.safe_load(stream)["collections"]
-
-# Repository names differ from collection names, and tags may start with "v".
-aliases = {
-    "ansible-collections-openstack": "openstack.cloud",
-    "azure": "azure.azcollection",
-}
-fallback = {}
-for entry in load("requirements-git.yml"):
-    repository = entry["name"].rsplit("/", 1)[-1].removesuffix(".git")
-    fallback[aliases.get(repository, repository)] = str(entry["version"]).removeprefix("v")
-for entry in load("requirements.yml"):
-    name, expected = entry["name"], str(entry["version"])
-    if fallback.get(name) != expected:
-        raise SystemExit(f"{name}: requirements.yml has {expected}, "
-                         f"requirements-git.yml has {fallback.get(name, 'nothing')}")
-PYTHON
-    echo "  ok   requirements-git.yml matches requirements.yml"
-else
-    fail "requirements-git.yml does not match requirements.yml"
 fi
 
 echo "== Python requirements =="
