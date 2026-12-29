@@ -76,8 +76,10 @@ COPY --from=govc-builder /out/ /
 # requirements-container-azure.txt, resolved under
 # requirements-azure-constraints.txt with every transitive dependency pinned
 # and hash-checked; its header has the pip-compile command that regenerates it.
-COPY requirements-container-lock.txt requirements.yml /tmp/migrate-v2v/
+COPY requirements-container-lock.txt requirements.yml requirements-git.yml /tmp/migrate-v2v/
 
+# If Ansible Galaxy is down, the collections come from their Git repositories;
+# git is installed only for that.
 # Archive the sparse raw appliance and discard supermin's duplicate cache.
 RUN set -eux; \
   sed -i 's/^Components: main$/Components: main universe/' /etc/apt/sources.list.d/ubuntu.sources; \
@@ -112,7 +114,13 @@ RUN set -eux; \
   -r /tmp/migrate-v2v/requirements-container-lock.txt; \
   mkdir -p /opt/ansible/collections; \
   /opt/venv/bin/ansible-galaxy collection install \
-  -p /opt/ansible/collections -r /tmp/migrate-v2v/requirements.yml; \
+  -p /opt/ansible/collections -r /tmp/migrate-v2v/requirements.yml || { \
+    echo "Ansible Galaxy install failed; using requirements-git.yml" >&2; \
+    apt-get -S "${UBUNTU_SNAPSHOT}" install -y --no-install-recommends git; \
+    /opt/venv/bin/ansible-galaxy collection install \
+    -p /opt/ansible/collections -r /tmp/migrate-v2v/requirements-git.yml; \
+    apt-get purge -y git; \
+  }; \
   mkdir -p /opt; \
   env -u LIBGUESTFS_PATH libguestfs-make-fixed-appliance /opt/libguestfs-appliance; \
   chmod -R a+rX /opt/libguestfs-appliance; \

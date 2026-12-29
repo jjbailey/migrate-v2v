@@ -129,7 +129,10 @@ python3 -m venv "$VENV_DIR"
 export DIB7_VENV_BIN=$VENV_DIR/bin
 export PATH="$DIB7_VENV_BIN:$PATH"
 python -m pip install -r requirements.txt
-ansible-galaxy collection install -r requirements.yml
+ansible-galaxy collection install -r requirements.yml || {
+    echo "Ansible Galaxy install failed; using requirements-git.yml" >&2
+    ansible-galaxy collection install -r requirements-git.yml
+}
 
 # Install the Azure collection's Python SDK dependencies into the same
 # environment as ansible-core, matching the host setup in README.md.

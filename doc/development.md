@@ -62,6 +62,7 @@ migrate-v2v/
 ├── local/                       # Site-specific wrappers and helpers (not part of the public tree)
 ├── requirements*.txt            # Pinned Python packages (container Azure constraints included)
 ├── requirements.yml             # Pinned Ansible collections
+├── requirements-git.yml         # The same collections from Git, for Galaxy outages
 ├── tests/                       # Static validation gate and catalog tests
 └── web/                         # Controller web UI (see web/README.md)
     ├── app.py                   # Stdlib HTTP server: accounts, job queue, maintenance pages

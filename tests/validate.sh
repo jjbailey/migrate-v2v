@@ -362,6 +362,34 @@ else
     fail "installed Ansible collections do not match requirements.yml"
 fi
 
+echo "== Galaxy fallback =="
+if python3 - << 'PYTHON' ; then
+import yaml
+
+def load(path):
+    with open(path, encoding="utf-8") as stream:
+        return yaml.safe_load(stream)["collections"]
+
+# Repository names differ from collection names, and tags may start with "v".
+aliases = {
+    "ansible-collections-openstack": "openstack.cloud",
+    "azure": "azure.azcollection",
+}
+fallback = {}
+for entry in load("requirements-git.yml"):
+    repository = entry["name"].rsplit("/", 1)[-1].removesuffix(".git")
+    fallback[aliases.get(repository, repository)] = str(entry["version"]).removeprefix("v")
+for entry in load("requirements.yml"):
+    name, expected = entry["name"], str(entry["version"])
+    if fallback.get(name) != expected:
+        raise SystemExit(f"{name}: requirements.yml has {expected}, "
+                         f"requirements-git.yml has {fallback.get(name, 'nothing')}")
+PYTHON
+    echo "  ok   requirements-git.yml matches requirements.yml"
+else
+    fail "requirements-git.yml does not match requirements.yml"
+fi
+
 echo "== Python requirements =="
 # Playbooks run bin/ scripts with the python3 on PATH, while collection modules
 # run under the Python that runs ansible-playbook; both need requirements.txt.

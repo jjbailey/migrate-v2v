@@ -1,0 +1,30 @@
+---
+# requirements-git.yml
+# vim: set tabstop=2 shiftwidth=2 expandtab:
+
+# The collections in requirements.yml, from their source repositories. Use this
+# only when Ansible Galaxy is down; it needs git:
+#
+#   ansible-galaxy collection install -r requirements-git.yml
+#
+# Change the versions here and in requirements.yml together. tests/validate.sh
+# fails when they differ.
+
+collections:
+  - name: https://github.com/ansible-collections/amazon.aws.git
+    type: git
+    version: "11.4.0"
+  - name: https://github.com/ansible-collections/azure.git
+    type: git
+    version: "v4.1.0"
+  - name: https://opendev.org/openstack/ansible-collections-openstack.git
+    type: git
+    version: "2.6.0"
+  # community.vmware depends on vmware.vmware. Listing it keeps the dependency
+  # from being looked up on Galaxy.
+  - name: https://github.com/ansible-collections/vmware.vmware.git
+    type: git
+    version: "2.9.0"
+  - name: https://github.com/ansible-collections/community.vmware.git
+    type: git
+    version: "5.10.0"

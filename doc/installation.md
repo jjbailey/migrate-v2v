@@ -174,6 +174,9 @@ python -m pip install -r requirements.txt
 ansible-galaxy collection install -r requirements.yml
 ```
 
+If Ansible Galaxy is down, install the same versions from their Git
+repositories instead with `ansible-galaxy collection install -r requirements-git.yml`.
+
 Keep the `PATH` and `DIB7_VENV_BIN` exports in your shell profile, or run them
 in each shell before using the wrappers. Install Azure's collection SDK into
 the same environment only when using Azure:
