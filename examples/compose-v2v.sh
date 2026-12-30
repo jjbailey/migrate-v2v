@@ -4,7 +4,7 @@
 
 # this is an example script for first-time docker web site setup.
 # have a vault password ready.
-# have a password for the operator ready.
+# have a password for the operator ready (at least 12 characters).
 #
 # usage: examples/compose-v2v.sh   (from any directory, on a terminal)
 #   you are prompted for the vault password. Prefer the prompt: a password
@@ -33,10 +33,43 @@ die()
 # script is invoked from
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." || die "cannot find the repository root"
 
-for cmd in docker ip awk sed sudo ; do
+for cmd in docker ip awk python3 sed sudo ; do
     command -v "$cmd" > /dev/null || die "required command not found: $cmd"
 done
 [ -f web/.env.example ] || die "web/.env.example not found in $PWD"
+
+VAULT_PASS_FILE=$HOME/.dib-vault-pass
+if [ "${FORCE:-}" != 1 ] ; then
+    for f in "$VAULT_PASS_FILE" web/.env ; do
+        [ ! -e "$f" ] || die "$f already exists; remove it or rerun with FORCE=1 to overwrite"
+    done
+fi
+
+ARTIFACT_ROOT=${ARTIFACT_ROOT:-/work/migrate-v2v}
+case "$ARTIFACT_ROOT" in
+    /*) ;;
+    *) ARTIFACT_ROOT="$PWD/$ARTIFACT_ROOT" ;;
+esac
+
+# Test the vault password against the vaults already in place, so a typo shows
+# up here and not in a migration. Asks again if somebody is there to answer.
+check_vault_password()
+{
+    local rc=0 tries=3
+    while true ; do
+        printf '%s\n' "$VAULT_PASSWORD" |
+            python3 examples/check-vault-password.py "$ARTIFACT_ROOT/vaults" || rc=$?
+        [ "$rc" -eq 3 ] || return 0
+        rc=0
+        tries=$((tries - 1))
+        if [ ! -t 0 ] || [ "$tries" -eq 0 ] ; then
+            die "that vault password does not open the vaults in $ARTIFACT_ROOT/vaults; nothing was changed"
+        fi
+        echo "That password does not open the vaults in $ARTIFACT_ROOT/vaults. Try again." >&2
+        read -r -s -p "Vault password: " VAULT_PASSWORD
+        echo
+    done
+}
 
 # Avoid tracing the vault password if the caller invoked this script with -x.
 TRACE_WAS_ON=0
@@ -52,15 +85,10 @@ if [ -z "${VAULT_PASSWORD:-}" ] ; then
     fi
     [ -n "${VAULT_PASSWORD:-}" ] || die "VAULT_PASSWORD is empty or unset"
 fi
+check_vault_password
 
 # write the password file privately from the start (no window where it is
 # world-readable); printf avoids echo's option/escape handling
-VAULT_PASS_FILE=$HOME/.dib-vault-pass
-if [ "${FORCE:-}" != 1 ] ; then
-    for f in "$VAULT_PASS_FILE" web/.env ; do
-        [ ! -e "$f" ] || die "$f already exists; remove it or rerun with FORCE=1 to overwrite"
-    done
-fi
 (
     umask 077
     printf '%s\n' "$VAULT_PASSWORD" > "$VAULT_PASS_FILE"
@@ -71,11 +99,6 @@ if [ "$TRACE_WAS_ON" = 1 ] ; then
     set -x
 fi
 
-ARTIFACT_ROOT=${ARTIFACT_ROOT:-/work/migrate-v2v}
-case "$ARTIFACT_ROOT" in
-    /*) ;;
-    *) ARTIFACT_ROOT="$PWD/$ARTIFACT_ROOT" ;;
-esac
 sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0750 "$ARTIFACT_ROOT"
 # The vaults hold encrypted credentials; keep the directory private to the
 # container user, as bin/edit-vault.sh does when it creates it.
@@ -109,8 +132,33 @@ compose_lan=("${compose[@]}" -f web/compose.lan.yaml)
 
 "${compose[@]}" build controller
 
-"${compose_lan[@]}" run --rm --no-deps controller python3 web/app.py user add operator
+add_operator=("${compose_lan[@]}" run --rm --no-deps controller
+    python3 web/app.py user add operator)
+start_web=("${compose_lan[@]}" up -d)
 
-"${compose_lan[@]}" up -d
+# The image is built by now, so a mistyped password must not end the setup.
+# Without a terminal there is nobody to ask again.
+tries=1
+[ ! -t 0 ] || tries=3
+echo "Choose a password for the web user 'operator': at least 12 characters, typed twice."
+while true ; do
+    rc=0
+    "${add_operator[@]}" || rc=$?
+    [ "$rc" -ne 0 ] || break
+    tries=$((tries - 1))
+    # 1 is the app refusing the password; anything else (130 is Ctrl-C) is not.
+    if [ "$rc" -ne 1 ] || [ "$tries" -eq 0 ] ; then
+        {
+            echo "The operator account was not added, so the web server was not started."
+            echo "The image is built and the settings are saved. To finish, run:"
+            printf '  cd %q\n' "$PWD"
+            printf '  %s\n' "${add_operator[*]}" "${start_web[*]}"
+        } >&2
+        die "setup is not complete"
+    fi
+    echo "Try again." >&2
+done
+
+"${start_web[@]}"
 
 echo "Done. WEB_ADDRESS=$WEB_ADDRESS (see web/.env)"

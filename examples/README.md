@@ -36,6 +36,10 @@ automation; typed as `VAULT_PASSWORD=...` on a command line, the password ends
 up in shell history, so prefer the prompt) and writes it to
 `~/.dib-vault-pass` with mode `600`, and generates `web/.env`. If either file
 already exists it stops; rerun with `FORCE=1` to overwrite both.
+It checks the vault password against the vaults in `$ARTIFACT_ROOT/vaults`, so
+copy them there first. The `operator` password must have at least 12
+characters. You get three tries at each; if the `operator` account still is not
+added, the script prints the commands that finish the setup.
 
 ## Host Controller Install
 
@@ -44,7 +48,8 @@ with a LAN web site:
 `examples/controller-v2v.sh`. It installs the pinned Python requirements and
 Ansible collections into `~/.dib7`, prepares the artifact root, creates the
 `operator` web account, and enables systemd services for the web app and Caddy.
-Like `compose-v2v.sh`, it prompts for the vault password; prefer that to
+Like `compose-v2v.sh`, it prompts for the vault password, checks it, and gives
+three tries at each password; prefer the prompt to
 `VAULT_PASSWORD=...` on the command line. The Azure SDK requirements are read
 from where `ansible-galaxy` installed the collection: the first
 `ANSIBLE_COLLECTIONS_PATH` entry when that is set, else

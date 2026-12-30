@@ -70,6 +70,26 @@ elif sudo systemctl is-active --quiet migrate-v2v-web.service ||
     die "stop the controller services before rerunning with FORCE=1; restarting the web service can interrupt an active migration"
 fi
 
+# Test the vault password against the vaults already in place, so a typo shows
+# up here and not in a migration. Asks again if somebody is there to answer.
+check_vault_password()
+{
+    local rc=0 tries=3
+    while true ; do
+        printf '%s\n' "$VAULT_PASSWORD" |
+            python3 examples/check-vault-password.py "$ARTIFACT_ROOT/vaults" || rc=$?
+        [ "$rc" -eq 3 ] || return 0
+        rc=0
+        tries=$((tries - 1))
+        if [ ! -t 0 ] || [ "$tries" -eq 0 ] ; then
+            die "that vault password does not open the vaults in $ARTIFACT_ROOT/vaults; nothing was changed"
+        fi
+        echo "That password does not open the vaults in $ARTIFACT_ROOT/vaults. Try again." >&2
+        read -r -s -p "Vault password: " VAULT_PASSWORD
+        echo
+    done
+}
+
 # A caller may run this script with bash -x. Do not trace any operation that
 # reads, checks, or writes the vault password.
 TRACE_WAS_ON=0
@@ -85,6 +105,7 @@ if [[ -z ${VAULT_PASSWORD:-} ]] ; then
     fi
     [[ -n ${VAULT_PASSWORD:-} ]] || die "VAULT_PASSWORD is empty or unset"
 fi
+check_vault_password
 
 # This project documents Ubuntu 24.04 as its host baseline. python3-venv is
 # needed because Ubuntu marks the system Python as externally managed.
@@ -162,7 +183,18 @@ fi
 
 export ARTIFACT_ROOT WEB_STATE_DIR
 export VAULT_PASSWORD_FILE=$VAULT_PASS_FILE
-"$VENV_DIR/bin/python" web/app.py user add operator
+
+# A mistyped password must not end the setup this late. Without a terminal
+# there is nobody to ask again.
+tries=1
+[[ ! -t 0 ]] || tries=3
+echo "Choose a password for the web user 'operator': at least 12 characters, typed twice."
+until "$VENV_DIR/bin/python" web/app.py user add operator ; do
+    tries=$((tries - 1))
+    [[ $tries -gt 0 ]] ||
+        die "the operator account was not added, so the web server was not installed; rerun with FORCE=1 (what is installed so far is reused)"
+    echo "Try again." >&2
+done
 
 # systemd quoted values need backslashes and double quotes escaped.
 systemd_quote()
