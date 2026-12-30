@@ -114,8 +114,11 @@ offer arbitrary shell arguments or a terminal.
 
 The **Maintenance** page shows concise migration and launch catalog entries
 grouped by cloud provider in a print-friendly view, with a separate option
-to inspect both catalog files as raw JSON. In **Catalog**, choose **Remove
-record** on a migration or launch panel, review the record, and confirm.
+to inspect both catalog files as raw JSON. **Image catalog** lists migration
+image details in the same format as `bin/list-image-catalog.py`; filter it by
+status, provider, VM name, project/account, or region/location, then print or
+save it as PDF. Azure region matching ignores spaces and case. In **Catalog**,
+choose **Remove record** on a migration or launch panel, review the record, and confirm.
 This removes the catalog record without deleting cloud resources. A
 migration record cannot be removed while its image set is marked retained,
 is being deleted, or has an image deletion queued. For a completed migration
@@ -127,8 +130,9 @@ them there first if they should go too.
 records and their output logs. Jobs awaiting recovery or interruption review
 are retained, as are failed or interrupted image deletions whose set is still
 incomplete. **Manage failed jobs** uses the saved run ID and local
-checkpoint to offer resume for Azure, GCP, and OpenStack and discard for
-datastore-direct Azure and OpenStack. Older jobs may identify the run in
+checkpoint to offer resume and discard for Azure, GCP, and OpenStack. After
+discarding an interrupted standard migration, check vCenter for the snapshot and
+clone its output names. Older jobs may identify the run in
 their output. For those runs, verify the original source and destination before
 confirming recovery. To recover an older run by entering its ID manually,
 use the CLI with `-e allow_legacy_run_scope=true`.
@@ -222,21 +226,31 @@ Deletion and launch are serialized. A launch fails at its first task while a
 deletion job is running, and a deletion job waits for running launches to
 finish before it removes anything.
 
-**Printable inventory** (`/maintenance/images/print`) lists image sets grouped
-by cloud provider in the same order as `bin/list-image-catalog.py`: by VM name,
-newest migration first. It shows completed sets by default and marks retained
-ones; **Include all statuses** adds sets that are being deleted or already
-deleted.
+**Image catalog** (`/maintenance/images/print`) lists image sets grouped by
+cloud provider in the same order as `bin/list-image-catalog.py`: by VM name,
+newest migration first. It shows completed sets by default, marks retained
+ones, and provides filters for status, provider, VM name, project/account, and
+region/location. Choose all statuses to include sets that are being deleted or
+already deleted.
 
 ## Files selected in the forms
 
-Files selected in the web forms (SSH public keys, a vCenter CA bundle,
-OpenStack cloud-init data, or virtio-win driver files) must be placed under
-`WEB_INPUT_DIR`, which defaults to `ARTIFACT_ROOT/web-inputs`
-(`/work/migrate-v2v/web-inputs` in Compose). The site resolves symlinks and
-rejects input paths outside that directory, including vault and web-state
-files. Do not put secrets in the input directory. The virtio-win field accepts
-an ISO file or an unpacked driver directory.
+Files selected in the web forms (a vCenter CA bundle, OpenStack cloud-init
+data, or virtio-win driver files) must be placed under `WEB_INPUT_DIR`, which
+defaults to `ARTIFACT_ROOT/web-inputs` (`/work/migrate-v2v/web-inputs` in
+Compose). Enter just the file name; a full path under that directory also
+works. The site resolves symlinks and rejects input paths outside that
+directory, including vault and web-state files. Do not put secrets in the input
+directory. The virtio-win field accepts an ISO file or an unpacked driver
+directory.
+
+SSH public keys are the exception: the site looks for them only in `~/.ssh` of
+the user it runs as. Enter the key's name, with or without `.pub`. The name of a
+symlink to a private key finds the `.pub` file next to the link's target, but
+that file must itself be inside the key directory: a link to a key pair kept
+elsewhere is rejected, so copy its public key into the directory. Only `.pub` files are accepted, so the forms cannot read a private key. Set
+`WEB_SSH_KEY_DIR` to use another directory. The container has no `~/.ssh`, so
+Compose sets it to `WEB_INPUT_DIR`; put only the public keys there.
 
 For an OpenStack datastore-direct migration with guest conversion enabled, the
 host play installs Ubuntu's `virt-v2v`, `libguestfs-tools`, and Windows

@@ -231,23 +231,33 @@ while : ; do
     fi
 done
 
-AWS_ELASTIC_IP_ALLOCATION_ID=${AWS_ELASTIC_IP_ALLOCATION_ID:-}
-eip_choices=$(load_aws_elastic_ip_choices "$AWS_TARGET_PROJECT" "$AWS_SUBNET_ID" "$AWS_ELASTIC_IP_ALLOCATION_ID") || eip_choices=""
-if [ -n "$eip_choices" ] ; then
-    eip_args=(_none "Use an automatically assigned public IP" ON)
-    while IFS=$'\t' read -r eip_tag eip_label eip_state ; do
-        [ -n "$eip_tag" ] || continue
-        eip_args+=("$eip_tag" "$eip_label" "$eip_state")
-        [ "$eip_state" = ON ] && eip_args[2]=OFF
-    done <<< "$eip_choices"
-    picked_eip=$(radio 'Which public address should the instance use?\n(Only currently unassociated Elastic IPs are listed.)' "${eip_args[@]}") || abort
-    if [ "$picked_eip" = _none ] ; then
-        AWS_ELASTIC_IP_ALLOCATION_ID=""
+public_ip_default=yes
+[ "${AWS_NO_PUBLIC_IP:-false}" = true ] && public_ip_default=no
+if yesno "Public IP?" "$public_ip_default" ; then
+    AWS_NO_PUBLIC_IP=false
+    AWS_ELASTIC_IP_ALLOCATION_ID=${AWS_ELASTIC_IP_ALLOCATION_ID:-}
+    eip_choices=$(load_aws_elastic_ip_choices "$AWS_TARGET_PROJECT" "$AWS_SUBNET_ID" "$AWS_ELASTIC_IP_ALLOCATION_ID") || eip_choices=""
+    if [ -n "$eip_choices" ] ; then
+        eip_args=(_none "Use an automatically assigned public IP" ON)
+        while IFS=$'\t' read -r eip_tag eip_label eip_state ; do
+            [ -n "$eip_tag" ] || continue
+            eip_args+=("$eip_tag" "$eip_label" "$eip_state")
+            [ "$eip_state" = ON ] && eip_args[2]=OFF
+        done <<< "$eip_choices"
+        picked_eip=$(radio 'Which public address should the instance use?\n(Only currently unassociated Elastic IPs are listed.)' "${eip_args[@]}") || abort
+        if [ "$picked_eip" = _none ] ; then
+            AWS_ELASTIC_IP_ALLOCATION_ID=""
+        else
+            AWS_ELASTIC_IP_ALLOCATION_ID=$picked_eip
+        fi
     else
-        AWS_ELASTIC_IP_ALLOCATION_ID=$picked_eip
+        AWS_ELASTIC_IP_ALLOCATION_ID=""
     fi
+    public_ip=${AWS_ELASTIC_IP_ALLOCATION_ID:-automatic}
 else
+    AWS_NO_PUBLIC_IP=true
     AWS_ELASTIC_IP_ALLOCATION_ID=""
+    public_ip=no
 fi
 
 AWS_SECURITY_GROUPS_JSON=""
@@ -354,7 +364,7 @@ say "Launch summary for $VM_NAME
   Instance type..: ${AWS_INSTANCE_TYPE:-playbook default}
   Security groups: ${sg_mode}${AWS_SECURITY_GROUPS_JSON:+ ($AWS_SECURITY_GROUPS_JSON)}
   SSH key pair...: ${AWS_KEY_NAME:-none}
-  Elastic IP.....: ${AWS_ELASTIC_IP_ALLOCATION_ID:-automatic}" 16
+  Public IP......: $public_ip" 16
 
 file=$(mktemp "${TMPDIR:-/tmp}/launch-aws.XXXXXX")
 dialog_tmp_files+=("$file")
@@ -363,5 +373,5 @@ write_command "$file" launch-aws-instance.sh \
     "AWS_TARGET_PROJECT=$AWS_TARGET_PROJECT" "VM_NAME=$VM_NAME" "MIGRATION_ID=$MIGRATION_ID" \
     "GUEST_PROBE=$GUEST_PROBE" "INSTANCE_NAME=$INSTANCE_NAME" "AWS_SUBNET_ID=$AWS_SUBNET_ID" \
     "AWS_SECURITY_GROUPS_JSON=$AWS_SECURITY_GROUPS_JSON" "AWS_INSTANCE_TYPE=$AWS_INSTANCE_TYPE" "AWS_KEY_NAME=$AWS_KEY_NAME" \
-    "AWS_ELASTIC_IP_ALLOCATION_ID=$AWS_ELASTIC_IP_ALLOCATION_ID"
+    "AWS_NO_PUBLIC_IP=$AWS_NO_PUBLIC_IP" "AWS_ELASTIC_IP_ALLOCATION_ID=$AWS_ELASTIC_IP_ALLOCATION_ID"
 finish "$file" "$VM_NAME"

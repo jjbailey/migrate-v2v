@@ -2,7 +2,6 @@
 # requirements.yml
 # vim: set tabstop=2 shiftwidth=2 expandtab:
 #
-# Installed via: ansible-galaxy collection install -r requirements.yml
 # Pinned because module parameter names and return value shapes can change
 # across collection releases; existing workflows are verified against these versions.
 # Only collections a shipped workflow actually uses are listed, so
@@ -10,16 +9,39 @@
 # community.vmware 5.10.0 is intentionally retained with ansible-core 2.18.
 # The current 6.3.0 release requires ansible-core 2.19+ and its snapshot module
 # is deprecated, so upgrade that pair together after migrating to vmware.vmware.
+#
+# Collections come from their Git repositories, not from Ansible Galaxy, whose
+# servers were breached in December 2026. Each is pinned to a commit, because a
+# tag can be moved. Install them with:
+#
+#   ansible-galaxy collection install --no-deps -r requirements.yml
+#
+# --no-deps keeps Galaxy out of it, so list every dependency here too. The
+# comment after each commit names the collection and its version. It is not
+# optional: tests/validate.sh compares it with what is installed. To find the
+# commit of a new release:
+#
+#   git ls-remote REPOSITORY 'refs/tags/VERSION' 'refs/tags/VERSION^{}'
+#
+# Use the ^{} line when there is one.
 
 collections:
-  - name: amazon.aws
-    version: "11.4.0"
-  - name: azure.azcollection
-    version: "4.1.0"
-  - name: community.vmware
-    version: "5.10.0"
-  - name: openstack.cloud
-    version: "2.6.0"
+  - name: https://github.com/ansible-collections/amazon.aws.git
+    type: git
+    version: 8ff76a823b69d888e2306265f5bd91796bf81cbd # amazon.aws 11.4.0
+  - name: https://github.com/ansible-collections/azure.git
+    type: git
+    version: f37716c698bccee2fe15fe5fbddd01bd085232de # azure.azcollection 4.1.0
+  - name: https://opendev.org/openstack/ansible-collections-openstack.git
+    type: git
+    version: 2419b6e30ca196d1daf0e2b4ee00e97426321993 # openstack.cloud 2.6.0
+  # community.vmware depends on vmware.vmware.
+  - name: https://github.com/ansible-collections/vmware.vmware.git
+    type: git
+    version: 6df6a1953d35a207d25cd6e4b411dec41226055d # vmware.vmware 2.9.0
+  - name: https://github.com/ansible-collections/community.vmware.git
+    type: git
+    version: d88650542c0c93b8daaa58521f0864dbb4649958 # community.vmware 5.10.0
 
 # azure.azcollection carries its own Python SDK requirements (azure-identity,
 # azure-mgmt-compute, azure-storage-blob, and friends) in the collection's

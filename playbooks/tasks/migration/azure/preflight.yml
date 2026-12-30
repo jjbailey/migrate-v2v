@@ -16,6 +16,8 @@
   register: azure_qemu_img_check
   failed_when: azure_qemu_img_check.rc != 0
   changed_when: false
+  # A discard converts nothing.
+  when: not (migration_discard_only | default(false) | bool)
 
 - name: Check the Azure resource group and existing staging storage account
   module_defaults:

@@ -51,7 +51,9 @@ discard, which may run after the source VM is gone) the check also estimates
 local artifact space from the source disks' provisioned capacity (see
 `bin/check-artifact-space.py`) and warns when that estimate is larger than
 the available space. Thin disks can make this estimate high; review it as
-guidance. Preflight can still install missing command-line tools that the
+guidance. The destination check signs in to the target cloud and reads what the
+import needs. For OpenStack that is the image list, which does not prove the
+project may upload images or has quota left. Preflight can still install missing command-line tools that the
 selected workflow requires.
 
 ```bash

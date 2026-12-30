@@ -19,7 +19,9 @@ import sys
 args = sys.argv[1:]
 if '--inputbox' in args:
     prompt = args[args.index('--inputbox') + 1]
-    if 'source vCenter' in prompt:
+    if 'Run ID to discard' in prompt:
+        value = os.environ['TEST_DISCARD']
+    elif 'source vCenter' in prompt:
         value = os.environ.get('TEST_VCENTER', '')
     elif 'datacenter override' in prompt:
         value = os.environ.get('TEST_DATACENTER', args[-1])
@@ -40,6 +42,8 @@ elif '--yesno' in args:
     prompt = args[args.index('--yesno') + 1]
     if os.environ.get('TEST_CANCEL') and 'Quiesce' in prompt:
         sys.exit(255)
+    if 'Discard a failed run' in prompt:
+        sys.exit(0 if os.environ.get('TEST_DISCARD') else 1)
     sys.exit(0 if 'Quiesce' in prompt or 'Compress' in prompt else 1)
 '''
 
@@ -121,10 +125,22 @@ class MigrateDialogTests(unittest.TestCase):
                                      script == "migrate-openstack-vddk-dialog.sh")
                     if script.endswith("-vddk-dialog.sh"):
                         self.assertIn("export BACKEND='auto'", command)
-                        self.assertIn("unset DISCARD_RUN_ID", command)
+                    self.assertIn("unset DISCARD_RUN_ID", command)
                 finally:
                     for path in files:
                         path.unlink(missing_ok=True)
+
+    def test_a_failed_run_can_be_discarded_wherever_runs_are_kept(self):
+        for script in self.SCRIPTS:
+            with self.subTest(script=script):
+                files = self.run_dialog(script, TEST_DISCARD="1750000000000000000")
+                command = files[0].read_text()
+                # AWS runs clean up after themselves, so its dialog never asks.
+                self.assertEqual("export DISCARD_RUN_ID='1750000000000000000'" in command,
+                                 script != "migrate-aws-dialog.sh")
+                self.assertEqual("unset DISCARD_RUN_ID" in command,
+                                 script == "migrate-aws-dialog.sh")
+                files[0].unlink()
 
     def test_cancel_on_yesno_stops_before_command_generation(self):
         files = self.run_dialog("migrate-aws-dialog.sh", TEST_CANCEL="1")

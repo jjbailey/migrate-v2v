@@ -214,7 +214,7 @@ def install_archive(archive, target_dir, temporary):
     lib64 = staged_dir / "lib64"
     # Compare resolved paths so "lib", "./lib", and similar spellings all count.
     if lib64.is_symlink() and lib64.resolve() == (staged_dir / "lib").resolve():
-        # Kits from 0.7.6 on ship lib64 -> lib themselves.
+        # Kits from 0.7.7 on ship lib64 -> lib themselves.
         if not (lib64 / "libvixDiskLib.so.8").is_file():
             raise SystemExit("OpenVDDK archive's lib64 link does not reach libvixDiskLib.so.8.")
     else:

@@ -81,9 +81,10 @@ elif args[:4] == ["compute", "migration", "image-imports", "delete"]:
     state["import"] = None
     save()
 elif args[:4] == ["compute", "migration", "image-imports", "create"]:
-    # A fresh import that succeeds.
-    state["import"] = "SUCCEEDED"
-    state["image"] = "READY"
+    # A fresh import that succeeds, unless the test makes it fail.
+    failed = state.pop("fail_import", False)
+    state["import"] = "FAILED" if failed else "SUCCEEDED"
+    state["image"] = None if failed else "READY"
     save()
 elif args[:2] == ["storage", "ls"]:
     if not state.get("staged"):
@@ -141,7 +142,7 @@ class GcpImportResumeTests(unittest.TestCase):
             (self.run_dir / f"{IMAGE}.imported").write_text("SUCCEEDED\n")
         return self.play_import(resume, indexes=(1,))
 
-    def play_import(self, resume, indexes):
+    def play_import(self, resume, indexes, **overrides):
         playbook = self.tmp / "play.yml"
         playbook.write_text(yaml.safe_dump([{
             "hosts": "localhost", "connection": "local", "gather_facts": False,
@@ -170,6 +171,8 @@ class GcpImportResumeTests(unittest.TestCase):
                 "gcp_delete_poll_delay": 0,
                 "gcp_image_lookup_retries": 2,
                 "gcp_image_lookup_delay": 0,
+                "migration_run_id": "123",
+                **overrides,
             },
             "tasks": [
                 {"ansible.builtin.include_tasks": str(IMPORT_TASKS)},
@@ -265,6 +268,26 @@ class GcpImportResumeTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("already exists", result.stdout)
         self.assertFalse(self.called(calls, "compute images delete"), calls)
+
+    def test_failed_import_says_how_to_resume_this_run(self):
+        self.state_file.write_text(json.dumps({"1": {"fail_import": True}}))
+        failed, _, _ = self.play_import(resume=False, indexes=(1,))
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("-e resume_run_id=123", " ".join(failed.stdout.split()))
+
+        # The advice works: the resume clears the failed import and succeeds.
+        result, calls, outcome = self.play_import(resume=True, indexes=(1,))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(outcome["images"], [IMAGE])
+        self.assertTrue(self.called(calls, "compute migration image-imports delete", IMAGE), calls)
+
+    def test_failed_import_of_a_discarded_run_does_not_offer_a_resume(self):
+        self.state_file.write_text(json.dumps({"1": {"fail_import": True}}))
+        failed, _, _ = self.play_import(resume=False, indexes=(1,),
+                                        discard_failed_artifacts="true")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("This run is being discarded", " ".join(failed.stdout.split()))
+        self.assertNotIn("resume_run_id", failed.stdout)
 
     def test_import_starts_before_next_upload_and_is_reused_if_staging_fails(self):
         self.state_file.write_text(json.dumps({"1": {}, "2": {"fail_upload": True}}))

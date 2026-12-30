@@ -240,7 +240,7 @@
               - "{{ gcp_instance_name }}"
               - "--zone={{ gcp_zone }}"
               - "--project={{ gcp_project }}"
-              - "--format=json(name,metadata.items)"
+              - "--format=json(name,status,metadata.items)"
           environment: "{{ gcp_gcloud_env }}"
           register: gcp_instance_check
           changed_when: false
@@ -316,6 +316,62 @@
               Inspect it before retrying; choose another instance name or
               remove the stale instance.
           when: gcp_instance_check.rc == 0
+
+        # The default key is a project ssh-keys entry, not a named key pair a
+        # launch could fail on, so say when a Linux guest would get none. Only
+        # a warning: the image may have its own login.
+        - name: Read the project's SSH keys
+          ansible.builtin.command:
+            argv:
+              - gcloud
+              - compute
+              - project-info
+              - describe
+              - "--project={{ gcp_project }}"
+              - "--format=json(commonInstanceMetadata.items)"
+          environment: "{{ gcp_gcloud_env }}"
+          register: gcp_project_info
+          changed_when: false
+          failed_when: false
+          when:
+            - gcp_ssh_public_key_file | length == 0
+            - gcp_instance_check.rc != 0
+            - (gcp_source_guest_id | default('')) is not match('(?i)^win')
+
+        # cloud-init takes entries for 'cloudinit' or the image's default user;
+        # that user's name starts the guest ID (debian12_64Guest, rockylinux_64Guest).
+        - name: Warn when the instance would get no SSH key
+          vars:
+            gcp_guest: "{{ gcp_source_guest_id | default('', true) | lower }}"
+            gcp_usable_ssh_keys: >-
+              {%- set usable = [] -%}
+              {%- set info = gcp_project_info.stdout | default('{}', true) | from_json -%}
+              {%- set metadata = (info or {}).get('commonInstanceMetadata') or {} -%}
+              {%- for item in metadata.get('items') or [] if item.key == 'ssh-keys' -%}
+              {%-   for line in (item.value | default('', true)).splitlines() if ':' in line -%}
+              {%-     set user = line.split(':')[0] | trim -%}
+              {%-     if user == 'cloudinit'
+                         or (user in ['debian', 'ubuntu', 'fedora', 'rocky', 'almalinux', 'centos']
+                             and gcp_guest.startswith(user)) -%}
+              {%-       set _ = usable.append(user) -%}
+              {%-     endif -%}
+              {%-   endfor -%}
+              {%- endfor -%}
+              {{ usable }}
+          ansible.builtin.debug:
+            msg: >-
+              WARNING: {% if gcp_project_info.rc != 0 %}could not read the SSH keys of
+              project {{ gcp_project }}, so this launch cannot tell whether
+              {{ gcp_instance_name }} will accept one.{% else %}project {{ gcp_project }}
+              has no 'cloudinit:' entry in its ssh-keys metadata and no key file was
+              given, so {{ gcp_instance_name }} may not accept any SSH key.{% endif %}
+              Keys are applied at first boot only. Set GCP_SSH_KEY_FILE
+              (-e gcp_ssh_public_key_file=<file>.pub), or add a project key as
+              doc/providers/gcp.md describes, then delete the instance and launch again
+              if you cannot sign in.
+          when:
+            - gcp_project_info is not skipped
+            - gcp_project_info.rc != 0 or gcp_usable_ssh_keys | length == 0
 
         # The data disks are created with auto-delete=no, so a failed create
         # or attach would otherwise leave them behind. The rescue removes only
@@ -491,6 +547,27 @@
                   {{ ansible_failed_result.msg | default('see the error above') }}
                   {{ ansible_failed_result.stderr | default('') | trim }}
 
+        # Launching means a running instance, as on AWS (state: started), but an
+        # earlier launch's instance may since have been stopped or suspended.
+        - name: Start a reused GCP instance that is not running
+          vars:
+            gcp_reused_status: "{{ (gcp_instance_check.stdout | from_json).status | default('') }}"
+          ansible.builtin.command:
+            argv:
+              - gcloud
+              - compute
+              - instances
+              - "{{ 'resume' if gcp_reused_status in ['SUSPENDING', 'SUSPENDED'] else 'start' }}"
+              - "{{ gcp_instance_name }}"
+              - "--zone={{ gcp_zone }}"
+              - "--project={{ gcp_project }}"
+              - --quiet
+          environment: "{{ gcp_gcloud_env }}"
+          changed_when: true
+          when:
+            - gcp_instance_check.rc == 0
+            - gcp_reused_status in ['STOPPING', 'STOPPED', 'TERMINATED', 'SUSPENDING', 'SUSPENDED']
+
         - name: Describe the GCP instance
           ansible.builtin.command:
             argv:
@@ -537,7 +614,8 @@
               gcp_static_address: "{{ gcp_static_address }}"
               gcp_boot_image_name: "{{ gcp_boot_image_name }}"
               gcp_data_disk_names: "{{ gcp_data_disk_names }}"
-              status: "RUNNING"
+              source_migration_id: "{{ gcp_migration_id | default('', true) }}"
+              status: "{{ (gcp_instance_description.stdout | from_json).status | default('UNKNOWN') }}"
               launched_at: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
               guest_probe_status: "{{ guest_probe_status }}"
               guest_probe_port: "{{ guest_probe_port }}"

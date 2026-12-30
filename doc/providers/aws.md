@@ -62,12 +62,19 @@ The wrapper is `bin/launch-aws-instance.sh`; for a guided launch, use
 ## AWS Launch Networking
 
 AWS uses `assign_public_ip` on the EC2 network interface (enabled by default
-in the playbook). The launch dialog and web app also list unassociated VPC
+in the playbook). Set `AWS_NO_PUBLIC_IP=true`, or answer No to **Public IP** in
+the dialog or web form, to launch without a public address; it cannot be
+combined with an Elastic IP. The launch dialog and web app also list unassociated VPC
 Elastic IPs in the selected account and region. Selecting one passes its
 allocation ID as `AWS_ELASTIC_IP_ALLOCATION_ID`; the playbook disables the
 temporary automatic public address, revalidates that the Elastic IP is still
 available, and associates it after the instance starts. Leave the field blank
 for the original automatic-public-IP behavior.
+
+When the instance has a public address, the launch warns if one of its security
+groups admits SSH (RDP for a Windows guest) from `0.0.0.0/0`: the migrated guest
+keeps its source credentials. The warning needs `ec2:DescribeSecurityGroups`;
+without it the launch continues without checking.
 
 `bin/launch-aws-instance.sh` passes `AWS_KEY_NAME` as the EC2 key pair and
 defaults it to `cloud`, which must exist in the region. Set it to the key

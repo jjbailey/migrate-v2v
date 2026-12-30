@@ -24,6 +24,14 @@ wrapper_require_bool VALIDATE_CERTS "$VALIDATE_CERTS"
 wrapper_require_bool QUIESCE_SNAPSHOT "$QUIESCE_SNAPSHOT"
 wrapper_require_bool PREFLIGHT_ONLY "$PREFLIGHT_ONLY"
 
+# AWS runs do not resume and clean up after themselves, so there is no run to
+# discard, and they have no datastore-direct method to use a CA bundle. Refuse
+# both: a full new migration would start where a discard was meant.
+[ -z "${DISCARD_RUN_ID:-}" ] ||
+    wrapper_error "DISCARD_RUN_ID does not apply to AWS: a failed run cleans up after itself"
+[ -z "${VCENTER_CA_BUNDLE:-}" ] ||
+    wrapper_error "VCENTER_CA_BUNDLE applies only to datastore-direct runs; AWS migrations have no datastore-direct method"
+
 args=()
 [ -n "$VM_NAME" ] && args+=(-e "$(wrapper_var vm_name "$VM_NAME")")
 [ -n "$AWS_TARGET_PROJECT" ] && args+=(-e "$(wrapper_var aws_target_project "$AWS_TARGET_PROJECT")")

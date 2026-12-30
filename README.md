@@ -131,6 +131,10 @@ See [GCP SSH Access](doc/providers/gcp.md#gcp-ssh-access).
 
 See [OpenStack](doc/providers/openstack.md#openstack).
 
+#### Staging CentOS 7 Guests for OpenStack
+
+See [Staging CentOS 7 Guests for OpenStack](doc/providers/openstack.md#staging-centos-7-guests-for-openstack).
+
 #### OpenStack Migration
 
 See [OpenStack Migration](doc/providers/openstack.md#openstack-migration).
@@ -138,10 +142,6 @@ See [OpenStack Migration](doc/providers/openstack.md#openstack-migration).
 #### Datastore-Direct Migration to OpenStack
 
 See [Datastore-Direct Migration to OpenStack](doc/providers/openstack.md#datastore-direct-migration-to-openstack).
-
-#### Staging CentOS 7 Guests for OpenStack
-
-See [Staging CentOS 7 Guests for OpenStack](doc/providers/openstack.md#staging-centos-7-guests-for-openstack).
 
 #### OpenStack Launch
 

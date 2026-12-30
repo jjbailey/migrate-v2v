@@ -399,9 +399,13 @@ vault can set `GOVC_INSECURE` directly.
 The migration wrappers forward `VSPHERE_TARGET_VCENTER`. When set, the selected
 entry supplies the datacenter and `VCENTER_DATACENTER` is ignored; that variable
 is a legacy single-vCenter override. `VALIDATE_CERTS` is forwarded only when
-explicitly set. Catalog lookup and reconciliation currently ignore
-`source_vcenter_key`; match it manually if the same VM name exists in multiple
-vCenters.
+explicitly set.
+
+A launch stops when `VM_NAME` has completed migrations from more than one
+`source_vcenter_key`, instead of guessing which VM was meant. Name the run with
+`MIGRATION_ID=<clone-name>` (`-e migration_id=`); the `bin/lookup-migration-*.py`
+tools also accept `--source-vcenter-key`. Reconciliation checks cloud resource
+IDs and does not use the vCenter key.
 
 A shared dib7 vault can also contain these optional Content Library defaults;
 this repository does not read them:

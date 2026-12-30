@@ -288,7 +288,7 @@
         security_groups: "{{ aws.security_groups }}"
         key_name: "{{ launch_key_name if launch_key_name | length > 0 else omit }}"
         network_interfaces:
-          - assign_public_ip: "{{ assign_public_ip and (elastic_ip_allocation_id | length == 0) }}"
+          - assign_public_ip: "{{ (assign_public_ip | bool) and (elastic_ip_allocation_id | length == 0) }}"
         tags: "{{ {'MigratedFrom': vm_name, 'SourceImportTaskId': source_import_task_id} | combine(extra_tags) }}"
         region: "{{ aws_region }}"
         # Wait for EC2 system and instance status checks before recording the
@@ -314,6 +314,48 @@
           {{ selected_eip.addresses[0].public_ip
              if (elastic_ip_allocation_id | length > 0)
              else launch_result.instances[0].public_ip_address | default('', true) }}
+
+    # As the GCP launch does: Azure refuses this unless asked. Read from the
+    # instance, so it also covers the VPC default group and a reused instance.
+    - name: Read the security groups of an instance with a public address
+      amazon.aws.ec2_security_group_info:
+        filters:
+          group-id: >-
+            {{ launch_result.instances[0].security_groups | default([]) | map(attribute='group_id') | list }}
+        region: "{{ aws_region }}"
+      register: aws_launch_security_groups
+      # Only a warning depends on it.
+      failed_when: false
+      when:
+        - launch_public_ip | length > 0
+        - launch_result.instances[0].security_groups | default([]) | length > 0
+
+    - name: Warn when remote access to the public address is open to the internet
+      vars:
+        aws_access_windows: "{{ (source_guest_id | default('')) is match('(?i)^win') }}"
+        aws_access_port: "{{ 3389 if aws_access_windows | bool else 22 }}"
+        aws_open_groups: >-
+          {%- set open = [] -%}
+          {%- for group in aws_launch_security_groups.security_groups | default([]) -%}
+          {%-   for rule in group.ip_permissions | default([])
+                  if rule.ip_protocol | string in ['-1', 'tcp', '6']
+                  and '0.0.0.0/0' in (rule.ip_ranges | default([]) | map(attribute='cidr_ip') | list) -%}
+          {%-     if rule.ip_protocol | string == '-1'
+                     or (rule.from_port | default(0) | int) <= (aws_access_port | int) <= (rule.to_port | default(65535) | int) -%}
+          {%-       set _ = open.append(group.group_name ~ ' (' ~ group.group_id ~ ')') -%}
+          {%-     endif -%}
+          {%-   endfor -%}
+          {%- endfor -%}
+          {{ open | unique }}
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: {{ instance_name }} has public address {{ launch_public_ip }}, and
+          security group(s) {{ aws_open_groups | join(', ') }} allow
+          {{ 'RDP' if aws_access_windows | bool else 'SSH' }} from 0.0.0.0/0. The migrated guest keeps its source
+          credentials. Narrow those rules, or launch with AWS_NO_PUBLIC_IP=true
+          (-e assign_public_ip=false), if it should not be reachable from the
+          internet.
+      when: aws_open_groups | length > 0
 
     - name: Show the launched instance
       ansible.builtin.debug:

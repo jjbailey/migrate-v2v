@@ -42,7 +42,8 @@ from catalog_common import (CATALOG_FILES, DEFAULT_ARTIFACT_ROOT, PROJECT_FIELDS
                             catalog_record_images_may_exist, catalog_record_key,
                             catalog_record_removable, default_catalog_path,
                             find_removable_catalog_record, is_migration_history, read_optional_snapshot,
-                            read_snapshot, remove_catalog_record, timestamp_sort_key)
+                            normalize_azure_location, read_snapshot, remove_catalog_record,
+                            timestamp_sort_key)
 from image_inventory import check_deletable, image_key, inventory, set_retained  # noqa: E402
 from migration_run import RESUMABLE_TARGETS, read_run_state, run_state_path  # noqa: E402
 from vault_common import ansible_vault_bin, default_vault_path  # noqa: E402
@@ -53,6 +54,8 @@ ARTIFACT_ROOT = Path(os.environ.get("ARTIFACT_ROOT")
 STATE = Path(os.environ.get("WEB_STATE_DIR", str(ARTIFACT_ROOT / "web-state")))
 INPUT_DIR = Path(os.environ.get(
     "WEB_INPUT_DIR", str(ARTIFACT_ROOT / "web-inputs")))
+# The container has no ~/.ssh, so compose.yaml points this at WEB_INPUT_DIR.
+SSH_KEY_DIR = Path(os.environ.get("WEB_SSH_KEY_DIR") or "~/.ssh").expanduser()
 VAULT_DIR = default_vault_path("")
 CATALOG_DIR = default_catalog_path("")
 PASSFILE = Path(os.environ.get("VAULT_PASSWORD_FILE",
@@ -60,6 +63,7 @@ PASSFILE = Path(os.environ.get("VAULT_PASSWORD_FILE",
 USERS = STATE / "users.json"
 KEY = STATE / "session.key"
 DB = STATE / "jobs.sqlite3"
+SSH_KEY_FILE_FIELDS = ("AZURE_SSH_KEY_FILE", "GCP_SSH_KEY_FILE")
 MAX_BODY = 64 * 1024
 MAX_FIELD = 16 * 1024
 # bin/wrapper-common.sh refuses these in any value it passes to ansible-playbook
@@ -141,6 +145,26 @@ def verify_password(password, encoded):
         return False
 
 DUMMY_PASSWORD_HASH = password_hash(secrets.token_urlsafe(32))
+
+def checked_ssh_public_key(value):
+    """Resolve a public key name, with or without .pub, inside SSH_KEY_DIR.
+
+    Private keys live there too, so only a file whose real name ends in .pub
+    is ever accepted. A key named by a symlink (cloud -> cloud_ed25519.prod)
+    finds the .pub next to the link's target.
+    """
+    try:
+        path = SSH_KEY_DIR / (Path(value).expanduser() if value.startswith("~/") else value)
+        root = SSH_KEY_DIR.resolve(strict=True)
+        private = Path(str(path).removesuffix(".pub"))
+        for name in (Path(f"{private}.pub"), Path(f"{private.resolve()}.pub")):
+            key = name.resolve()
+            if (key.is_relative_to(root) and key.name.endswith(".pub")
+                    and key.is_file() and os.access(key, os.R_OK)):
+                return key
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None
 
 def checked_input_path(value, allow_missing=False, allow_directory=False):
     """Resolve an input path inside the operator-managed input area."""
@@ -506,14 +530,20 @@ def validate(mode, cloud, method, posted, *, catalog=None):
             allow_missing_virtio_default = (
                 name == "VIRTIO_WIN"
                 and posted.get("GUEST_CONVERT") == "true"
-                and Path(value) == INPUT_DIR / "virtio-win.iso"
+                and INPUT_DIR / value == INPUT_DIR / "virtio-win.iso"
             )
-            resolved = checked_input_path(
-                value,
-                allow_missing=allow_missing_virtio_default,
-                allow_directory=name == "VIRTIO_WIN",
-            )
-            if resolved is None:
+            if name in SSH_KEY_FILE_FIELDS:
+                resolved = checked_ssh_public_key(value)
+            else:
+                resolved = checked_input_path(
+                    str(INPUT_DIR / value),
+                    allow_missing=allow_missing_virtio_default,
+                    allow_directory=name == "VIRTIO_WIN",
+                )
+            if resolved is None and name in SSH_KEY_FILE_FIELDS:
+                errors.append(
+                    f"{meta.label} must name a readable .pub file in {SSH_KEY_DIR}.")
+            elif resolved is None:
                 if name == "VIRTIO_WIN":
                     errors.append(
                         f"{meta.label} must name a readable file or directory under {INPUT_DIR}, or the default virtio-win ISO path.")
@@ -560,6 +590,8 @@ def validate(mode, cloud, method, posted, *, catalog=None):
                 if picked and not set(picked).issubset({item[0] for item in available.get(name, [])}):
                     errors.append(
                         f"Refresh {F[name].label} choices for the selected network.")
+        if cloud == "aws" and values.get("AWS_NO_PUBLIC_IP") == "true":
+            values["AWS_ELASTIC_IP_ALLOCATION_ID"] = ""
         if cloud == "azure" and values.get("AZURE_NO_PUBLIC_IP") == "true":
             values["AZURE_SSH_SOURCE_PREFIX"] = ""
             values["AZURE_PUBLIC_IP_NAME"] = ""
@@ -797,11 +829,11 @@ def recovery_actions(row, resolved_runs=None):
         if ((run_dir / "artifact-manifest.json").is_file()
                 and (row["method"] == "vddk" or (run_dir / "export.ovf").is_file())):
             resume_id = known_id
-        if row["method"] == "vddk":
+        if row["cloud"] in RESUMABLE_TARGETS:
             discard_id = known_id
     if row["cloud"] in RESUMABLE_TARGETS and resume_id:
         actions["resume_run_id"] = resume_id
-    if row["method"] == "vddk" and row["cloud"] in ("azure", "openstack") and discard_id:
+    if row["cloud"] in RESUMABLE_TARGETS and discard_id:
         actions["discard_run_id"] = discard_id
     return actions
 
@@ -1372,12 +1404,13 @@ def form_html(mode, cloud, method, token, posted=None, errors=(), user=None, *, 
             if not posted.get("MIGRATION_ID") and options:
                 value = options[0][0]
         elif meta.kind == "boolean":
-            if name in ("AZURE_NO_PUBLIC_IP", "GCP_NO_ADDRESS"):
+            if name in ("AWS_NO_PUBLIC_IP", "AZURE_NO_PUBLIC_IP", "GCP_NO_ADDRESS"):
                 options = [("false", "Yes"), ("true", "No")]
             else:
                 options = [("true", "Yes"), ("false", "No")]
         elif meta.kind == "choice":
-            options = [(v, v or "Vault default") for v in meta.choices]
+            blank = "None" if name == "AZURE_LICENSE_TYPE" else "Vault default"
+            options = [(v, v or blank) for v in meta.choices]
         suggested = choices.get(name, [])
         if name == "AWS_ELASTIC_IP_ALLOCATION_ID" and suggested:
             options = [("", "Automatically assigned public IP"), *suggested]
@@ -1617,9 +1650,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/maintenance/images":
             return self.send(200, maintenance_images(user, csrf))
         if path == "/maintenance/images/print":
-            show_all = parse_qs(urlsplit(self.path).query).get(
-                "status", [""])[-1] == "all"
-            return self.send(200, maintenance_images_print(user, csrf, show_all))
+            query = parse_qs(urlsplit(self.path).query)
+            filters = {name: query.get(name, [""])[-1]
+                       for name in ("status", "provider", "vm_name", "project", "region")}
+            return self.send(200, maintenance_images_print(user, csrf, filters))
         image_match = re.fullmatch(
             r"/maintenance/images/([0-9a-f]{64})/delete", path)
         if image_match:
@@ -1723,6 +1757,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(401, page("Sign in", '<div class="alert">Invalid username or password.</div><a href="/login">Try again</a>'))
             with LOGIN_LOCK:
                 LOGIN_FAILURES.pop(failure_key, None)
+                # Uncount only this attempt for the address. Clearing them all
+                # would let one valid account reset the limit while guessing
+                # passwords for others.
+                ip_failures = LOGIN_FAILURES.get(ip_key, [])
+                if now in ip_failures:
+                    ip_failures.remove(now)
+                if not ip_failures:
+                    LOGIN_FAILURES.pop(ip_key, None)
             token = session_token(
                 name, stored, secrets.token_urlsafe(24), now + SESSION_AGE)
             return self.redirect("/", {"Set-Cookie": self.session_cookie(token)})
@@ -1856,7 +1898,8 @@ def maintenance_home(user, token):
 <a class="button" href="/maintenance/jobs">Manage job queue</a></article>
 <article class="maintenance-card panel"><div class="eyebrow">IMAGE INVENTORY</div><h2>Manage migration images</h2>
 <p>Review created images, protect sets you want to keep, and delete sets you no longer need.</p>
-<a class="button" href="/maintenance/images">Open image inventory</a></article>
+<a class="button" href="/maintenance/images">Open image inventory</a>
+<a class="back" href="/maintenance/images/print">List image catalog</a></article>
 </div>'''
     return page("Maintenance", body, user, token)
 
@@ -1933,7 +1976,7 @@ def maintenance_images(user, token, error=""):
     )
     body = f'''<div class="page-heading"><div><h1>Migration image inventory</h1>
 <p>Retain sets you want to protect. Deletion requires confirmation and runs through the job queue.</p></div>
-<div class="catalog-actions"><a class="back" href="/maintenance/images/print">Printable inventory</a>
+<div class="catalog-actions"><a class="back" href="/maintenance/images/print">List image catalog</a>
 <a class="back" href="/maintenance">← Maintenance</a></div></div>{warning}{table}'''
     return page("Migration image inventory", body, user, token)
 
@@ -1943,14 +1986,47 @@ def inventory_summary_fields(entry):
         fields.insert(1, ("Retained", "yes"))
     return fields
 
-def maintenance_images_print(user, token, show_all=False):
-    """Printable image inventory: the web counterpart of bin/list-image-catalog.py."""
+def maintenance_images_print(user, token, filters=None):
+    """Filterable, printable migration catalog; mirrors bin/list-image-catalog.py."""
+    filters = filters or {}
+    status_filter = filters.get("status") or "completed"
+    provider_filter = filters.get("provider", "")
+    vm_filter = filters.get("vm_name", "")
+    project_filter = filters.get("project", "")
+    region_filter = filters.get("region", "")
     catalog, error = load_catalog_document(
         "migration-catalog.json", "migrations")
     entries = catalog.get("migrations", []) if catalog else []
-    if not show_all:
-        entries = [entry for entry in entries if entry.get(
-            "status") == "completed"]
+    statuses = sorted({str(entry.get("status")) for entry in entries
+                       if entry.get("status")})
+    if status_filter != "all":
+        entries = [entry for entry in entries
+                   if entry.get("status") == status_filter]
+    if provider_filter:
+        entries = [entry for entry in entries
+                   if entry.get("target_platform") == provider_filter]
+    if vm_filter:
+        entries = [entry for entry in entries
+                   if entry.get("vm_name") == vm_filter]
+    if project_filter:
+        entries = [entry for entry in entries
+                   if project_filter in [str(entry[field])
+                                         for field in PROJECT_FIELDS.get(
+                                             entry.get("target_platform"), ())
+                                         if entry.get(field)]]
+    if region_filter:
+        filtered = []
+        for entry in entries:
+            cloud = entry.get("target_platform")
+            field = REGION_FIELD.get(cloud)
+            recorded = entry.get(field) if field else None
+            if cloud == "azure":
+                matched = normalize_azure_location(recorded) == normalize_azure_location(region_filter)
+            else:
+                matched = recorded == region_filter
+            if matched:
+                filtered.append(entry)
+        entries = filtered
     # Same order as list-image-catalog.py: by VM name, then newest migration first.
     entries = sorted(entries, key=lambda entry: timestamp_sort_key(
         entry.get("migrated_at")), reverse=True)
@@ -1960,12 +2036,44 @@ def maintenance_images_print(user, token, show_all=False):
         groups.setdefault(str(entry.get("target_platform")
                           or "unknown").lower(), []).append(entry)
 
-    scope = "all statuses" if show_all else "completed image sets"
-    meta = [f"{len(entries)} entries ({scope})"]
+    scope = "all statuses" if status_filter == "all" else f"{status_filter} image sets"
+    meta = [f"{len(entries)} entries ({esc(scope)})"]
+    active_filters = [("provider", provider_filter), ("vm_name", vm_filter),
+                      ("project", project_filter), ("region", region_filter)]
+    meta.extend(f"{name}={esc(value)}" for name, value in active_filters if value)
     if catalog and catalog.get("generated_at"):
         meta.append(f'catalog updated {esc(catalog["generated_at"])}')
     metadata = '<p class="catalog-meta">' + ' · '.join(meta) + '</p>'
     error_html = f'<div class="alert">Could not read catalog: {esc(error)}</div>' if error else ""
+
+    provider_options = []
+    for provider in (*CLOUDS, *sorted(
+            {str(entry.get("target_platform") or "unknown").lower()
+             for entry in (catalog.get("migrations", []) if catalog else [])
+             if str(entry.get("target_platform") or "unknown").lower() not in CLOUDS})):
+        label = cloud_name(provider) if provider in CLOUDS else provider.title()
+        selected = ' selected' if provider_filter == provider else ''
+        provider_options.append(
+            f'<option value="{esc(provider)}"{selected}>{esc(label)}</option>')
+    status_options = ['<option value="all"' +
+                      (' selected' if status_filter == "all" else '') +
+                      '>All statuses</option>']
+    for status in sorted(set(statuses) | {"completed"}):
+        selected = ' selected' if status_filter == status else ''
+        status_options.append(
+            f'<option value="{esc(status)}"{selected}>{esc(status.title())}</option>')
+    if status_filter != "all" and status_filter not in set(statuses) | {"completed"}:
+        status_options.append(
+            f'<option value="{esc(status_filter)}" selected>{esc(status_filter)}</option>')
+    filters_html = f'''<form class="catalog-filter panel no-print" method="get" action="/maintenance/images/print">
+<div class="catalog-filter-fields">
+<div class="field"><label for="catalog-status">Status</label><select id="catalog-status" name="status">{"".join(status_options)}</select></div>
+<div class="field"><label for="catalog-provider">Provider</label><select id="catalog-provider" name="provider"><option value="">All providers</option>{"".join(provider_options)}</select></div>
+<div class="field"><label for="catalog-vm">VM name</label><input id="catalog-vm" name="vm_name" value="{esc(vm_filter)}" placeholder="Exact source VM name"></div>
+<div class="field"><label for="catalog-project">Project/account</label><input id="catalog-project" name="project" value="{esc(project_filter)}" placeholder="Project name, key, or ID"></div>
+<div class="field"><label for="catalog-region">Region/location</label><input id="catalog-region" name="region" value="{esc(region_filter)}" placeholder="Exact region"></div>
+</div><div class="catalog-filter-actions"><button class="button" type="submit">Apply filters</button>
+<a class="back" href="/maintenance/images/print">Clear filters</a></div></form>'''
 
     ordered = list(
         CLOUDS) + sorted(provider for provider in groups if provider not in CLOUDS)
@@ -1982,15 +2090,14 @@ def maintenance_images_print(user, token, show_all=False):
         sections.append(
             '<div class="panel empty">No matching catalog entries.</div>')
 
-    toggle = ('<a class="back" href="/maintenance/images/print">Completed only</a>' if show_all
-              else '<a class="back" href="/maintenance/images/print?status=all">Include all statuses</a>')
-    body = f'''<div class="page-heading no-print"><div><div class="eyebrow">MAINTENANCE / IMAGES</div><h1>Printable image inventory</h1>
-<p>Migration image sets grouped by cloud provider. Use your browser’s Print command to print or save as PDF.</p></div>
-<div class="catalog-actions">{toggle}<a class="back" href="/maintenance/images">← Image inventory</a></div></div>
+    body = f'''<div class="page-heading no-print"><div><div class="eyebrow">MAINTENANCE / CATALOG</div><h1>Image catalog</h1>
+<p>List migration images by provider. Use your browser’s Print command to print or save as PDF.</p></div>
+<div class="catalog-actions"><a class="back" href="/maintenance/images">← Image inventory</a><a class="back" href="/maintenance/catalog">All catalog records</a></div></div>
+{filters_html}
 <div class="no-print">{metadata}</div>
-<div class="print-heading"><h1>Migration image inventory</h1>{metadata}</div>
+<div class="print-heading"><h1>Migration image catalog</h1>{metadata}</div>
 {error_html}{''.join(sections)}'''
-    return page("Print image inventory", body, user, token)
+    return page("Image catalog", body, user, token)
 
 def confirm_image_deletion(user, token, key, error=""):
     entry = inventory(migration_catalog_path()).get(key)
@@ -2085,7 +2192,7 @@ def maintenance_failed_jobs(user, token, error=""):
     body = f'''<div class="page-heading"><div><div class="eyebrow">MAINTENANCE / MIGRATION RECOVERY</div><h1>Manage failed jobs</h1>
 <p>Resume or discard retained runs when recovery is available. Review interrupted migrations without a recovery action before clearing their history.</p></div>
 <a class="back" href="/maintenance">← Maintenance</a></div>
-{notice}<div class="notice recovery-note">Retained Azure, GCP, and OpenStack migrations can resume. Datastore-direct Azure and OpenStack runs can also be discarded.</div>
+{notice}<div class="notice recovery-note">Retained Azure, GCP, and OpenStack migrations can be resumed or discarded. After discarding an interrupted standard migration, check vCenter for its snapshot and clone; the job output names them.</div>
 {table}'''
     return page("Manage failed jobs", body, user, token)
 
@@ -2324,7 +2431,7 @@ def maintenance_catalog(user, token, removed=False, error=""):
 
     body = f'''<div class="page-heading no-print"><div><div class="eyebrow">MAINTENANCE / CATALOG</div><h1>Catalog</h1>
 <p>Migration and launch records grouped by cloud provider. Use your browser’s Print command to print or save as PDF.</p></div>
-<div class="catalog-actions"><a class="back" href="/maintenance/catalog/raw">View raw JSON</a><a class="back" href="/maintenance">← Maintenance</a></div></div>
+<div class="catalog-actions"><a class="back" href="/maintenance/images/print">Image catalog</a><a class="back" href="/maintenance/catalog/raw">View raw JSON</a><a class="back" href="/maintenance">← Maintenance</a></div></div>
 <div class="catalog-meta no-print">{metadata}</div>
 <div class="print-heading"><h1>Migration and launch catalog</h1>{metadata}</div>
 {notice}{error_html}{''.join(sections)}'''

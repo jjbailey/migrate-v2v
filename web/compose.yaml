@@ -23,6 +23,8 @@ services:
       VAULT_PASSWORD_FILE: /run/secrets/migrate-v2v-vault-password
       WEB_STATE_DIR: /work/migrate-v2v/web-state
       WEB_INPUT_DIR: ${WEB_INPUT_DIR:-/work/migrate-v2v/web-inputs}
+      # The container has no ~/.ssh: put public keys with the other inputs.
+      WEB_SSH_KEY_DIR: ${WEB_SSH_KEY_DIR:-${WEB_INPUT_DIR:-/work/migrate-v2v/web-inputs}}
       WEB_SECURE_COOKIE: "true"
       # X-Forwarded-For counts only from these peers. The app port is not
       # published, so only Caddy (on the private compose network, whose

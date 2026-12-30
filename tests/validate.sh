@@ -335,19 +335,24 @@ echo "== Ansible collection versions =="
 if python3 - << 'PYTHON' ; then
 import re
 import subprocess
+from pathlib import Path
 
 import yaml
 
-requirements = yaml.safe_load(open("requirements.yml", encoding="utf-8"))
+# Each pin is a commit; the comment after it gives the collection and version.
+text = Path("requirements.yml").read_text(encoding="utf-8")
+entries = yaml.safe_load(text)["collections"]
+pins = re.findall(r"^    version: [0-9a-f]{40} # (\S+) (\S+)$", text, flags=re.MULTILINE)
+if len(pins) != len(entries) or any(entry.get("type") != "git" for entry in entries):
+    raise SystemExit("requirements.yml: every collection needs type: git and "
+                     "'version: <40-digit commit> # <collection> <version>'")
 result = subprocess.run(
     ["ansible-galaxy", "collection", "list"],
     check=True,
     capture_output=True,
     text=True,
 )
-for requirement in requirements.get("collections", []):
-    name = requirement["name"]
-    expected = str(requirement["version"])
+for name, expected in pins:
     versions = re.findall(
         rf"^{re.escape(name)}\s+(\S+)\s*$",
         result.stdout,

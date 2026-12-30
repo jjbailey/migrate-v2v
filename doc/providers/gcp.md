@@ -24,7 +24,7 @@ on Google's supported list because M2VM adapts the boot disk for Compute
 Engine. Image names embed the run ID and are truncated to Compute Engine's
 63-character limit. The staged VMDKs live at
 `gs://<gcs_bucket>/migrate-v2v/<run-id>/` and are deleted after success or
-retained for debugging after failure. Existing same-named images are replaced
+retained after failure until the run is resumed or discarded. Existing same-named images are replaced
 by default (`gcp_replace_existing_image=true`).
 
 Use `bin/migrate-gcp-vm.sh` or `bin/migrate-gcp-dialog.sh` as alternatives to
@@ -65,7 +65,8 @@ inherited key; `gcloud compute ssh` and the Console's temporary-key flow depend
 on that agent. A failed launch deletes the data disks it created (disks an
 earlier attempt left and this one reused are kept, so a retry can use them
 again). A launch retry reuses an instance only when its metadata identifies
-the same VM and migration and its disks come from the selected images. Launch
+the same VM and migration and its disks come from the selected images, and
+starts it if it was stopped or suspended. Launch
 accepts `gcp_disk_type` and network and tag options. The wrapper reads
 `GCP_TARGET_PROJECT`, `GCP_ZONE`, `GCP_MACHINE_TYPE`, `GCP_NETWORK` (default
 `default`), `GCP_SUBNETWORK`, `GCP_STATIC_ADDRESS`, and `GCP_TAGS_JSON`
@@ -117,6 +118,11 @@ only `cloudinit` or the image's own default user (`debian`, `ubuntu`) and
 for real usernames are honored only by `google-guest-agent`, which migrated
 images do not have. Where the image sets `disable_root: false`, cloud-init
 applies the key to both the image's default user and `root`.
+
+A Linux launch without a key file checks the project for a `cloudinit:` entry
+(or one for the image's default user) and prints a warning when there is none,
+or when it cannot read the project's metadata. The launch still goes ahead,
+because the image may have a login of its own.
 
 To add an extra key for a single launch, set `gcp_ssh_public_key_file`
 (wrapper: `GCP_SSH_KEY_FILE`) to a public key file. It is injected as instance

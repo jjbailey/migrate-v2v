@@ -12,7 +12,8 @@
 #   ssh_key_name  cloud key pair the instance was launched with, if any
 #   ssh_public_key_file  local .pub file the instance was given, if any
 #   launch_ssh_private_key  local private key path; empty omits -i. Unset, it
-#                           is ssh_public_key_file without .pub, else
+#                           is ssh_public_key_file without .pub (the
+#                           same name in ~/.ssh when that is not here), else
 #                           ~/.ssh/<ssh_key_name> or ~/.ssh/id_<ssh_key_name>
 #                           (the first that exists here, else the first),
 #                           else ~/.ssh/cloud
@@ -35,7 +36,10 @@
     ssh_derived_key: >-
       {%- set derived = namespace(key='~/.ssh/cloud') -%}
       {%- if ssh_pub_file | length > 0 -%}
-      {%- set derived.key = ssh_pub_file[:-4] if ssh_pub_file.endswith('.pub') else ssh_pub_file -%}
+      {%- set derived.key = ssh_pub_file | regex_replace('[.]pub$', '') -%}
+      {%- if not (ssh_pub_file.endswith('.pub') and (derived.key | expanduser) is file) -%}
+      {%- set derived.key = '~/.ssh/' ~ (derived.key | basename) -%}
+      {%- endif -%}
       {%- elif ssh_pair | length > 0 -%}
       {%- set derived.key = ssh_pair_keys[0] -%}
       {%- for candidate in ssh_pair_keys | reverse -%}

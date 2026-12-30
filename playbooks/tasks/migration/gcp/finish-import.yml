@@ -58,7 +58,11 @@
           M2VM image import for {{ gcp_disk.image }} ended with state
           '{{ gcp_import_job_state.stdout.strip() | default('UNKNOWN', true) }}'.
           Service-side detail: {{ gcp_import_job_diagnostics.stdout | default('none reported') }}
-          To retry, re-run the playbook; stale jobs will be cleaned up automatically.
+          {% if discard_failed_artifacts | default(false) | bool %}This run is being
+          discarded; correct the cause and start a new run.{% else %}Correct the
+          cause, then resume with -e resume_run_id={{ migration_run_id }}; the
+          resume imports this disk again. Starting a new run instead would
+          export the VM again.{% endif %}
       when: gcp_import_job_state.stdout.strip() != 'SUCCEEDED'
 
     # The import resource is deleted below, taking its job state with it. The

@@ -446,6 +446,37 @@
       loop_control:
         label: "{{ item.item }}"
 
+    # common/discard-outcome.yml reports these, and fails a cleanup-only
+    # discard that left any. Something already absent counts as neither.
+    - name: Record which GCP artifacts the discard removed
+      vars:
+        gcp_staging_label: "staging objects gs://{{ gcs_bucket | default('') }}/{{ gcs_prefix | default('') }}/"
+        gcp_gcs_ran: "{{ gcp_gcs_remove is defined and gcp_gcs_remove is not skipped }}"
+        gcp_image_results: "{{ gcp_image_remove.results | default([]) | rejectattr('skipped', 'defined') | list }}"
+        gcp_import_results: "{{ gcp_cleanup_import_delete.results | default([]) | selectattr('rc', 'defined') | list }}"
+      ansible.builtin.set_fact:
+        discard_removed_artifacts: >-
+          {{ discard_removed_artifacts | default([])
+             + ([gcp_staging_label] if (gcp_gcs_ran | bool and gcp_gcs_remove.rc | default(1) == 0) else [])
+             + (gcp_import_results | selectattr('rc', 'equalto', 0)
+                | map(attribute='item') | map('regex_replace', '^', 'image import ') | list)
+             + (gcp_image_results | rejectattr('failed')
+                | map(attribute='item') | map('regex_replace', '^', 'image ') | list) }}
+        discard_unremoved_artifacts: >-
+          {{ discard_unremoved_artifacts | default([])
+             + ([gcp_staging_label]
+                if (gcp_gcs_ran | bool and gcp_gcs_remove.rc | default(1) != 0
+                    and (gcp_gcs_remove.stderr | default('') | lower) is not search(gcp_absent_object_pattern))
+                else [])
+             + (gcp_import_results | rejectattr('rc', 'equalto', 0)
+                | rejectattr('stderr', 'search', '(?i)' ~ gcp_absent_resource_pattern)
+                | map(attribute='item') | map('regex_replace', '^', 'image import ') | list)
+             + (gcp_image_results | selectattr('failed')
+                | map(attribute='item') | map('regex_replace', '^', 'image ') | list)
+             + (gcp_cleanup_unstopped_imports | default([])
+                | map('regex_replace', '^', 'running image import ') | list) }}
+      when: *gcp_discard_lookup
+
     - name: Warn about images a still-running import may create
       ansible.builtin.debug:
         msg: >-

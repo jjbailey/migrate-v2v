@@ -7,10 +7,10 @@
 # exported, so they do not depend on any conversion still running locally.
 #
 # common/cleanup.yml imports this file for every target. The non-datastore-direct
-# Azure and OpenStack playbooks import it first, before the target cleanup waits
-# for background disk conversions (which can take hours), so an interrupted wait
-# cannot leave the clone and snapshot behind. vsphere_cleanup_done keeps the
-# later import from repeating it.
+# Azure, GCP and OpenStack playbooks import it first, before the target cleanup
+# waits for background disk conversions (which can take hours) or cancelled GCP
+# imports, so an interrupted wait cannot leave the clone and snapshot behind.
+# vsphere_cleanup_done keeps the later import from repeating it.
 
 - name: Delete the temporary clone VM
   community.vmware.vmware_guest:

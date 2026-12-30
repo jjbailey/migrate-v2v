@@ -72,12 +72,14 @@
     - openstack_image_prefix is defined
 
 # Without the image list the discard cannot know which earlier uploads are
-# left, so it must not report the run discarded (common/cleanup-vddk.yml).
+# left, so it must not report the run discarded (common/cleanup-vddk.yml), and
+# the shared cleanup keeps the run directory so the discard can rerun.
 - name: Count a failed image lookup against the discard
   ansible.builtin.set_fact:
     discard_unremoved_artifacts: >-
       {{ discard_unremoved_artifacts | default([])
          + ['images ' ~ openstack_image_prefix ~ '-disk-* (the Glance image list failed)'] }}
+    migration_discard_incomplete: true
   when:
     - cleanup_run_image_info is not skipped
     - cleanup_run_image_info is failed
@@ -87,8 +89,8 @@
     msg: >-
       Could not list Glance images in {{ openstack_region_name }}, so images
       earlier attempts uploaded as {{ openstack_image_prefix }}-disk-* were
-      not looked for. Check the OpenStack credentials and endpoint, then
-      rerun the discard.
+      not looked for; the run directory was kept. Check the OpenStack
+      credentials and endpoint, then rerun the discard.
   when:
     - cleanup_run_image_info is not skipped
     - cleanup_run_image_info is failed

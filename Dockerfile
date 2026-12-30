@@ -78,13 +78,14 @@ COPY --from=govc-builder /out/ /
 # and hash-checked; its header has the pip-compile command that regenerates it.
 COPY requirements-container-lock.txt requirements.yml /tmp/migrate-v2v/
 
+# git is only needed to fetch the Ansible collections, and is purged below.
 # Archive the sparse raw appliance and discard supermin's duplicate cache.
 RUN set -eux; \
   sed -i 's/^Components: main$/Components: main universe/' /etc/apt/sources.list.d/ubuntu.sources; \
   apt-get -S "${UBUNTU_SNAPSHOT}" update; \
   apt-get -S "${UBUNTU_SNAPSHOT}" install -y --no-install-recommends \
   build-essential nbdkit-plugin-dev pkg-config perl \
-  bash coreutils curl dialog findutils gawk gnupg grep groff \
+  bash coreutils curl dialog findutils gawk git gnupg grep groff \
   libguestfs-tools less linux-image-virtual nbdkit openssh-client openssl procps python3 \
   python3-venv qemu-utils rhsrvany sed tar unzip util-linux virt-v2v xz-utils; \
   curl -fsSLo /tmp/google-cloud-cli.tar.gz \
@@ -111,7 +112,7 @@ RUN set -eux; \
   /opt/venv/bin/python -m pip install --no-cache-dir --no-compile --require-hashes \
   -r /tmp/migrate-v2v/requirements-container-lock.txt; \
   mkdir -p /opt/ansible/collections; \
-  /opt/venv/bin/ansible-galaxy collection install \
+  /opt/venv/bin/ansible-galaxy collection install --no-deps \
   -p /opt/ansible/collections -r /tmp/migrate-v2v/requirements.yml; \
   mkdir -p /opt; \
   env -u LIBGUESTFS_PATH libguestfs-make-fixed-appliance /opt/libguestfs-appliance; \
@@ -123,7 +124,7 @@ RUN set -eux; \
   tar --sparse --create --xz --file /opt/libguestfs-appliance.tar.xz \
   -C /opt/libguestfs-appliance .; \
   rm -rf /opt/libguestfs-appliance /var/tmp/.guestfs-0; \
-  apt-get purge -y linux-image-virtual; \
+  apt-get purge -y git linux-image-virtual; \
   apt-get autoremove -y; \
   aws --version | grep -F "aws-cli/${AWS_CLI_VERSION}"; \
   gcloud version | grep -F "Google Cloud SDK ${GOOGLE_CLOUD_CLI_VERSION}"; \

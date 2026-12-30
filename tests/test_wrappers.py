@@ -172,6 +172,46 @@ class MigrateWrapperTests(WrapperTestCase):
         self.assertEqual(extra["discard_run_id"], "123")
         self.assertNotIn("vddk_ca_bundle", extra)
 
+    def test_standard_wrappers_refuse_datastore_direct_options(self):
+        for cloud in ("aws", "azure", "gcp", "openstack"):
+            with self.subTest(cloud=cloud):
+                result = self.run_wrapper(
+                    f"migrate-{cloud}-vm.sh",
+                    {"VM_NAME": "vm", "VCENTER_CA_BUNDLE": "/etc/ssl/ca.pem"},
+                    expect_success=False)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("VCENTER_CA_BUNDLE applies only to datastore-direct runs",
+                              result.stderr)
+                self.assertFalse(self.argv_file.exists())
+
+    def test_standard_wrappers_discard_a_failed_run(self):
+        for cloud in ("azure", "gcp", "openstack"):
+            with self.subTest(cloud=cloud):
+                self.run_wrapper(f"migrate-{cloud}-vm.sh",
+                                 {"VM_NAME": "vm", "DISCARD_RUN_ID": "123"})
+                self.assertEqual(self.extra_vars()["discard_run_id"], "123")
+                self.argv_file.unlink()
+                result = self.run_wrapper(
+                    f"migrate-{cloud}-vm.sh", {"VM_NAME": "vm", "DISCARD_RUN_ID": "true"},
+                    expect_success=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(self.argv_file.exists())
+
+    def test_aws_refuses_a_discard(self):
+        # Ignoring DISCARD_RUN_ID would start a new migration instead.
+        result = self.run_wrapper("migrate-aws-vm.sh", {"VM_NAME": "vm", "DISCARD_RUN_ID": "123"},
+                                  expect_success=False)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("DISCARD_RUN_ID does not apply to AWS", result.stderr)
+        self.assertFalse(self.argv_file.exists())
+
+    def test_standard_wrappers_accept_empty_datastore_direct_options(self):
+        for cloud in ("aws", "azure", "gcp", "openstack"):
+            with self.subTest(cloud=cloud):
+                self.run_wrapper(f"migrate-{cloud}-vm.sh", {
+                    "VM_NAME": "vm", "DISCARD_RUN_ID": "", "VCENTER_CA_BUNDLE": ""})
+                self.assertEqual(self.extra_vars()["vm_name"], "vm")
+
     def test_extra_args_follow_the_wrapper_vars(self):
         self.run_wrapper(
             "migrate-aws-vm.sh", {"VM_NAME": "vm"},
@@ -230,6 +270,17 @@ class LaunchWrapperTests(WrapperTestCase):
         self.assertEqual(extra["openstack_security_groups"], [])
         self.assertEqual(extra["openstack_security_group_ids"], ["1111", "2222"])
 
+    def test_openstack_empty_security_group_ids_keep_names(self):
+        # The web form posts "[]" when no UUIDs are picked.
+        for empty in ("", "[]", " [ ] "):
+            with self.subTest(empty=empty):
+                self.run_wrapper("launch-openstack-instance.sh", {
+                    "VM_NAME": "vm", "OS_SECURITY_GROUPS_JSON": '["ssh", "web"]',
+                    "OS_SECURITY_GROUP_IDS_JSON": empty})
+                extra = self.extra_vars()
+                self.assertEqual(extra["openstack_security_groups"], ["ssh", "web"])
+                self.assertNotIn("openstack_security_group_ids", extra)
+
     def test_openstack_nics_clear_network(self):
         nics = '[ {"net-id": "n1", "v4-fixed-ip": "10.0.0.5"} ]'
         self.run_wrapper("launch-openstack-instance.sh", {
@@ -266,6 +317,23 @@ class LaunchWrapperTests(WrapperTestCase):
         self.assertEqual(extra["key_name"], "cloud")
         self.assertEqual(extra["elastic_ip_allocation_id"], "eipalloc-0123456789abcdef0")
         self.assertNotIn("instance_type", extra)
+
+    def test_aws_public_ip_choice(self):
+        base = {"VM_NAME": "vm", "AWS_SUBNET_ID": "subnet-1"}
+        self.run_wrapper("launch-aws-instance.sh", {**base, "AWS_NO_PUBLIC_IP": "true"})
+        self.assertEqual(self.extra_vars()["assign_public_ip"], "false")
+        self.argv_file.unlink()
+        self.run_wrapper("launch-aws-instance.sh", {**base, "AWS_NO_PUBLIC_IP": "false"})
+        self.assertNotEqual(self.extra_vars().get("assign_public_ip"), "false")
+        self.argv_file.unlink()
+        result = self.run_wrapper(
+            "launch-aws-instance.sh",
+            {**base, "AWS_NO_PUBLIC_IP": "true",
+             "AWS_ELASTIC_IP_ALLOCATION_ID": "eipalloc-0123456789abcdef0"},
+            expect_success=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot be used", result.stderr)
+        self.assertFalse(self.argv_file.exists())
 
     def test_aws_empty_key_name_launches_without_a_key_pair(self):
         # The launch dialog's "No key pair" choice exports AWS_KEY_NAME=''.

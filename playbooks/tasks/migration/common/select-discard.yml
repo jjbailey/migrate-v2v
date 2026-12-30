@@ -1,0 +1,26 @@
+---
+# playbooks/tasks/migration/common/select-discard.yml
+# vim: set tabstop=2 shiftwidth=2 expandtab:
+
+# Turn -e discard_run_id=<id> into a cleanup-only resume of that run, for every
+# target that keeps a failed run (all but AWS). Nothing is exported or
+# imported; the cleanup removes what the run left behind, and
+# common/discard-outcome.yml says what it removed.
+
+- name: Refuse a discard combined with a resume
+  ansible.builtin.assert:
+    that: not (discard_run_id | length > 0 and resume_run_id | length > 0)
+    fail_msg: Pass either -e resume_run_id or -e discard_run_id, not both.
+
+- name: Turn a discard request into a cleanup-only resume of that run
+  ansible.builtin.set_fact:
+    resume_run_id: "{{ discard_run_id }}"
+    discard_failed_artifacts: true
+    migration_discard_only: true
+  when: discard_run_id | length > 0
+
+- name: Record that this is a normal run
+  ansible.builtin.set_fact:
+    migration_discard_only: false
+  when: discard_run_id | length == 0
+

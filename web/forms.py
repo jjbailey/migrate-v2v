@@ -40,17 +40,18 @@ F = {
     "OS_PROJECT_NAME": Field("OpenStack project"),
     "BACKEND": Field("VDDK transport", "choice", "auto", choices=("auto", "vddk", "curl")),
     "DISCARD_RUN_ID": Field("Failed run ID to discard", help="Digits only. This removes the failed run instead of migrating."),
-    "VCENTER_CA_BUNDLE": Field("vCenter CA bundle path", "path",
-                               help="Select an absolute file under WEB_INPUT_DIR."),
+    "VCENTER_CA_BUNDLE": Field("vCenter CA bundle file", "path",
+                               help="Name of a file in WEB_INPUT_DIR."),
     "COMPRESS": Field("Compress QCOW2 images", "boolean", "false"),
     "GUEST_CONVERT": Field("Convert guest for KVM", "boolean", "false", help="Required for Windows: installs the virtio drivers and removes VMware Tools with virt-v2v-in-place. A Windows migration without it stops before taking a snapshot. Linux guests usually do not need it."),
     "VIRTIO_WIN": Field("virtio-win ISO or directory", "path",
-                        help="Optional override. If blank, the stable ISO is downloaded to WEB_INPUT_DIR for Windows guest conversion."),
+                        help="Optional override: a name in WEB_INPUT_DIR. If blank, the stable ISO is downloaded to WEB_INPUT_DIR for Windows guest conversion."),
     "INSTANCE_NAME": Field("Instance name", help="Blank derives the name from the source VM."),
     "AWS_SUBNET_ID": Field("Subnet ID", required=True),
     "AWS_SECURITY_GROUPS_JSON": Field("Security groups", "json", "[]", help="JSON array of names or IDs; [] uses the VPC default."),
     "AWS_INSTANCE_TYPE": Field("Instance type", default="t3.medium"),
     "AWS_KEY_NAME": Field("EC2 key pair name", default="cloud", help="Given to a Linux guest for SSH. Not given to a Windows guest, which keeps its own accounts: sign in over RDP with one of those."),
+    "AWS_NO_PUBLIC_IP": Field("Public IP", "boolean", "false"),
     "AWS_ELASTIC_IP_ALLOCATION_ID": Field(
         "Elastic IP address",
         help="Optional unassociated Elastic IP. Leave blank to use an automatically assigned public IP."),
@@ -64,10 +65,13 @@ F = {
         "Existing static Public IP",
         help="Optional unused static Standard IPv4 resource. Leave blank to create a new Public IP for this VM."),
     "AZURE_SSH_SOURCE_PREFIX": Field("Allow SSH (Windows: RDP) from", help="Required for a public IP. Enter a CIDR or service tag; * explicitly allows SSH from anywhere. Used only if the launch creates the network security group; an existing one keeps its own rules. For a Windows guest it also admits RDP, even into an existing group that has no RDP rule."),
+    "AZURE_RDP_SOURCE_PREFIX": Field("Allow RDP from (Windows only)", help="Optional. Blank uses the SSH source. Enter a CIDR or service tag; * explicitly allows RDP from anywhere."),
+    "AZURE_LICENSE_TYPE": Field("Windows license you own", "choice", choices=("", "Windows_Server", "Windows_Client"),
+                                help="Azure Hybrid Benefit (Windows_Server) or multitenant hosting rights (Windows_Client). Leave at None for a Linux guest."),
     "AZURE_ADMIN_USERNAME": Field("Admin username", default="azureuser", required=True, help="The user cloud-init creates in a Linux guest. Ignored for Windows: the guest keeps its own accounts, so sign in with one of those."),
     "AZURE_SSH_KEY_NAME": Field("Azure SSH key resource", default="cloud", required=True),
-    "AZURE_SSH_KEY_FILE": Field("SSH public key file", "path",
-                                help="Select an absolute file under WEB_INPUT_DIR."),
+    "AZURE_SSH_KEY_FILE": Field("SSH public key file (optional)", "path",
+                                help="Blank uses the Azure SSH key resource above; a file replaces it for this launch. Name of a public key in the controller's ~/.ssh (WEB_SSH_KEY_DIR), such as id_ed25519; .pub may be left out."),
     "GCP_ZONE": Field("Zone", default="us-central1-a", required=True),
     "GCP_MACHINE_TYPE": Field("Machine type", default="e2-standard-2", required=True),
     "GCP_NETWORK": Field("Network", default="default", required=True),
@@ -78,8 +82,8 @@ F = {
         "Static external IP address",
         help="Optional unused regional static address. Leave blank to use an automatically assigned external IP."),
     "GCP_SSH_USER": Field("SSH metadata user", default="cloudinit"),
-    "GCP_SSH_KEY_FILE": Field("SSH public key file", "path",
-                              help="Select an absolute file under WEB_INPUT_DIR."),
+    "GCP_SSH_KEY_FILE": Field("SSH public key file (optional)", "path",
+                              help="Blank uses the keys in the GCP project's ssh-keys metadata; a file adds one for this launch. Name of a public key in the controller's ~/.ssh (WEB_SSH_KEY_DIR), such as id_ed25519; .pub may be left out."),
     "OS_FLAVOR": Field("Flavor", default="s1-8", required=True),
     "OS_KEY_NAME": Field("SSH key pair", default="cloud",
                          help="Leave blank to omit keypair injection; the image or user-data must provide guest access."),
@@ -95,8 +99,8 @@ F = {
     "OS_CONFIG_DRIVE": Field("Attach config drive", "boolean", "false"),
     "OS_USER_DATA": Field("Inline cloud-init user data", "textarea",
                           help="Kept with the job record until the job is cleared; do not put secrets here."),
-    "OS_USER_DATA_FILE": Field("Cloud-init file path", "path",
-                               help="Select an absolute file under WEB_INPUT_DIR."),
+    "OS_USER_DATA_FILE": Field("Cloud-init file", "path",
+                               help="Name of a file in WEB_INPUT_DIR."),
 }
 
 def dialog_path(mode: str, cloud: str, method: str = "standard") -> Path:
@@ -124,8 +128,10 @@ def exported_fields(mode: str, cloud: str, method: str = "standard") -> tuple[st
         names.append(target.group(1))
         names = [n for n in names if n != "MIGRATE_TARGET_VAR"]
         if method != "vddk":
-            names = [n for n in names if n not in ("BACKEND", "DISCARD_RUN_ID", "VCENTER_CA_BUNDLE",
+            names = [n for n in names if n not in ("BACKEND", "VCENTER_CA_BUNDLE",
                                                    "COMPRESS", "GUEST_CONVERT", "VIRTIO_WIN", "REQUIRE_CBT")]
+            if cloud == "aws":  # a failed AWS run leaves nothing to discard
+                names.remove("DISCARD_RUN_ID")
         elif cloud != "openstack":
             names = [n for n in names if n not in (
                 "COMPRESS", "GUEST_CONVERT", "VIRTIO_WIN")]
