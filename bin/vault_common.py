@@ -55,7 +55,7 @@ def read_vault(vault):
             command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             text=True, check=False, timeout=VAULT_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
-        raise SystemExit(f"timed out decrypting {vault}")
+        raise SystemExit(f"timed out decrypting {vault}") from None
     if result.returncode != 0:
         raise SystemExit(f"could not decrypt {vault}")
     try:

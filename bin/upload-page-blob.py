@@ -112,11 +112,14 @@ def upload(client, path, workers, attempts, progress_seconds):
     client.create_page_blob(size)
 
     lock = threading.Lock()
+    abort = threading.Event()
     state = {"sent": 0, "skipped": 0, "done": 0, "last": time.monotonic()}
     started = time.monotonic()
     fd = os.open(path, os.O_RDONLY)
 
     def put(offset):
+        if abort.is_set():
+            return
         length = min(PAGE_CHUNK, size - offset)
         data = os.pread(fd, length, offset)
         if data == ZERO_CHUNK[:length]:
@@ -124,14 +127,18 @@ def upload(client, path, workers, attempts, progress_seconds):
                 state["skipped"] += 1
             return
         for attempt in range(1, attempts + 1):
+            if abort.is_set():
+                return
             try:
                 client.upload_page(data, offset=offset, length=length)
                 break
             except Exception as error:  # noqa: BLE001 - retried, then raised
                 if attempt == attempts:
+                    abort.set()
                     raise RuntimeError(
                         f"page write at offset {offset} failed {attempts} times: {error}") from error
-                time.sleep(min(60, 2 ** attempt))
+                if abort.wait(min(60, 2 ** attempt)):
+                    return
         with lock:
             state["sent"] += length
             state["done"] = max(state["done"], offset + length)
@@ -147,15 +154,21 @@ def upload(client, path, workers, attempts, progress_seconds):
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
             # Bounded submission keeps memory to a few chunks per worker.
             pending = set()
-            for offset in chunk_offsets(fd, size):
-                pending.add(pool.submit(put, offset))
-                if len(pending) >= workers * 4:
-                    finished, pending = concurrent.futures.wait(
-                        pending, return_when=concurrent.futures.FIRST_COMPLETED)
-                    for future in finished:
-                        future.result()
-            for future in concurrent.futures.as_completed(pending):
-                future.result()
+            try:
+                for offset in chunk_offsets(fd, size):
+                    pending.add(pool.submit(put, offset))
+                    if len(pending) >= workers * 4:
+                        finished, pending = concurrent.futures.wait(
+                            pending, return_when=concurrent.futures.FIRST_COMPLETED)
+                        for future in finished:
+                            future.result()
+                for future in concurrent.futures.as_completed(pending):
+                    future.result()
+            except BaseException:
+                abort.set()
+                for future in pending:
+                    future.cancel()
+                raise
     finally:
         os.close(fd)
 

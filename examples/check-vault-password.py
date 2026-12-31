@@ -20,7 +20,6 @@ from pathlib import Path
 
 WRONG_PASSWORD = 3
 
-
 def password_fits(vault, password):
     """True or False, or None if the bytes are not an AES256 Ansible vault."""
     header, _, body = vault.partition(b"\n")
@@ -37,7 +36,6 @@ def password_fits(vault, password):
     keys = hashlib.pbkdf2_hmac("sha256", password, salt, 10000, 80)
     return hmac.compare_digest(
         hmac.new(keys[32:64], ciphertext, "sha256").digest(), digest)
-
 
 def main():
     if len(sys.argv) != 2:
@@ -61,7 +59,6 @@ def main():
     elif not fits:
         print("WARNING: vault password not checked: no encrypted vaults found", file=sys.stderr)
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

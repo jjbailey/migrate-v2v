@@ -189,10 +189,15 @@ export VAULT_PASSWORD_FILE=$VAULT_PASS_FILE
 tries=1
 [[ ! -t 0 ]] || tries=3
 echo "Choose a password for the web user 'operator': at least 12 characters, typed twice."
-until "$VENV_DIR/bin/python" web/app.py user add operator ; do
+while true ; do
+    rc=0
+    "$VENV_DIR/bin/python" web/app.py user add operator || rc=$?
+    [ "$rc" -ne 0 ] || break
     tries=$((tries - 1))
-    [[ $tries -gt 0 ]] ||
+    # 1 is the app refusing the password; anything else (130 is Ctrl-C) is not.
+    if [[ $rc -ne 1 || $tries -le 0 ]] ; then
         die "the operator account was not added, so the web server was not installed; rerun with FORCE=1 (what is installed so far is reused)"
+    fi
     echo "Try again." >&2
 done
 

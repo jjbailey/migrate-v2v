@@ -23,7 +23,6 @@ $ANSIBLE_VAULT;1.1;AES256
 3763
 """
 
-
 class CheckVaultPasswordTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -69,7 +68,6 @@ class CheckVaultPasswordTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn("gcp.yml", result.stderr)
         self.assertNotIn("aws.yml", result.stderr)
-
 
 if __name__ == "__main__":
     unittest.main()

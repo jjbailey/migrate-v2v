@@ -693,6 +693,7 @@
           loop_control:
             label: "NIC {{ item }}"
           register: openstack_requested_port_results
+          no_log: true
           when: >-
             (openstack_preserve_mac | bool) or (os.fixed_ips | length > 0)
 
@@ -793,6 +794,7 @@
             - item.port is defined
           register: openstack_failed_port_removal
           ignore_errors: true
+          no_log: true
 
         # A volume whose creation failed part way may exist without its ID
         # being returned, so it is removed by its (launch-unique) name.
@@ -813,6 +815,7 @@
             or (item.failed | default(false) | bool)
           register: openstack_failed_volume_removal
           ignore_errors: true
+          no_log: true
 
         - name: Report the launch failure
           vars:
