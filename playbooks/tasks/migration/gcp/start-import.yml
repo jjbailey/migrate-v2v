@@ -66,8 +66,10 @@
   delay: "{{ gcp_delete_poll_delay | int }}"
   changed_when: false
   failed_when: >-
-    gcp_deleted_import_check.rc != 0 and
-    (gcp_deleted_import_check.stderr | lower) is not search(gcp_absent_resource_pattern)
+    not (
+      gcp_deleted_import_check.rc != 0 and
+      (gcp_deleted_import_check.stderr | lower) is search(gcp_absent_resource_pattern)
+    )
   when: gcp_stale_import_check.rc == 0
 
 - name: Track the image this import will create

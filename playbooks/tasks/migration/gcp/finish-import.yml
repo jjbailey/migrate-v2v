@@ -27,7 +27,6 @@
       retries: "{{ gcp_import_poll_retries | int }}"
       delay: "{{ gcp_import_poll_delay | int }}"
       changed_when: false
-      failed_when: gcp_import_job_state.rc != 0
 
     - name: Collect M2VM import job diagnostics on a non-successful state
       ansible.builtin.command:
@@ -112,7 +111,6 @@
   delay: "{{ gcp_image_lookup_delay | int }}"
   until: gcp_image_selflink_raw.rc == 0 and gcp_image_selflink_raw.stdout.strip() != ''
   changed_when: false
-  failed_when: gcp_image_selflink_raw.rc != 0
 
 - name: Record the imported image
   ansible.builtin.set_fact:

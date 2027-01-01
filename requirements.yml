@@ -6,9 +6,10 @@
 # across collection releases; existing workflows are verified against these versions.
 # Only collections a shipped workflow actually uses are listed, so
 # tests/validate.sh requires exactly what this repository needs.
-# community.vmware 5.10.0 is intentionally retained with ansible-core 2.18.
-# The current 6.3.0 release requires ansible-core 2.19+ and its snapshot module
-# is deprecated, so upgrade that pair together after migrating to vmware.vmware.
+# community.vmware 5.10.0 is intentionally retained. It accepts ansible-core
+# 2.17 and newer, and a full Azure vddk migration succeeded with 2.21.7 on
+# 2026-12-31. The snapshot module is deprecated in the current 6.3.0 release, so
+# migrate to vmware.vmware before upgrading community.vmware.
 #
 # Collections come from their Git repositories, not from Ansible Galaxy, whose
 # servers were breached in December 2026. Each is pinned to a commit, because a

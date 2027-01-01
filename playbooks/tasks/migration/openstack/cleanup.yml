@@ -22,7 +22,8 @@
   loop_control:
     label: "disk {{ item.key }}"
   when: not (migration_succeeded | default(false) | bool)
-  failed_when: false
+  # A conversion that failed has ended; only one still running is a failure.
+  failed_when: not (openstack_convert_drain.finished | bool)
 
 # A failed datastore-direct run keeps its run directory for a resume, but not
 # its staged QCOW2 files: a resume streams every pending disk from the

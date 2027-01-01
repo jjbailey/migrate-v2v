@@ -25,7 +25,8 @@
   loop_control:
     label: "disk {{ item.key }}"
   when: not (migration_succeeded | default(false) | bool)
-  failed_when: false
+  # A conversion that failed has ended; only one still running is a failure.
+  failed_when: not (azure_convert_drain.finished | bool)
 
 # This attempt's lists miss what an earlier attempt of a resumed run created,
 # and a resume that fails early never builds them. A discard therefore finds

@@ -6,9 +6,9 @@
 # requirements.yml.
 #
 # Pinned to the versions the workflows are verified against, ansible-core
-# included (community.vmware 5.10.0 needs it to stay on 2.18; see
-# requirements.yml). Bump them together.
-ansible-core==2.18.18
+# included (see requirements.yml for how it pairs with community.vmware). Bump
+# them together.
+ansible-core==2.21.7
 PyYAML==6.0.2
 requests==2.34.2
 pyvmomi==8.0.3.0.1
