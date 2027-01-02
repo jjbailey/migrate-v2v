@@ -30,9 +30,6 @@ from test_vddk_resume import COMMON, MIGRATION, ROOT, ResumeTestCase  # noqa: E4
 AZURE = MIGRATION / "azure"
 IMAGE = "vm-migration-123"
 BLOBS = "migrate-v2v/123"
-RESOURCES = ("azure_rm_storageaccount_info", "azure_rm_storageaccount",
-             "azure_rm_storageblob", "azure_rm_storageblob_info", "azure_rm_image",
-             "azure_rm_image_info", "azure_rm_snapshot", "azure_rm_snapshot_info")
 
 PRELUDE = r'''#!/usr/bin/python
 import json, os

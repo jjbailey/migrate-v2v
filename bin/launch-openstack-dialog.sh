@@ -63,7 +63,12 @@ json_array_length()
 load_os_section_choices()
 {
     local project=$1 section=$2 kind=$3 current=${4:-} facts
-    facts=$(project_facts_json openstack-project-facts.py "$project" "$section") || return 1
+    if [ "$section" = "--networks" ] && [ "${OS_NETWORKS_FACTS_LOADED:-0}" = 1 ] ; then
+        [ -n "${OS_NETWORKS_FACTS_CACHE:-}" ] || return 1
+        facts=$OS_NETWORKS_FACTS_CACHE
+    else
+        facts=$(project_facts_json openstack-project-facts.py "$project" "$section") || return 1
+    fi
     python3 -c '
 import json, sys
 facts = json.load(sys.stdin)
@@ -86,7 +91,11 @@ for row in rows:
         detail = ", ".join([str(part) for part in
                              (row.get("access"), row.get("status"))
                              if part])
-        subs = str(row.get("subnets") or "").strip()
+        raw_subs = row.get("subnets")
+        if isinstance(raw_subs, list):
+            subs = ", ".join(str(s).strip() for s in raw_subs if str(s).strip())
+        else:
+            subs = str(raw_subs or "").strip()
         label = detail + (" - " + subs if detail and subs else subs or detail)
     else:
         label = ", ".join([str(part) for part in
@@ -394,12 +403,17 @@ while : ; do
     if [ "$NIC_COUNT" -gt 1 ] ; then
         # One network per NIC, in source device order ; the networks need not
         # match, and the source port group cannot be mapped automatically.
+        # Fetch the project's networks once instead of once per NIC.
+        OS_NETWORKS_FACTS_CACHE=$(project_facts_json openstack-project-facts.py "$PROJECT" --networks) || OS_NETWORKS_FACTS_CACHE=""
+        OS_NETWORKS_FACTS_LOADED=1
         NETWORK=""
         nic_networks=()
         for nic_index in "${!NIC_MACS[@]}" ; do
             nic_net=$(pick_os_value "Which network should NIC $((nic_index + 1)) of ${NIC_COUNT} attach to?\n(Source MAC ${NIC_MACS[nic_index]})" "$PROJECT" "--networks" "networks" "${NIC_NETWORKS_PREV[nic_index]:-}" "Ext-Net" "OpenStack network name for NIC $((nic_index + 1)):") || abort
             nic_networks+=("$nic_net")
         done
+        OS_NETWORKS_FACTS_LOADED=0
+        OS_NETWORKS_FACTS_CACHE=""
         NIC_NETWORKS_PREV=("${nic_networks[@]}")
     else
         NETWORK=$(pick_os_value "Which network should the instance attach to?" "$PROJECT" "--networks" "networks" "${OS_NETWORK:-${NETWORK:-}}" "Ext-Net" "OpenStack network name:") || abort

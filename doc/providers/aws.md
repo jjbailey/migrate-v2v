@@ -72,7 +72,7 @@ available, and associates it after the instance starts. Leave the field blank
 for the original automatic-public-IP behavior.
 
 When the instance has a public address, the launch warns if one of its security
-groups admits SSH (RDP for a Windows guest) from `0.0.0.0/0`: the migrated guest
+groups admits SSH (RDP for a Windows guest) from `0.0.0.0/0` or `::/0`: the migrated guest
 keeps its source credentials. The warning needs `ec2:DescribeSecurityGroups`;
 without it the launch continues without checking.
 

@@ -26,27 +26,49 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from vault_common import default_vault_path, read_vault  # noqa: E402
+from vault_common import default_vault_path, read_vault, select_vault_project  # noqa: E402
 
 from pyVim.connect import Disconnect, SmartConnect
 from pyVim.task import WaitForTask
 from pyVmomi import vim, vmodl
 
+def _find_by_name(content, container, obj_type, name):
+    """Find managed objects of obj_type named name under container in one SOAP query."""
+    view = content.viewManager.CreateContainerView(container, [obj_type], True)
+    try:
+        obj_spec = vmodl.query.PropertyCollector.ObjectSpec(
+            obj=view, skip=True,
+            selectSet=[vmodl.query.PropertyCollector.TraversalSpec(
+                name="traverseEntities", path="view", skip=False,
+                type=vim.view.ContainerView)])
+        prop_spec = vmodl.query.PropertyCollector.PropertySpec(
+            type=obj_type, all=False, pathSet=["name"])
+        filter_spec = vmodl.query.PropertyCollector.FilterSpec(
+            objectSet=[obj_spec], propSet=[prop_spec])
+        collector = content.propertyCollector
+        result = collector.RetrievePropertiesEx([filter_spec],
+                                                vmodl.query.PropertyCollector.RetrieveOptions())
+        matches = []
+        while result is not None:
+            for item in result.objects or []:
+                for prop in item.propSet or []:
+                    if prop.name == "name" and prop.val == name:
+                        matches.append(item.obj)
+            token = getattr(result, "token", None)
+            if not token:
+                break
+            result = collector.ContinueRetrievePropertiesEx(token)
+        return matches
+    finally:
+        view.Destroy()
+
 def find_vm(content, datacenter, name):
     """Return the one VM called name under the datacenter, or raise ValueError."""
     # Datacenters may sit inside folders, so search the whole inventory for them.
-    view = content.viewManager.CreateContainerView(content.rootFolder, [vim.Datacenter], True)
-    try:
-        datacenters = [dc for dc in view.view if dc.name == datacenter]
-    finally:
-        view.Destroy()
+    datacenters = _find_by_name(content, content.rootFolder, vim.Datacenter, datacenter)
     if len(datacenters) != 1:
         raise ValueError(f"expected exactly one datacenter named {datacenter!r}, found {len(datacenters)}")
-    view = content.viewManager.CreateContainerView(datacenters[0].vmFolder, [vim.VirtualMachine], True)
-    try:
-        matches = [vm for vm in view.view if vm.name == name]
-    finally:
-        view.Destroy()
+    matches = _find_by_name(content, datacenters[0].vmFolder, vim.VirtualMachine, name)
     if len(matches) != 1:
         raise ValueError(f"expected exactly one VM named {name!r} in {datacenter!r}, found {len(matches)}")
     return matches[0]
@@ -57,23 +79,20 @@ def vault_vcenter(vault, requested):
     Mirrors select-vcenter.yml. A vault that exists but will not decrypt
     stops the run rather than falling back to the environment.
     """
-    if not Path(vault).exists():
-        return None, None
-    data = read_vault(vault) or {}
-    projects = {str(key): value or {} for key, value in (
-        data.get("vsphere_projects") or {}).items()}
-    if requested:
-        for key, entry in projects.items():
-            if requested in {key, str(entry.get("vcenter_hostname", ""))}:
-                return key, entry
-        if requested == str(data.get("vcenter_hostname", "")):
-            return "legacy", data
-        return None, None
-    if str(data.get("vcenter_hostname", "") or "").strip():
-        return "legacy", data
-    if len(projects) == 1:
-        return next(iter(projects.items()))
-    return None, None
+    return select_vault_project(
+        vault, requested, "vsphere_projects", "vSphere vCenter",
+        ("vcenter_hostname",),
+        legacy_match=lambda data, _projects, req: (
+            ("legacy", data) if req == str(data.get("vcenter_hostname", "")) else None
+        ),
+        legacy_default=lambda data: (
+            ("legacy", data) if str(data.get("vcenter_hostname", "") or "").strip() else None
+        ),
+        missing_vault_returns_none=True,
+        missing_match_returns_none=True,
+        reader=read_vault,
+        exists=lambda path: Path(path).exists(),
+    )
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])

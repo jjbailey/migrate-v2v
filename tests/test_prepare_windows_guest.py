@@ -23,6 +23,9 @@ import os
 import shutil
 import sys
 
+with open(os.environ["TEST_CALLS"], "a") as calls:
+    calls.write(" ".join(sys.argv[1:]) + "\n")
+
 args = sys.argv[1:]
 if args[0] == "--merge":
     shutil.copy(args[-1], os.environ["TEST_MERGED"])
@@ -32,19 +35,18 @@ if args[0] == "--merge":
 key = args[-1]
 system = "HKEY_LOCAL_MACHINE\\SYSTEM\\ControlSet001"
 out = sys.stdout
-if key == "HKLM\\SYSTEM\\Select":
+if key == "HKLM\\SYSTEM":
     out.write("[HKEY_LOCAL_MACHINE\\SYSTEM\\Select]\r\n\"Current\"=dword:00000001\r\n\r\n")
-elif key.endswith("\\Terminal Server"):
-    merged = os.path.exists(os.environ["TEST_STATE"])
-    out.write("[%s\\Control\\Terminal Server]\r\n\"fDenyTSConnections\"=dword:%08x\r\n"
-              % (system, 0 if merged else 1))
-elif key.endswith("\\Services"):
     names = ["Svc%05d" % i for i in range(3000)]
     names += os.environ["TEST_SERVICES"].split(",")
     names += ["Wsvc%05d" % i for i in range(3000)]
     for name in sorted(filter(None, names), key=str.upper):
         out.write("[%s\\Services\\%s]\r\n\"Start\"=dword:00000003\r\n"
                   "\"Description\"=\"%s\"\r\n\r\n" % (system, name, "padding " * 40))
+elif key.endswith("\\Terminal Server"):
+    merged = os.path.exists(os.environ["TEST_STATE"])
+    out.write("[%s\\Control\\Terminal Server]\r\n\"fDenyTSConnections\"=dword:%08x\r\n"
+              % (system, 0 if merged else 1))
 else:
     raise SystemExit("unexpected key " + key)
 '''
@@ -62,16 +64,20 @@ class PrepareWindowsGuestTests(unittest.TestCase):
         self.disk = self.tmp / "disk.raw"
         self.disk.write_bytes(b"")
         self.merged = self.tmp / "merged.reg"
+        self.calls = self.tmp / "calls.log"
         self.env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}",
                     "TEST_MERGED": str(self.merged),
-                    "TEST_STATE": str(self.tmp / "state")}
+                    "TEST_STATE": str(self.tmp / "state"),
+                    "TEST_CALLS": str(self.calls)}
 
     def prepare(self, services):
+        self.calls.unlink(missing_ok=True)
         result = subprocess.run(
             ["bash", str(SCRIPT), str(self.disk), "raw"],
             env={**self.env, "TEST_SERVICES": ",".join(services)},
             text=True, capture_output=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(self.calls.read_text().splitlines()), 3)
         return result.stdout, self.merged.read_text()
 
     def test_vmware_services_in_a_large_export_are_disabled(self):

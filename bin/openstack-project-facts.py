@@ -44,32 +44,29 @@ import openstack
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from table_common import format_table  # noqa: E402
-from vault_common import default_vault_path, read_vault  # noqa: E402
+from vault_common import default_vault_path, read_vault, select_vault_project  # noqa: E402
+
+def _openstack_legacy_match(data, projects, requested):
+    legacy = data.get("openstack_auth")
+    if not projects and legacy and requested in {
+            str(legacy.get("project_name", "")), str(legacy.get("project_id", ""))}:
+        return str(legacy.get("project_name") or legacy["project_id"]), legacy
+    return None
+
+def _openstack_legacy_default(data):
+    legacy = data.get("openstack_auth")
+    if legacy:
+        return str(legacy.get("project_name", "")), legacy
+    return None
 
 def select_vault_auth(vault, requested):
-    data = read_vault(vault)
-    projects = {str(key): value or {} for key, value in (
-        data.get("openstack_projects") or {}).items()}
-    if requested:
-        for key, auth in projects.items():
-            if requested in {key, str(auth.get("project_name", "")), str(auth.get("project_id", ""))}:
-                return key, auth
-        legacy = data.get("openstack_auth")
-        if not projects and legacy and requested in {
-                str(legacy.get("project_name", "")), str(legacy.get("project_id", ""))}:
-            return str(legacy.get("project_name") or legacy["project_id"]), legacy
-        raise SystemExit(
-            f"OpenStack project '{requested}' matches no vault key, project_name, "
-            f"or project_id in {vault}. Available: {', '.join(projects) or '<none>'}"
-        )
-    if data.get("openstack_auth"):
-        auth = data["openstack_auth"]
-        return str(auth.get("project_name", "")), auth
-    if len(projects) == 1:
-        return next(iter(projects.items()))
-    raise SystemExit(
-        f"{vault} holds several projects; name one as the PROJECT argument "
-        f"({', '.join(projects) or '<none>'})"
+    return select_vault_project(
+        vault, requested, "openstack_projects", "OpenStack project",
+        ("project_name", "project_id"),
+        legacy_match=_openstack_legacy_match,
+        legacy_default=_openstack_legacy_default,
+        reader=read_vault,
+        exists=lambda path: Path(path).exists(),
     )
 
 def connect(args):
@@ -177,16 +174,25 @@ def flavor_granted(conn, flavor, project_id):
         return True
     return any(entry.get("tenant_id") == project_id for entry in access)
 
-def compute_headroom(conn, project_id):
+_UNSET = object()
+
+def fetch_compute_quota(conn, project_id):
+    """Fetch Nova quota usage once so flavors and quotas share the call."""
+    try:
+        return conn.compute.get_quota_set(project_id, usage=True)
+    except openstack.exceptions.SDKException as exc:
+        print(f"warning: compute quotas unavailable: {exc}", file=sys.stderr)
+        return None
+
+def compute_headroom(conn, project_id, quota=_UNSET):
     """Free instances, cores, and RAM (MB); None means unlimited.
 
     Returns None when the compute quota cannot be read, so flavors are
     listed without a fits answer rather than a wrong one.
     """
-    try:
-        quota = conn.compute.get_quota_set(project_id, usage=True)
-    except openstack.exceptions.SDKException as exc:
-        print(f"warning: compute quotas unavailable: {exc}", file=sys.stderr)
+    if quota is _UNSET:
+        quota = fetch_compute_quota(conn, project_id)
+    if quota is None:
         return None
     headroom = {}
     for resource in ("instances", "cores", "ram"):
@@ -203,8 +209,8 @@ def flavor_fits(flavor, headroom):
                for resource, needed in needs.items())
     return "yes" if fits else "no"
 
-def gather_flavors(conn, project_id):
-    headroom = compute_headroom(conn, project_id)
+def gather_flavors(conn, project_id, compute_quota=_UNSET):
+    headroom = compute_headroom(conn, project_id, quota=compute_quota)
     flavors = []
     # is_public=None lists private flavors too; for an admin that is every
     # private flavor, so each one is checked against its access list.
@@ -315,20 +321,18 @@ def quota_row(service, resource, used, limit, unit, warn_percent):
         "status": status,
     }
 
-def gather_quotas(conn, project_id, warn_percent):
+def gather_quotas(conn, project_id, warn_percent, compute_quota=_UNSET):
     """Used/limit for the resources a deployment consumes.
 
     Cinder's per-volume-type quotas are shown only when they set a real
     limit; unlimited ones are noise next to the overall volume totals.
     """
     rows = []
-    try:
-        quota = conn.compute.get_quota_set(project_id, usage=True)
+    quota = fetch_compute_quota(conn, project_id) if compute_quota is _UNSET else compute_quota
+    if quota is not None:
         for resource, unit in COMPUTE_QUOTAS:
             rows.append(quota_row("compute", resource, quota.usage.get(resource),
                                   getattr(quota, resource), unit, warn_percent))
-    except openstack.exceptions.SDKException as exc:
-        print(f"warning: compute quotas unavailable: {exc}", file=sys.stderr)
     try:
         quota = conn.block_storage.get_quota_set(project_id, usage=True)
         limits = quota.to_dict(computed=False)
@@ -412,10 +416,13 @@ def main():
 
     facts = {"project": {"name": project_name, "id": project_id,
                          "region": conn.config.get_region_name() or ""}}
+    compute_quota = _UNSET
+    if show_all or ("flavors" in only and "quotas" in only):
+        compute_quota = fetch_compute_quota(conn, project_id)
     if show_all:
         facts["images"] = gather_images(conn, project_id)
     if show_all or "flavors" in only:
-        facts["flavors"] = gather_flavors(conn, project_id)
+        facts["flavors"] = gather_flavors(conn, project_id, compute_quota=compute_quota)
     if show_all or "security_groups" in only:
         facts["security_groups"] = gather_security_groups(conn, project_id)
     if show_all or "networks" in only:
@@ -423,7 +430,8 @@ def main():
     if show_all or "keypairs" in only:
         facts["keypairs"] = gather_keypairs(conn)
     if show_all or "quotas" in only:
-        facts["quotas"] = gather_quotas(conn, project_id, args.warn_percent)
+        facts["quotas"] = gather_quotas(conn, project_id, args.warn_percent,
+                                        compute_quota=compute_quota)
 
     if args.json:
         json.dump(facts, sys.stdout, indent=2, default=str)

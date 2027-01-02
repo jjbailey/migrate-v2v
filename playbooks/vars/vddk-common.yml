@@ -1,0 +1,34 @@
+---
+# playbooks/vars/vddk-common.yml
+# vim: set tabstop=2 shiftwidth=2 expandtab:
+
+# Datastore-direct settings shared by migrate-azure-vm-vddk.yml and
+# migrate-openstack-vm-vddk.yml. The older openstack_vddk_<name> spelling of
+# each is still accepted.
+
+vddk_nbdkit_bin: "{{ openstack_vddk_nbdkit_bin | default('nbdkit') }}"
+# vddk_plugin_path in vars/paths.yml selects the custom plugin under artifact_root.
+# How disks are read: vddk (VixDiskLib through nbdkit's vddk plugin), curl
+# (flat files from vCenter's /folder endpoint), or auto (vddk when the
+# plugin and library load, else curl).
+vddk_backend: "{{ openstack_vddk_backend | default('auto') }}"
+# VixDiskLib directory holding lib64/libvixDiskLib.so.8; empty uses the
+# vddk plugin's built-in default.
+vddk_libdir: "{{ openstack_vddk_libdir | default(openvddk_install_dir, true) }}"
+# VixDiskLib transports to try, colon-separated.
+vddk_transports: "{{ openstack_vddk_transports | default('nbdssl') }}"
+# Concurrent OpenVDDK NFC sessions per disk over NBD/NBDSSL (1 to 16).
+# VMware's own VDDK ignores this OpenVDDK-specific setting.
+vddk_nbd_sessions: "{{ openstack_vddk_nbd_sessions | default(4) }}"
+# vCenter certificate SHA-1 thumbprint; empty reads it in preflight.
+vddk_thumbprint: "{{ openstack_vddk_thumbprint | default('') }}"
+# PEM file of the CA that issued the vCenter certificate, for a vCenter this
+# host does not already trust: curl gets it as cainfo=, and the thumbprint
+# check verifies against it. Empty uses the host's trust store.
+vddk_ca_bundle: "{{ openstack_vddk_ca_bundle | default('') }}"
+# A full copy of a snapshot does not need Changed Block Tracking. Set true
+# to insist on it (a baseline for future incremental runs).
+vddk_require_cbt: "{{ openstack_vddk_require_cbt | default(false) }}"
+# Read a local file instead of connecting to vCenter. Test use only.
+vddk_local: "{{ openstack_vddk_local | default(false) }}"
+

@@ -50,8 +50,8 @@ Use `bin/migrate-openstack-vm.sh` or the guided
 ```
 
 OpenStack converts the next disk while the current one uploads to Glance,
-which costs one extra staged QCOW2 in `migration_run_dir/disks` and hides the
-shorter of the two steps on every disk after the first.
+which costs one extra staged QCOW2 under `migration_run_dir/.conversion-attempt-*`
+and hides the shorter of the two steps on every disk after the first.
 `openstack_convert_args` (default `['-m', '16', '-W']`) tunes the qemu-img
 coroutine count, and `openstack_convert_async_timeout` bounds one conversion.
 The arguments can also be a string, for example

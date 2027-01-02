@@ -106,19 +106,21 @@ class HttpTests(unittest.TestCase):
         calls = []
         def query(cloud, project, *flags):
             calls.append(flags)
-            if flags == ("--subnets",):
-                return {"subnets": [{"id": "subnet-one", "state": "available", "name": "One"}]}
-            if flags == ("--keypairs",):
-                return {"keypairs": [{"name": "cloud"}]}
-            if flags == ("--elastic-ips", "--subnet", "subnet-one"):
-                return {"elastic_ips": [{
-                    "allocation_id": "eipalloc-one",
-                    "public_ip": "203.0.113.10",
-                    "name": "mail",
-                    "network_border_group": "us-west-2",
-                }]}
-            if flags == ("--subnet", "subnet-one"):
-                return {"security_groups": [{"id": "sg-one", "name": "default"}]}
+            if flags == ("--subnets", "--keypairs"):
+                return {
+                    "subnets": [{"id": "subnet-one", "state": "available", "name": "One"}],
+                    "keypairs": [{"name": "cloud"}],
+                }
+            if flags == ("--security-groups", "--elastic-ips", "--subnet", "subnet-one"):
+                return {
+                    "security_groups": [{"id": "sg-one", "name": "default"}],
+                    "elastic_ips": [{
+                        "allocation_id": "eipalloc-one",
+                        "public_ip": "203.0.113.10",
+                        "name": "mail",
+                        "network_border_group": "us-west-2",
+                    }],
+                }
             return None
         with patch.object(facts, "query", side_effect=query):
             choices, defaults, missing = facts.choices("aws", "site", {})
@@ -129,8 +131,10 @@ class HttpTests(unittest.TestCase):
             choices["AWS_ELASTIC_IP_ALLOCATION_ID"][0][1],
             "203.0.113.10 · mail, us-west-2",
         )
-        self.assertIn(("--subnet", "subnet-one"), calls)
-        self.assertIn(("--elastic-ips", "--subnet", "subnet-one"), calls)
+        self.assertEqual(calls, [
+            ("--subnets", "--keypairs"),
+            ("--security-groups", "--elastic-ips", "--subnet", "subnet-one"),
+        ])
         self.assertFalse(missing)
 
     def test_aws_elastic_ip_picker_displays_the_address(self):
@@ -159,15 +163,21 @@ class HttpTests(unittest.TestCase):
     def test_azure_form_suggests_vm_sizes_and_allows_manual_fallback(self):
         def query(cloud, project, *flags):
             self.assertEqual((cloud, project), ("azure", "site"))
+            if flags == ("--keypairs", "--vm-sizes", "--public-ips"):
+                return {
+                    "keypairs": [{"name": "cloud"}],
+                    "vm_sizes": [{"name": "Standard_D4s_v5", "vcpus": "4", "memory_gib": "16"}],
+                    "public_ips": [{
+                        "name": "operator-pip", "ip_address": "203.0.113.30",
+                        "sku": "Standard", "version": "IPv4",
+                    }],
+                }
             if flags == ("--keypairs",):
                 return {"keypairs": [{"name": "cloud"}]}
-            if flags == ("--vm-sizes",):
-                return {"vm_sizes": [{"name": "Standard_D4s_v5", "vcpus": "4", "memory_gib": "16"}]}
             if flags == ("--public-ips",):
-                return {"public_ips": [{
-                    "name": "operator-pip", "ip_address": "203.0.113.30",
-                    "sku": "Standard", "version": "IPv4",
-                }]}
+                return {"public_ips": []}
+            if flags == ("--vm-sizes",):
+                return None
             self.fail(f"Unexpected lookup {flags}")
 
         with patch.object(app, "targets", return_value=["site"]), \
@@ -186,7 +196,7 @@ class HttpTests(unittest.TestCase):
             self.assertIn('name="AZURE_VM_SIZE" type="text" value="Standard_D8s_v5"', form)
 
             lookup.side_effect = lambda cloud, project, *flags: (
-                query(cloud, project, *flags) if flags == ("--keypairs",)
+                {"keypairs": [{"name": "cloud"}]} if flags == ("--keypairs",)
                 else {"public_ips": []} if flags == ("--public-ips",) else None)
             fallback = app.form_html("launch", "azure", "standard", "token", posted=posted)
             self.assertNotIn('list="choices_AZURE_VM_SIZE"', fallback)
@@ -197,19 +207,20 @@ class HttpTests(unittest.TestCase):
         calls = []
         def query(cloud, project, *flags):
             calls.append(flags)
-            if flags == ("--zones",):
-                return {"zones": [{"name": "zone-a"}]}
-            if flags == ("--networks",):
-                return {"networks": [{"name": "private"}]}
-            if flags == ("--machine-types", "--zone", "zone-a"):
-                return {"machine_types": [{"name": "medium"}]}
-            if flags == ("--subnetworks", "--zone", "zone-a", "--network", "private"):
-                return {"subnetworks": [{"name": "subnet-a"}]}
-            if flags == ("--addresses", "--zone", "zone-a"):
-                return {"addresses": [{
-                    "name": "operator-address", "address": "203.0.113.20",
-                    "network_tier": "PREMIUM",
-                }]}
+            if flags == ("--zones", "--networks"):
+                return {
+                    "zones": [{"name": "zone-a"}],
+                    "networks": [{"name": "private"}],
+                }
+            if flags == ("--machine-types", "--subnetworks", "--addresses", "--zone", "zone-a", "--network", "private"):
+                return {
+                    "machine_types": [{"name": "medium"}],
+                    "subnetworks": [{"name": "subnet-a"}],
+                    "addresses": [{
+                        "name": "operator-address", "address": "203.0.113.20",
+                        "network_tier": "PREMIUM",
+                    }],
+                }
             return None
         with patch.object(facts, "query", side_effect=query):
             found, defaults, missing = facts.choices("gcp", "site", {"GCP_ZONE": "zone-a", "GCP_NETWORK": "private"})
@@ -220,6 +231,10 @@ class HttpTests(unittest.TestCase):
             "operator-address", "203.0.113.20 · operator-address, PREMIUM"))
         self.assertEqual(defaults["GCP_SUBNETWORK"], "subnet-a")
         self.assertNotIn("GCP_SUBNETWORK", cleared_defaults)
+        self.assertEqual(calls[:2], [
+            ("--zones", "--networks"),
+            ("--machine-types", "--subnetworks", "--addresses", "--zone", "zone-a", "--network", "private"),
+        ])
         self.assertFalse(missing)
 
     def test_gcp_static_address_picker_displays_the_ip(self):
@@ -442,6 +457,30 @@ class HttpTests(unittest.TestCase):
                 handler.path = f"/jobs/{job_id}"
                 handler.do_GET()
                 self.assertIn("Migration is progressing", handler.wfile.getvalue().decode())
+
+    def test_validate_skips_launch_choices_without_group_checkboxes(self):
+        posted = {name: forms.F[name].default for name in forms.exported_fields("launch", "azure")}
+        posted.update(AZURE_TARGET_PROJECT="site", VM_NAME="vm1",
+                      AZURE_SSH_SOURCE_PREFIX="203.0.113.1/32")
+        with patch.object(app, "targets", return_value=["site"]), \
+             patch.object(app, "catalog_vms", return_value=["vm1"]), \
+             patch.object(app, "launch_choices") as lookup:
+            _, errors = app.validate("launch", "azure", "standard", posted)
+        self.assertFalse(errors)
+        lookup.assert_not_called()
+
+    def test_facts_query_forwards_artifact_root(self):
+        captured = {}
+        def fake_run(command, **kwargs):
+            captured["env"] = kwargs["env"]
+            return type("Completed", (), {"stdout": '{"subnets": []}'})()
+        facts.forget("aws", "site")
+        with patch.dict(os.environ, {"ARTIFACT_ROOT": "/custom/artifacts"}, clear=False), \
+             patch.object(facts.subprocess, "run", side_effect=fake_run):
+            data = facts.query("aws", "site", "--subnets")
+        self.assertEqual(data, {"subnets": []})
+        self.assertEqual(captured["env"].get("ARTIFACT_ROOT"), "/custom/artifacts")
+        facts.forget("aws", "site")
 
 if __name__ == "__main__":
     unittest.main()

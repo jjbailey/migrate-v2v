@@ -80,7 +80,8 @@ What each kind asks:
   Azure subscription, GCP project, or OpenStack project from the keys in the
   matching vault, then ask
   for the source VM name, an optional certificate-validation override
-  (`VALIDATE_CERTS`), and whether to quiesce the snapshot
+  (`VALIDATE_CERTS`), whether to run preflight checks only (`PREFLIGHT_ONLY`),
+  and whether to quiesce the snapshot
   (`QUIESCE_SNAPSHOT`). Without a selected vCenter they also ask for the legacy
   `VCENTER_DATACENTER` override. All but the AWS dialog ask whether to discard a
   failed run instead of migrating (`DISCARD_RUN_ID`). The datastore-direct dialogs
@@ -114,7 +115,8 @@ What each kind asks:
   Choosing **None** for OpenStack security groups passes an empty list.
 
 Target choices are read from the vault with `ansible-vault view`, using
-`VAULT_PASSWORD_FILE` or `~/.dib-vault-pass`. If the password file or
+`VAULT_PASSWORD_FILE`, `ANSIBLE_VAULT_PASSWORD_FILE` /
+`ANSIBLE_VAULT_IDENTITY_LIST`, or `~/.dib-vault-pass`. If the password file or
 `ansible-vault` is unavailable, the dialog falls back to typing the name;
 leave it blank to let the playbook auto-select a single-entry vault.
 
@@ -122,7 +124,8 @@ At the end the dialog offers three steps: review the generated command, save
 it (default `./migrate-<vm>.sh` or `./launch-<vm>.sh`), and run it now. The
 generated script is a short shell file of `export` lines followed by the
 wrapper's absolute path, so a saved copy can be run from any directory. An
-unsaved command is left in `${TMPDIR:-/tmp}`. Saving asks for another path
+unsaved command is kept in `${TMPDIR:-/tmp}` if you decline to run it or if
+the run exits non-zero, and removed after a successful run. Saving asks for another path
 if the file already exists. Cancelling at any prompt, or pressing Esc,
 exits with "Nothing was run."
 
@@ -152,8 +155,9 @@ objects. Azure removes its staged VHD blobs, because a resume uploads every
 disk it still needs again.
 
 The OVF descriptor, checksum file, and large VMDKs stay in the
-run-directory root; `disks/` contains only transient QCOW2 conversion
-files. Resume and cleanup use the complete run directory. A run directory
+run-directory root; standard OVF runs stage transient conversion files (VHDs
+for Azure, QCOW2s for OpenStack) under `.conversion-attempt-*` (datastore-direct
+runs still use `disks/`). Resume and cleanup use the complete run directory. A run directory
 you supply with `migration_run_dir` is never deleted by the playbook,
 even after success or `discard_failed_artifacts=true`; only the default
 `<root>/<target>/<vm>/<run-id>` directory is removed, so delete an override
@@ -667,8 +671,9 @@ The authenticated project ID must match `--project-id` (string-compared, so
 either form works), and it must have entries
 in the requested region; other projects' entries are out of scope and kept.
 API errors abort reconciliation; they are
-not treated as missing resources. A migration entry is removed when any
-recorded Glance image is missing. A deployment entry is removed when its
+not treated as missing resources. A migration entry is removed only when all
+of its recorded Glance images are missing (if only some are missing, the row
+is kept and a warning is printed). A deployment entry is removed when its
 server or any recorded data volume is missing. When the server is gone but
 pre-created network-identity ports from `openstack_port_ids` (or port-id
 entries in `openstack_nics`) still exist, the dry-run output lists those

@@ -238,9 +238,9 @@ gcp_projects:
 
 Select a project with `-e gcp_target_project=<key-or-project-id>`; the
 request matches an entry's key, its `gcp_project`, or an optional entry-level
-`project_id`. Keep each `gcp_projects` key equal to its `gcp_project`:
-`tests/check_vault_schema.py` (run by `tests/validate.sh`) rejects a key that
-differs, even though the playbooks accept it. A single-entry map is
+`project_id`. Keep each `gcp_projects` key equal to its `gcp_project`: both
+`tests/check_vault_schema.py` (run by `tests/validate.sh`) and the playbooks
+reject a key that differs. A single-entry map is
 auto-selected. A legacy flat mapping containing
 `gcp_project`, `gcs_bucket`, optional `gcp_import_location`, and
 `service_account_key` remains supported.

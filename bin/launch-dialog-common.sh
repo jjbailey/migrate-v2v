@@ -286,12 +286,6 @@ write_command()
     chmod +x "$file"
 }
 
-require_nonempty()
-{
-    local value=$1 message=$2
-    [ -n "$value" ] || bad "$message" || abort
-}
-
 tristate()
 {
     local title=$1 current=${2:-} picked

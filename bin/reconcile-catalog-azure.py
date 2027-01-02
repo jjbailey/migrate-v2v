@@ -21,9 +21,9 @@ from azure.mgmt.core.tools import parse_resource_id
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from catalog_common import (add_reconcile_args, keep_partly_missing_migration,
-                            read_reconciliation_catalogs, remove_deployment_entries,
-                            remove_migration_entries)
+from catalog_common import (add_reconcile_args, finish_reconciliation,
+                            keep_partly_missing_migration,
+                            read_reconciliation_catalogs)
 from vault_common import (default_vault_path, environment_source, match_project,
                           vault_projects)
 
@@ -124,6 +124,7 @@ def resource_ids(entry):
 def find_missing_resources(client, subscription, migration_catalog):
     """Completed Azure rows whose managed images or snapshots no longer exist."""
     stale = []
+    cache = {}
     for entry in migration_catalog["migrations"]:
         if entry.get("target_platform") != "azure" or entry.get("status") != "completed":
             continue
@@ -150,13 +151,18 @@ def find_missing_resources(client, subscription, migration_catalog):
             if str(parts.get("subscription", "")).lower() != subscription.lower():
                 raise ValueError(
                     f"{resource_id} is not in subscription {subscription}")
-            collection = (client.images if match.group(1).lower() == "images"
-                          else client.snapshots)
-            try:
-                collection.get(parts["resource_group"], parts["name"])
-            except ResourceNotFoundError as error:
-                if not is_gone(error):
-                    raise
+            kind = match.group(1).lower()
+            cache_key = (kind, parts["resource_group"].casefold(), parts["name"].casefold())
+            if cache_key not in cache:
+                collection = client.images if kind == "images" else client.snapshots
+                try:
+                    collection.get(parts["resource_group"], parts["name"])
+                    cache[cache_key] = True
+                except ResourceNotFoundError as error:
+                    if not is_gone(error):
+                        raise
+                    cache[cache_key] = False
+            if not cache[cache_key]:
                 missing.append(parts["name"])
         if missing and not keep_partly_missing_migration(
                 entry, missing, [parse_resource_id(value)["name"] for value in ids]):
@@ -166,6 +172,7 @@ def find_missing_resources(client, subscription, migration_catalog):
 def find_missing_deployments(client, subscription, deployment_catalog):
     """Live Azure deployment rows whose VM no longer exists."""
     stale = []
+    cache = {}
     for entry in deployment_catalog["deployments"]:
         if entry.get("target_platform") != "azure" or entry.get("status") == "retired":
             continue
@@ -176,11 +183,16 @@ def find_missing_deployments(client, subscription, deployment_catalog):
             raise ValueError(
                 f"Azure deployment for {entry.get('vm_name', '<unknown>')} "
                 "has no azure_vm_name or azure_resource_group")
-        try:
-            client.virtual_machines.get(group, vm_name)
-        except ResourceNotFoundError as error:
-            if not is_gone(error):
-                raise
+        cache_key = (group.casefold(), vm_name.casefold())
+        if cache_key not in cache:
+            try:
+                client.virtual_machines.get(group, vm_name)
+                cache[cache_key] = True
+            except ResourceNotFoundError as error:
+                if not is_gone(error):
+                    raise
+                cache[cache_key] = False
+        if not cache[cache_key]:
             stale.append((entry, vm_name))
     return stale
 
@@ -289,29 +301,18 @@ def main(argv=None):
             f"removing previously retired deployment "
             f"{entry.get('vm_name', '<unknown>')} {entry.get('azure_vm_name', '<unknown>')}")
 
-    stale_total = len(stale) + len(stale_deployments)
-    total = stale_total + len(retired) + len(retired_deployments)
-    if not total:
-        print("no stale Azure catalog entries found")
-        return 0
-    if args.dry_run:
-        print(f"{total} entries would be removed (--dry-run, catalogs not written)")
-        return 0
     scoped = candidate_count(migration_catalog, subscription, deployment_catalog)
-    if stale_total and scoped and stale_total * 2 > scoped and not args.force:
-        raise ValueError(
-            f"refusing to remove {stale_total} of {scoped} scoped entries; "
-            "inspect --dry-run and rerun with --force if this is intentional")
-    migration_changed = remove_migration_entries(
-        args.migration_catalog, stale, retired,
-        "azure", "clone_name", project_id=subscription)
-    deployment_changed = remove_deployment_entries(
-        args.deployment_catalog, stale_deployments, retired_deployments,
-        "azure", "azure_vm_name", project_id=subscription)
-    print(
-        f"removed {migration_changed} migration and "
-        f"{deployment_changed} deployment entries")
-    return 0
+    return finish_reconciliation(
+        args, "azure", "Azure",
+        stale_migrations=stale,
+        stale_deployments=stale_deployments,
+        retired_migrations=retired,
+        retired_deployments=retired_deployments,
+        scope_total=scoped,
+        migration_identity="clone_name",
+        deployment_identity="azure_vm_name",
+        project_id=subscription,
+    )
 
 if __name__ == "__main__":
     try:

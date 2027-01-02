@@ -181,8 +181,17 @@ class StreamTests(unittest.TestCase):
                       invocation["args"])
         self.assertIn(f"config={self.sockets}/config-0", invocation["args"])
         self.assertIn("transports=nbdssl", invocation["args"])
-        self.assertEqual(invocation["config"], 'OpenVDDK.nbd.sessions = "2"\n')
+        self.assertEqual(invocation["config"], 'OpenVDDK.nbd.sessions = "4"\n')
         self.assertEqual((self.sockets / "config-0").stat().st_mode & 0o777, 0o600)
+
+        override = self.convert(vddk_local=False,
+                                artifact_root=str(self.tmp / "custom artifacts"),
+                                vddk_backend_effective="vddk",
+                                vddk_nbd_sessions=8,
+                                vddk_nbdkit_bin=str(wrapper))
+        self.assertEqual(override["rc"], 0, override["stderr"])
+        self.assertEqual(json.loads(captured.read_text())["config"],
+                         'OpenVDDK.nbd.sessions = "8"\n')
 
     def test_converts_a_compressed_disk(self):
         (self.tmp / "disk.raw").write_bytes(b"\xab" * 1024 * 1024 + bytes(range(256)) * 4096)

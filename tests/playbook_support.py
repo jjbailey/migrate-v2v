@@ -10,9 +10,24 @@ starts ansible-playbook for real (not a stub on PATH) must use this decorator,
 or a fast run would not be fast.
 """
 
+import copy
 import os
 import shutil
 import unittest
+
+def task_named(tasks, name):
+    """Return a deep copy of the first task named name in tasks (searching blocks)."""
+    for task in tasks:
+        if task.get("name") == name:
+            return copy.deepcopy(task)
+        for section in ("block", "rescue", "always"):
+            nested = task.get(section)
+            if isinstance(nested, list):
+                try:
+                    return task_named(nested, name)
+                except LookupError:
+                    pass
+    raise LookupError(name)
 
 def needs_ansible_playbook(*tools):
     """Skip unless ansible-playbook and the other named tools are on PATH.

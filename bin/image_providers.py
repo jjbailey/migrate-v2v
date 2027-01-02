@@ -4,14 +4,16 @@
 
 """Delete cataloged image sets through their original destination accounts."""
 
+import functools
 import importlib.util
 import re
 from pathlib import Path
 from time import monotonic, sleep
 
-from catalog_common import parse_timestamp
+from catalog_common import normalize_azure_location, parse_timestamp
 from vault_common import default_vault_path, vault_projects
 
+@functools.lru_cache(maxsize=None)
 def facts_module(cloud):
     path = Path(__file__).with_name(f"{cloud}-project-facts.py")
     spec = importlib.util.spec_from_file_location(f"{cloud}_project_facts", path)
@@ -167,7 +169,7 @@ class AwsImages:
 class AzureImages:
     def __init__(self, client, entry, resources):
         self.client = client
-        self.location = "".join(entry["azure_location"].casefold().split())
+        self.location = normalize_azure_location(entry["azure_location"])
         self.run_id = str(entry.get("snapshot_name", "")).rsplit("-", 1)[-1]
         self.resources = resources
 
@@ -182,7 +184,7 @@ class AzureImages:
             if not azure_resource_missing(error):
                 raise
             return None
-        if ("".join(resource.location.casefold().split()) != self.location
+        if (normalize_azure_location(resource.location) != self.location
                 or str((resource.tags or {}).get("migration-run", "")) != self.run_id
                 or not self.run_id):
             raise ValueError(f"Azure resource {name} no longer matches the cataloged migration.")

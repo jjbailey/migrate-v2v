@@ -44,10 +44,13 @@ def read_vault(vault):
                          and Path(explicit).stat().st_size):
         raise SystemExit(
             f"VAULT_PASSWORD_FILE is missing, unreadable, or empty: {explicit}")
-    for passfile in (explicit, str(Path.home() / ".dib-vault-pass")):
-        if passfile and Path(passfile).is_file() and Path(passfile).stat().st_size:
-            command += ["--vault-password-file", passfile]
-            break
+    if explicit:
+        command += ["--vault-password-file", explicit]
+    elif not (os.environ.get("ANSIBLE_VAULT_PASSWORD_FILE")
+              or os.environ.get("ANSIBLE_VAULT_IDENTITY_LIST")):
+        default_pass = Path.home() / ".dib-vault-pass"
+        if default_pass.is_file() and default_pass.stat().st_size:
+            command += ["--vault-password-file", str(default_pass)]
     # Without a password file ansible-vault prompts on the terminal. stdin is
     # closed and the wait bounded so a non-interactive caller cannot hang.
     try:
@@ -102,6 +105,57 @@ def match_project(projects, wanted, fields):
         if {identity.lower() for identity in identities if identity} & wanted:
             return key, entry
     return None, None
+
+def select_vault_project(
+    vault, requested, map_name, label, fields, *,
+    legacy_match=None, legacy_default=None,
+    missing_vault_returns_none=False, missing_match_returns_none=False,
+    reader=None, exists=None,
+):
+    """Select one (key, entry) from <map_name> in vault, matching key or fields.
+
+    Honors an exact match before falling back to case-insensitive matching,
+    then optional legacy flat-layout callbacks. Used by the *-project-facts.py
+    scripts and enable-cbt.py so vault lookup, single-entry auto-selection, and
+    error messages stay consistent.
+    """
+    check_exists = exists or (lambda path: Path(path).exists())
+    if not check_exists(vault):
+        if missing_vault_returns_none:
+            return None, None
+        raise SystemExit(f"no vault at {vault}; use --vault or export credentials")
+    data = (reader or read_vault)(vault) or {}
+    projects = {str(key): value or {} for key, value in (
+        data.get(map_name) or {}).items()}
+    if requested:
+        for key, entry in projects.items():
+            if requested in {key} | {str(entry.get(field, "") or "") for field in fields}:
+                return key, entry
+        key, entry = match_project(projects, requested, fields)
+        if key is not None:
+            return key, entry
+        if legacy_match is not None:
+            legacy = legacy_match(data, projects, requested)
+            if legacy is not None:
+                return legacy
+        if missing_match_returns_none:
+            return None, None
+        raise SystemExit(
+            f"{label} '{requested}' matches no vault key or project identifier "
+            f"in {vault}. Available: {', '.join(projects) or '<none>'}"
+        )
+    if legacy_default is not None:
+        legacy = legacy_default(data)
+        if legacy is not None:
+            return legacy
+    if len(projects) == 1:
+        return next(iter(projects.items()))
+    if missing_match_returns_none:
+        return None, None
+    raise SystemExit(
+        f"{vault} holds {'no' if not projects else 'several'} projects; "
+        f"name one as the PROJECT argument ({', '.join(projects) or '<none>'})"
+    )
 
 def environment_source(label, vault):
     """Describe an environment credential source, noting a skipped vault."""

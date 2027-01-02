@@ -38,13 +38,26 @@
   when: not (vddk_local | bool)
   no_log: true
 
-- name: Configure two NFC sessions per disk for OpenVDDK
-  # nbdkit passes this file to VixDiskLib_InitEx. The new OpenVDDK build
-  # reads each NBD/NBDSSL disk over two sessions; VMware's library does not
-  # implement this OpenVDDK-specific key. Keep it out of the curl/file paths.
+- name: Validate OpenVDDK NFC session count
+  ansible.builtin.assert:
+    that:
+      - (vddk_nbd_sessions | default(4) | string) is match('^[0-9]+$')
+      - (vddk_nbd_sessions | default(4) | int) >= 1
+      - (vddk_nbd_sessions | default(4) | int) <= 16
+    fail_msg: >-
+      vddk_nbd_sessions must be an integer between 1 and 16 (got '{{ vddk_nbd_sessions | default('') }}').
+  when:
+    - not (vddk_local | bool)
+    - vddk_backend_effective == 'vddk'
+
+- name: Configure parallel NFC sessions per disk for OpenVDDK
+  # nbdkit passes this file to VixDiskLib_InitEx. OpenVDDK reads each
+  # NBD/NBDSSL disk over vddk_nbd_sessions concurrent NFC sessions (default 4);
+  # VMware's library ignores this OpenVDDK-specific key. Keep it out of the
+  # curl/file paths.
   ansible.builtin.copy:
     content: |
-      OpenVDDK.nbd.sessions = "2"
+      OpenVDDK.nbd.sessions = "{{ vddk_nbd_sessions | default(4) | int }}"
     dest: "{{ vddk_socket_dir }}/config-{{ vddk_convert_disk.index }}"
     mode: "0600"
   when:

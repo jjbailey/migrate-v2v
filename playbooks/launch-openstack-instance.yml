@@ -949,74 +949,17 @@
       when: openstack_region_name | length > 0
 
     - name: Record the OpenStack deployment in the catalog
-      block:
-        - name: Create a private temporary file for the catalog entry
-          ansible.builtin.tempfile:
-            state: file
-            prefix: .deployment-entry.
-            suffix: .json
-          register: catalog_entry_file
-
-        - name: Prepare OpenStack deployment catalog entry
-          ansible.builtin.copy:
-            content: "{{ openstack_deployment_entry | to_json }}"
-            dest: "{{ catalog_entry_file.path }}"
-            mode: "0600"
-
-        - name: Record the OpenStack deployment
-          ansible.builtin.command:
-            argv:
-              - python3
-              - "{{ playbook_dir }}/../bin/append-deployment-catalog.py"
-              - --catalog
-              - "{{ deployment_catalog_path }}"
-              - --entry
-              - "{{ catalog_entry_file.path }}"
-          changed_when: true
-
-      # The server is already running, so a failed catalog write must not
-      # pass silently: no catalog record means no launch/reconcile tooling
-      # knows the server, and only -v output showed its ID. Keep the entry
-      # where the operator can append it once the cause is fixed.
-      rescue:
-        - name: Keep the unrecorded deployment entry for a manual append
-          ansible.builtin.copy:
-            content: "{{ openstack_deployment_entry | to_json }}\n"
-            dest: "{{ artifact_root }}/openstack-deployment-entry-{{ launch_result.server.id }}.json"
-            mode: "0600"
-          register: openstack_unrecorded_entry
-          # ignore_errors, not failed_when: false, so the message below knows
-          # whether the file exists.
-          ignore_errors: true
-
-        - name: Fail with the running server that has no catalog record
-          ansible.builtin.fail:
-            msg: >-
-              Server '{{ instance_name }}' (ID {{ launch_result.server.id }}) is
-              running in project '{{ openstack_target_project_name }}', but it
-              could not be recorded in {{ deployment_catalog_path }}:
-              {{ ((ansible_failed_result.stderr | default('', true))
-                  or (ansible_failed_result.msg | default('')))
-                 | trim | truncate(500) }}.
-              Fix the cause, then record it with:
-              python3 {{ (playbook_dir ~ '/../bin/append-deployment-catalog.py') | realpath }} --catalog
-              '{{ deployment_catalog_path }}' --entry
-              {{ ("'" ~ artifact_root ~ '/openstack-deployment-entry-' ~ launch_result.server.id ~ ".json'")
-                 if (openstack_unrecorded_entry is succeeded)
-                 else ('<file holding this entry: ' ~ (openstack_deployment_entry | to_json) ~ '>') }}
-              - or delete the server if it is not wanted: openstack server
-              delete {{ launch_result.server.id }} (and its data volumes
-              {{ data_volume_ids | default([]) | join(', ') or 'none' }}).
-              Do not rerun the launch first: it would refuse the existing
-              server name.
-
-      always:
-        - name: Remove temporary deployment catalog entry
-          ansible.builtin.file:
-            path: "{{ catalog_entry_file.path }}"
-            state: absent
-          when: catalog_entry_file.path is defined
-          failed_when: false
+      ansible.builtin.include_tasks: tasks/append-deployment-catalog.yml
+      vars:
+        deployment_entry: "{{ openstack_deployment_entry }}"
+        deployment_platform: openstack
+        deployment_record_id: "{{ launch_result.server.id }}"
+        deployment_failure_hint: >-
+          Server '{{ instance_name }}' is running in project '{{ openstack_target_project_name }}'.
+          Or delete the server if it is not wanted: openstack server delete
+          {{ launch_result.server.id }} (and its data volumes
+          {{ data_volume_ids | default([]) | join(', ') or 'none' }}).
+          Do not rerun the launch first: it would refuse the existing server name.
 
     # Prefer a floating IP, then any fixed address.
     - name: Show how to log in

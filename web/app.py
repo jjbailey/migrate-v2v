@@ -213,36 +213,54 @@ def checked_input_path(value, allow_missing=False, allow_directory=False):
         return None
     return candidate
 
-def users():
-    return json.loads(USERS.read_text())
+_KEY_CACHE_LOCK = threading.Lock()
+_KEY_CACHE = None
 
-def save_users(entries):
-    fd, temp = tempfile.mkstemp(prefix=USERS.name + ".", dir=USERS.parent)
+def _write_private_json(path, data, *, sort_keys=False):
+    fd, temp = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w") as stream:
             fd = -1
-            json.dump(entries, stream, indent=2)
+            json.dump(data, stream, indent=2, sort_keys=sort_keys)
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temp, USERS)
+        os.replace(temp, path)
     finally:
         if fd >= 0:
             os.close(fd)
         if os.path.exists(temp):
             os.unlink(temp)
 
+def _read_key():
+    global _KEY_CACHE
+    info = KEY.stat()
+    signature = (str(KEY), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    with _KEY_CACHE_LOCK:
+        if _KEY_CACHE is not None and _KEY_CACHE[0] == signature:
+            return _KEY_CACHE[1]
+    secret = KEY.read_bytes()
+    with _KEY_CACHE_LOCK:
+        _KEY_CACHE = (signature, secret)
+    return secret
+
+def users():
+    return json.loads(USERS.read_text())
+
+def save_users(entries):
+    _write_private_json(USERS, entries)
+
 def sign(payload):
     raw = base64.urlsafe_b64encode(json.dumps(
         payload, separators=(",", ":")).encode()).decode().rstrip("=")
-    mac = hmac.new(KEY.read_bytes(), raw.encode(), hashlib.sha256).hexdigest()
+    mac = hmac.new(_read_key(), raw.encode(), hashlib.sha256).hexdigest()
     return f"{raw}.{mac}"
 
 def unsign(token):
     try:
         raw, mac = token.rsplit(".", 1)
-        expected = hmac.new(KEY.read_bytes(), raw.encode(),
+        expected = hmac.new(_read_key(), raw.encode(),
                             hashlib.sha256).hexdigest()
         if not hmac.compare_digest(mac, expected):
             return None
@@ -282,22 +300,7 @@ def end_sessions(name):
         entries = session_generations()
         current = entries.get(name, 0)
         entries[name] = (current if type(current) is int else 0) + 1
-        path = session_generations_path()
-        fd, temp = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
-        try:
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w") as stream:
-                fd = -1
-                json.dump(entries, stream, indent=2, sort_keys=True)
-                stream.write("\n")
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temp, path)
-        finally:
-            if fd >= 0:
-                os.close(fd)
-            if os.path.exists(temp):
-                os.unlink(temp)
+        _write_private_json(session_generations_path(), entries, sort_keys=True)
 
 def session_token(name, stored, csrf, expires):
     return sign({"user": name, "auth": auth_version(stored), "gen": session_generation(name),
@@ -361,7 +364,7 @@ def vault_keys(filename, map_name):
             print(
                 f"web: vault password file is missing; cannot read {filename} entries", file=sys.stderr)
         VAULT_CACHE[filename] = (
-            source_signature, now + VAULT_CACHE_TTL, names)
+            source_signature, time.monotonic() + VAULT_CACHE_TTL, names)
         return list(names)
 
 def targets(cloud, mode):
@@ -583,10 +586,13 @@ def validate(mode, cloud, method, posted, *, catalog=None):
         elif values.get("VM_NAME") not in catalog.vm_names:
             errors.append(
                 "Select a VM with a completed migration in the catalog.")
-        if project in allowed_targets:
+        picked_groups = {
+            name: posted.get(f"_pick_{name}", [])
+            for name in ("AWS_SECURITY_GROUPS_JSON", "OS_SECURITY_GROUPS_JSON", "OS_SECURITY_GROUP_IDS_JSON")
+        }
+        if project in allowed_targets and any(picked_groups.values()):
             available, _, _ = launch_choices(cloud, project, values)
-            for name in ("AWS_SECURITY_GROUPS_JSON", "OS_SECURITY_GROUPS_JSON", "OS_SECURITY_GROUP_IDS_JSON"):
-                picked = posted.get(f"_pick_{name}", [])
+            for name, picked in picked_groups.items():
                 if picked and not set(picked).issubset({item[0] for item in available.get(name, [])}):
                     errors.append(
                         f"Refresh {F[name].label} choices for the selected network.")
@@ -801,7 +807,15 @@ def resolved_discard_runs(conn):
         })
     return resolved
 
-def recovery_actions(row, resolved_runs=None):
+def _cached_hints(row, hint_cache):
+    if hint_cache is None:
+        return recovery_hinted_run_ids(row)
+    job_id = int(row["id"])
+    if job_id not in hint_cache:
+        hint_cache[job_id] = recovery_hinted_run_ids(row)
+    return hint_cache[job_id]
+
+def recovery_actions(row, resolved_runs=None, *, hint_cache=None):
     """Return recovery actions backed by a checkpoint or a playbook hint."""
     actions = {"resume_run_id": "", "discard_run_id": ""}
     if row["mode"] != "migrate" or row["status"] not in ("failed", "interrupted"):
@@ -810,7 +824,7 @@ def recovery_actions(row, resolved_runs=None):
     if metadata.get("_recovery_completed_by") or metadata.get("_interruption_reviewed"):
         return actions
 
-    hinted = recovery_hinted_run_ids(row)
+    hinted = _cached_hints(row, hint_cache)
     resume_id = hinted["resume_run_id"]
     discard_id = hinted["discard_run_id"]
     known_id, state = recorded_run(row, resume_id or discard_id)
@@ -837,15 +851,17 @@ def recovery_actions(row, resolved_runs=None):
         actions["discard_run_id"] = discard_id
     return actions
 
-def preserve_for_recovery(row, resolved_runs):
+def preserve_for_recovery(row, resolved_runs, *, actions=None, hint_cache=None):
     if row["mode"] != "migrate":
         return False
-    if any(recovery_actions(row, resolved_runs).values()):
+    if actions is None:
+        actions = recovery_actions(row, resolved_runs, hint_cache=hint_cache)
+    if any(actions.values()):
         return True
     if row["status"] != "interrupted":
         return False
     metadata = recovery_metadata(row)
-    hinted = recovery_hinted_run_ids(row)
+    hinted = _cached_hints(row, hint_cache)
     run_id, state = recorded_run(
         row, hinted["resume_run_id"] or hinted["discard_run_id"])
     return not (metadata.get("_interruption_reviewed") or metadata.get("_recovery_completed_by")
@@ -858,19 +874,24 @@ def review_interrupted_job(job_id):
         row = conn.execute("SELECT * FROM jobs WHERE id=?",
                            (job_id,)).fetchone()
         resolved_runs = resolved_discard_runs(conn)
+        hint_cache = {}
+        actions = recovery_actions(row, resolved_runs, hint_cache=hint_cache) if row else {}
         if (not row or row["status"] != "interrupted"
-                or not preserve_for_recovery(row, resolved_runs)
-                or any(recovery_actions(row, resolved_runs).values())):
+                or not preserve_for_recovery(row, resolved_runs, actions=actions, hint_cache=hint_cache)
+                or any(actions.values())):
             raise ValueError("This job is no longer awaiting manual review.")
         values = recovery_metadata(row)
         values["_interruption_reviewed"] = True
         conn.execute("UPDATE jobs SET values_json=? WHERE id=?",
                      (json.dumps(values), job_id))
 
-def recovery_group_actions(conn, row):
+def recovery_group_actions(conn, row, *, resolved_runs=None, hint_cache=None):
     """Combine actions reported by failed attempts for the same retained run."""
-    resolved_runs = resolved_discard_runs(conn)
-    actions = recovery_actions(row, resolved_runs)
+    if resolved_runs is None:
+        resolved_runs = resolved_discard_runs(conn)
+    if hint_cache is None:
+        hint_cache = {}
+    actions = recovery_actions(row, resolved_runs, hint_cache=hint_cache)
     run_id = actions["resume_run_id"] or actions["discard_run_id"]
     if not run_id:
         return actions
@@ -880,7 +901,8 @@ def recovery_group_actions(conn, row):
         (row["cloud"], row["vm"], row["target"], row["method"]),
     ).fetchall()
     for candidate in rows:
-        candidate_actions = recovery_actions(candidate, resolved_runs)
+        candidate_actions = recovery_actions(
+            candidate, resolved_runs, hint_cache=hint_cache)
         for name, value in candidate_actions.items():
             if value == run_id:
                 actions[name] = value
@@ -906,10 +928,11 @@ def recovery_jobs():
 
     grouped = {}
     inactive = []
+    hint_cache = {}
     rows_by_id = {int(row["id"]): row for row in rows}
     for row in rows:
         metadata = recovery_metadata(row)
-        hinted = recovery_hinted_run_ids(row)
+        hinted = _cached_hints(row, hint_cache)
         possible_run_ids = {hinted["resume_run_id"], hinted["discard_run_id"],
                             str(metadata.get("_recovery_run_id") or metadata.get("_migration_run_id") or "")}
         resolution = next((resolved_runs[recovery_run_key(row, run_id)]
@@ -917,13 +940,13 @@ def recovery_jobs():
                            if run_id and recovery_run_key(row, run_id) in resolved_runs), None)
         if resolution:
             continue
-        actions = recovery_actions(row, resolved_runs)
+        actions = recovery_actions(row, resolved_runs, hint_cache=hint_cache)
         run_id = actions["resume_run_id"] or actions["discard_run_id"]
         if run_id:
             key = (row["cloud"], row["target"],
                    row["vm"], row["method"], run_id)
             if key not in grouped:
-                grouped[key] = {"row": row, "actions": actions,
+                grouped[key] = {"row": row, "actions": actions, "hinted": hinted,
                                 "pending_job_id": pending_by_run.get(run_id)}
             else:
                 # A retry can report fewer actions than the original failure.
@@ -934,9 +957,9 @@ def recovery_jobs():
                     if value == run_id:
                         current[name] = value
         else:
-            inactive.append({"row": row, "actions": actions,
+            inactive.append({"row": row, "actions": actions, "hinted": hinted,
                              "review_required": row["status"] == "interrupted"
-                             and preserve_for_recovery(row, resolved_runs)})
+                             and preserve_for_recovery(row, resolved_runs, actions=actions, hint_cache=hint_cache)})
     for key, resolution in resolved_runs.items():
         source_id = resolution.get("source_job_id")
         display_row = rows_by_id.get(int(source_id)) if str(
@@ -946,6 +969,7 @@ def recovery_jobs():
                 resolution["job_id"], resolution["row"])
         inactive.append({"row": display_row,
                          "actions": {"resume_run_id": "", "discard_run_id": ""},
+                         "hinted": _cached_hints(display_row, hint_cache),
                          "resolved_run_id": resolution["run_id"],
                          "no_resources_job_id": resolution["job_id"]})
 
@@ -957,13 +981,29 @@ def recovery_jobs():
 def queue_recovery(user, job_id, action, adopt_legacy=False):
     if action not in ("resume", "discard"):
         raise ValueError("Unknown recovery action.")
+    # Read terminal logs outside the SQLite write lock so log I/O does not
+    # stall other writers while BEGIN IMMEDIATE is held.
+    hint_cache = {}
+    with db() as conn:
+        prefetched = conn.execute("SELECT * FROM jobs WHERE id=?",
+                                  (job_id,)).fetchone()
+        if prefetched:
+            _cached_hints(prefetched, hint_cache)
+            for sibling in conn.execute(
+                """SELECT * FROM jobs WHERE mode='migrate' AND cloud=? AND vm=? AND target=?
+                   AND method=? AND status IN ('failed','interrupted')""",
+                (prefetched["cloud"], prefetched["vm"], prefetched["target"], prefetched["method"]),
+            ).fetchall():
+                _cached_hints(sibling, hint_cache)
+        resolved_runs = resolved_discard_runs(conn)
     with db() as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM jobs WHERE id=?",
                            (job_id,)).fetchone()
         if not row:
             raise ValueError("That failed job no longer exists.")
-        actions = recovery_group_actions(conn, row)
+        actions = recovery_group_actions(
+            conn, row, resolved_runs=resolved_runs, hint_cache=hint_cache)
         field = "resume_run_id" if action == "resume" else "discard_run_id"
         run_id = actions[field]
         if not run_id:
@@ -994,11 +1034,8 @@ def queue_recovery(user, job_id, action, adopt_legacy=False):
         values["_recovery_run_id"] = run_id
         values["_recovery_source_job_id"] = int(job_id)
         values["_recovery_adopt_legacy"] = state is None and adopt_legacy
-        cur = conn.execute("""INSERT INTO jobs
-            (created,user,mode,cloud,method,vm,target,status,values_json)
-            VALUES (datetime('now'),?,?,?,?,?,?, 'queued',?)""",
-                           (user, row["mode"], row["cloud"], row["method"], row["vm"], row["target"], json.dumps(values)))
-        return cur.lastrowid
+        return insert_job(conn, user, row["mode"], row["cloud"], row["method"],
+                          row["vm"], row["target"], values)
 
 def mark_recovery_complete(conn, source_job_id, recovery_job_id):
     """Mark the failed run and any failed retries in its chain as resolved."""
@@ -1523,20 +1560,38 @@ class Handler(BaseHTTPRequestHandler):
         except cookies.CookieError:
             return ""
 
+    def _reset_request_cache(self):
+        self._cached_session = None
+        self._session_loaded = False
+        self._cached_user = None
+        self._user_loaded = False
+
     def session(self):
-        return unsign(self.cookie())
+        if getattr(self, "_session_loaded", False):
+            return self._cached_session
+        self._cached_session = unsign(self.cookie())
+        self._session_loaded = True
+        return self._cached_session
 
     def user(self):
+        if getattr(self, "_user_loaded", False):
+            return self._cached_user
         session = self.session()
         name = session.get("user") if session else None
         stored = users().get(name) if isinstance(name, str) else None
         if not stored or not hmac.compare_digest(str(session.get("auth", "")), auth_version(stored)):
+            self._cached_user = None
+            self._user_loaded = True
             return None
         # A token from before session generations existed has no "gen" and
         # counts as signed out.
         generation = session.get("gen")
         if type(generation) is not int or generation != session_generation(name):
+            self._cached_user = None
+            self._user_loaded = True
             return None
+        self._cached_user = name
+        self._user_loaded = True
         return name
 
     def session_cookie(self, token, max_age=SESSION_AGE):
@@ -1558,6 +1613,7 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def do_GET(self):
+        self._reset_request_cache()
         path = urlsplit(self.path).path
         if path == "/healthz":
             # Unauthenticated liveness probe: no session, cookie or data.
@@ -1693,6 +1749,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.send(404)
 
     def do_POST(self):
+        self._reset_request_cache()
         path = urlsplit(self.path).path
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -1710,8 +1767,9 @@ class Handler(BaseHTTPRequestHandler):
         posted = {k: (v if k.startswith("_pick_")
                       else v[-1]) for k, v in raw.items()}
         submitted_csrf = posted.get("_csrf", "")
-        if (not self.csrf() or not submitted_csrf.isascii()
-                or not hmac.compare_digest(submitted_csrf, self.csrf())):
+        expected_csrf = self.csrf()
+        if (not expected_csrf or not submitted_csrf.isascii()
+                or not hmac.compare_digest(submitted_csrf, expected_csrf)):
             return self.send(403, page("Invalid request", '<div class="alert">The form expired. Reload and try again.</div>'))
         if path == "/login":
             ip = trusted_client_ip(self)
@@ -2129,7 +2187,7 @@ def maintenance_failed_jobs(user, token, error=""):
         actions = item["actions"]
         resume_id = actions["resume_run_id"]
         discard_id = actions["discard_run_id"]
-        hinted = recovery_hinted_run_ids(row)
+        hinted = item.get("hinted") or recovery_hinted_run_ids(row)
         known_id, state = recorded_run(row, resume_id or discard_id)
         run_ids = sorted({value for value in (
             *hinted.values(), known_id, resume_id, discard_id) if value})

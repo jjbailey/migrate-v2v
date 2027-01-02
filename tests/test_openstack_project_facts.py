@@ -304,7 +304,8 @@ class ConnectTests(unittest.TestCase):
 
     def test_several_projects_message_names_the_positional_argument(self):
         data = {"openstack_projects": {"a": {}, "b": {}}}
-        with mock.patch.object(facts, "read_vault", return_value=data):
+        with mock.patch.object(facts, "read_vault", return_value=data), \
+                mock.patch.object(facts.Path, "exists", return_value=True):
             with self.assertRaises(SystemExit) as raised:
                 facts.select_vault_auth(Path("v.yml"), None)
         self.assertIn("PROJECT argument", str(raised.exception))

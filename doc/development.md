@@ -12,12 +12,12 @@ migrate-v2v/
 ├── bin/                         # Utility scripts
 │   ├── ansible-run.sh           # ansible-playbook wrapper that supplies the vault password
 │   ├── append-*-catalog.py      # Migration and deployment catalog appenders
-│   ├── aws-project-facts.py     # Subnets, security groups, keypairs for one AWS account/region
-│   ├── azure-project-facts.py   # SSH public keys and regional VM sizes for Azure
+│   ├── aws-project-facts.py     # Subnets, security groups, keypairs, Elastic IPs for one AWS account/region
+│   ├── azure-project-facts.py   # SSH public keys, regional VM sizes, and public IPs for Azure
 │   ├── check-artifact-space.py  # Estimates local artifact space from a source VM (preflight check)
 │   ├── delete-migration-images.py  # Deletes one image set for a controller deletion job (--catalog overrides the catalog path)
 │   ├── enable-cbt.py            # Enables Changed Block Tracking without a power cycle
-│   ├── gcp-project-facts.py     # Zones, machine types, networks, subnetworks for one GCP project
+│   ├── gcp-project-facts.py     # Zones, machine types, networks, subnetworks, static addresses for one GCP project
 │   ├── inspect-ova.py           # OVA inspection
 │   ├── inspect-vm.py            # Disk manifest from a source VM (datastore-direct)
 │   ├── install-nbdkit-vddk-plugin.py # Builds the upstream plugin on demand
@@ -33,7 +33,9 @@ migrate-v2v/
 │   ├── migrate-*-dialog.sh      # Interactive front ends for the migration wrappers
 │   ├── migrate-openstack-vddk-dialog.sh  # Interactive front end for datastore-direct OpenStack migration
 │   ├── migrate-openstack-vm-vddk.sh      # Datastore-direct OpenStack migration wrapper
+│   ├── migration_run.py         # Run directory ownership, attempt staging, and discard logic
 │   ├── openstack-project-facts.py # Images, flavors, security groups, networks, keys, quotas for one project
+│   ├── prepare-windows-guest.sh # Offline Windows guest registry/driver preparation via libguestfs
 │   ├── reconcile-catalog-*.py   # Removes catalog entries gone from AWS, Azure, GCP, or OpenStack
 │   ├── remove-catalog-entry.py  # Preview and remove migration or launch catalog records
 │   ├── image_inventory.py, image_providers.py  # Image-set retention and per-cloud deletion
@@ -41,6 +43,7 @@ migrate-v2v/
 │   ├── exec-with-stdin-env.sh   # Passes secrets to a child process on stdin
 │   ├── run-playbook.sh          # Playbook runner (cd's to the repo, calls ansible-run.sh)
 │   ├── stage-v2v.sh             # Stages a CentOS 7 VM for DHCP before migration
+│   ├── upload-page-blob.py      # Sparse parallel Azure page-blob uploader
 │   └── edit-vault.sh            # Vault editor
 ├── Dockerfile, container-entrypoint.sh, .dockerignore  # Controller container image
 ├── doc/                         # Start at doc/README.md for the documentation index
@@ -49,8 +52,9 @@ migrate-v2v/
 │   ├── providers/              # AWS, Azure, GCP, and OpenStack procedures
 │   ├── operations.md, troubleshooting.md  # Run recovery and catalogs
 │   └── development.md          # Project structure and validation
-├── examples/                    # Launch matrix, cloud-init data, Caddy and systemd units
+├── examples/                    # First-time installers (compose-v2v.sh, controller-v2v.sh, check-vault-password.py), cloud-init data, Caddy and systemd units
 ├── playbooks/                   # Ansible playbooks
+│   ├── action_plugins/migration_run.py  # Ansible action plugin backing run locking and staging
 │   ├── bootstrap-aws-import.yml
 │   ├── launch-{aws,azure,gcp,openstack}-instance.yml
 │   ├── migrate-{aws,azure,gcp,openstack}-vm.yml

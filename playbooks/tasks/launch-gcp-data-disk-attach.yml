@@ -27,8 +27,14 @@
       # read the disks as JSON and compare whole names instead.
       - "--format=json(disks)"
   environment: "{{ gcp_gcloud_env }}"
-  register: gcp_attached_disks
+  register: gcp_attached_disks_lookup
   changed_when: false
+  when: gcp_attached_disks is not defined or gcp_attached_disks.stdout is not defined
+
+- name: Record fetched GCP attached disks
+  ansible.builtin.set_fact:
+    gcp_attached_disks: "{{ gcp_attached_disks_lookup }}"
+  when: gcp_attached_disks_lookup is not skipped
 
 - name: Refuse a different disk at the expected device name
   ansible.builtin.assert:

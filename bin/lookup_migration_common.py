@@ -25,15 +25,10 @@ def migration_rows(catalog):
         raise ValueError("every catalog migration must be a JSON object")
     return rows
 
-def latest_migration(catalog_path, vm_name, platform, status="completed",
-                     entry_filter=None, tool="lookup-migration"):
-    if not catalog_path.exists():
-        raise SystemExit(f"{tool}: no catalog at {catalog_path}")
-    # Same sidecar lock as append and reconcile, so a launch does not read a
-    # catalog mid-replace.
-    catalog = read_snapshot(catalog_path, "migrations")
+def latest_from_rows(rows, vm_name, platform, status="completed",
+                     entry_filter=None):
     matches = [
-        entry for entry in migration_rows(catalog)
+        entry for entry in rows
         if entry.get("vm_name") == vm_name
         and entry.get("target_platform") == platform
         and entry.get("status") == status
@@ -46,6 +41,17 @@ def latest_migration(catalog_path, vm_name, platform, status="completed",
         return None
     # Compare parsed instants: migrated_at may carry any UTC offset.
     return max(matches, key=lambda entry: timestamp_sort_key(entry["migrated_at"]))
+
+def latest_migration(catalog_path, vm_name, platform, status="completed",
+                     entry_filter=None, tool="lookup-migration"):
+    if not catalog_path.exists():
+        raise SystemExit(f"{tool}: no catalog at {catalog_path}")
+    # Same sidecar lock as append and reconcile, so a launch does not read a
+    # catalog mid-replace.
+    catalog = read_snapshot(catalog_path, "migrations")
+    return latest_from_rows(
+        migration_rows(catalog), vm_name, platform,
+        status=status, entry_filter=entry_filter)
 
 def build_parser(with_status=False, with_project=False, with_region=False):
     parser = argparse.ArgumentParser()
@@ -94,21 +100,26 @@ def run(tool, platform, project, parser_options=None, entry_filter=None,
     tried only if entry_filter matches nothing.
     """
     args = build_parser(**(parser_options or {})).parse_args()
+    if not args.catalog.exists():
+        raise SystemExit(f"{tool}: no catalog at {args.catalog}")
+    rows = migration_rows(read_snapshot(args.catalog, "migrations"))
+    status = getattr(args, "status", "completed")
     combined_filter = selection_filter(args, entry_filter)
     filters = [combined_filter]
     if fallback_filter is not None and fallback_filter(args) is not None:
         filters.append(selection_filter(args, fallback_filter))
     latest = None
+    matched_filter = combined_filter
     for filter_index, make_filter in enumerate(filters):
-        latest = latest_migration(
-            args.catalog,
+        latest = latest_from_rows(
+            rows,
             args.vm_name,
             platform,
-            status=getattr(args, "status", "completed"),
+            status=status,
             entry_filter=make_filter,
-            tool=tool,
         )
         if latest is not None:
+            matched_filter = make_filter
             if filter_index:
                 print(
                     f"{tool}: warning: using a legacy catalog row without "
@@ -118,20 +129,19 @@ def run(tool, platform, project, parser_options=None, entry_filter=None,
             break
     if latest is None:
         raise SystemExit(
-            f"{tool}: no usable {getattr(args, 'status', 'completed')!r} "
+            f"{tool}: no usable {status!r} "
             f"{platform} migration found for vm_name={args.vm_name!r} "
             f"migration_id={args.migration_id!r} "
             f"in {args.catalog}"
         )
     if not args.migration_id and not args.source_vcenter_key:
-        catalog = read_snapshot(args.catalog, "migrations")
         matching_sources = {str(entry.get("source_vcenter_key") or "").strip()
-                            for entry in migration_rows(catalog)
+                            for entry in rows
                             if entry.get("vm_name") == args.vm_name
                             and entry.get("target_platform") == platform
-                            and entry.get("status") == getattr(args, "status", "completed")
+                            and entry.get("status") == status
                             and parse_timestamp(entry.get("migrated_at")) is not None
-                            and (combined_filter is None or combined_filter(entry))}
+                            and (matched_filter is None or matched_filter(entry))}
         if len(matching_sources) > 1:
             source_labels = sorted(key or "unknown" for key in matching_sources)
             raise SystemExit(

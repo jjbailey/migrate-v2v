@@ -5,7 +5,6 @@
 """The AWS and OpenStack launches warn when SSH or RDP is open to the internet,
 and every launch playbook records which migration it launched."""
 
-import copy
 import subprocess
 import sys
 import tempfile
@@ -17,21 +16,10 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from playbook_support import needs_ansible_playbook  # noqa: E402
+from playbook_support import needs_ansible_playbook, task_named  # noqa: E402
 
 def launch_tasks(cloud):
     return yaml.safe_load((ROOT / f"playbooks/launch-{cloud}-instance.yml").read_text())[0]["tasks"]
-
-def task_named(tasks, name):
-    for task in tasks:
-        if task.get("name") == name:
-            return copy.deepcopy(task)
-        for key in ("block", "rescue", "always"):
-            try:
-                return task_named(task.get(key, []), name)
-            except LookupError:
-                pass
-    raise LookupError(name)
 
 WARN = "Warn when remote access to the public address is open to the internet"
 

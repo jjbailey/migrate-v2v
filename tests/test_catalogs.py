@@ -766,5 +766,44 @@ class ReviewFixTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 inspect_ova.capacity_bytes(value, "byte")
 
+    def test_openstack_transitive_project_groups_merge_into_one(self):
+        mig = {"schema_version": 1, "migrations": [
+            {"target_platform": "openstack", "openstack_project": "proj-a"},
+            {"target_platform": "openstack", "openstack_project_id": "id-a"},
+            {"target_platform": "openstack", "openstack_project": "proj-a", "openstack_project_id": "id-a"},
+        ]}
+        dep = {"schema_version": 1, "deployments": []}
+        groups = reconcile.catalog_project_groups(mig, dep)
+        self.assertEqual(groups, [{"proj-a", "id-a"}])
+
+    def test_lookup_fallback_checks_multi_vcenter_ambiguity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            catalog = Path(tmp) / "migration-catalog.json"
+            catalog.write_text(json.dumps({
+                "schema_version": 1,
+                "migrations": [
+                    {
+                        "vm_name": "legacy-vm", "target_platform": "aws",
+                        "status": "completed", "migrated_at": "2026-01-01T00:00:00Z",
+                        "ami_id": "ami-1", "aws_region": "us-west-2",
+                        "source_vcenter_key": "vc-a",
+                    },
+                    {
+                        "vm_name": "legacy-vm", "target_platform": "aws",
+                        "status": "completed", "migrated_at": "2026-01-02T00:00:00Z",
+                        "ami_id": "ami-2", "aws_region": "us-west-2",
+                        "source_vcenter_key": "vc-b",
+                    },
+                ],
+            }))
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "bin/lookup-migration-ami.py"),
+                 "--catalog", str(catalog), "--vm-name", "legacy-vm",
+                 "--project", "account-1"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("multiple source vCenters", result.stderr)
+
 if __name__ == "__main__":
     unittest.main()

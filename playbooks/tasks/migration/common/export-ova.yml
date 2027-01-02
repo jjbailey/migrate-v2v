@@ -12,6 +12,7 @@
 
 - name: Resolve the source VM
   ansible.builtin.import_tasks: resolve-source-vm.yml
+  when: source_vm_path is not defined
 
 - name: Record the clone's export URL
   ansible.builtin.set_fact:
@@ -24,6 +25,16 @@
       vi://{{ vcenter_username | urlencode | replace('/', '%2F') }}:{{
       vcenter_password | urlencode | replace('/', '%2F') }}@{{ vcenter_hostname
       }}{{ source_vm_folder | urlencode }}/{{ clone_name | urlencode | replace('/', '%2F') }}
+  no_log: true
+
+- name: Reuse source VM metadata read during preflight
+  ansible.builtin.set_fact:
+    source_vm_info: "{{ preflight_vm_info }}"
+  when:
+    - source_vm_info is not defined or source_vm_info.stdout is not defined
+    - preflight_vm_info is defined
+    - preflight_vm_info.stdout is defined
+    - preflight_vm_info.rc | default(1) == 0
   no_log: true
 
 - name: Read the source VM datastore placement
@@ -41,44 +52,38 @@
       - vm.info
       - -json
       - "{{ source_vm_path }}"
-  register: source_vm_info
+  register: source_vm_info_lookup
   changed_when: false
-  failed_when: source_vm_info.rc != 0
+  failed_when: source_vm_info_lookup.rc != 0
+  when: source_vm_info is not defined or source_vm_info.stdout is not defined
   no_log: true
 
-- name: Record the source datastore name
+- name: Record fetched source VM metadata
   ansible.builtin.set_fact:
-    source_vm_datastore: >-
-      {{ (source_vm_info.stdout | from_json).virtualMachines[0].config.datastoreUrl[0].name }}
+    source_vm_info: "{{ source_vm_info_lookup }}"
+  when: source_vm_info_lookup is not skipped
   no_log: true
 
-- name: Record source virtual NIC MAC addresses in device order
+- name: Extract source VM placement, NICs, firmware, and guest OS
+  # 'efi' or 'bios'. Azure's Hyper-V generation follows it (Gen2 boots UEFI,
+  # Gen1 boots BIOS), and reading it here - before the snapshot - also records
+  # it in the artifact manifest, so a resume never has to ask the source again.
+  # vSphere's guest ID (e.g. debian12_64Guest): what VMware Tools reports for
+  # a running VM, else the configured one.
+  vars:
+    source_vm_record: "{{ (source_vm_info.stdout | from_json).virtualMachines[0] }}"
   ansible.builtin.set_fact:
+    source_vm_datastore: "{{ source_vm_record.config.datastoreUrl[0].name }}"
     source_mac_addresses: >-
-      {{ (source_vm_info.stdout | from_json).virtualMachines[0].config.hardware.device
+      {{ source_vm_record.config.hardware.device
          | selectattr('macAddress', 'defined')
          | sort(attribute='key')
          | map(attribute='macAddress')
          | list }}
-  no_log: true
-
-- name: Record the source VM firmware
-  # 'efi' or 'bios'. Azure's Hyper-V generation follows it (Gen2 boots UEFI,
-  # Gen1 boots BIOS), and reading it here - before the snapshot - also records
-  # it in the artifact manifest, so a resume never has to ask the source again.
-  ansible.builtin.set_fact:
-    source_firmware: >-
-      {{ (source_vm_info.stdout | from_json).virtualMachines[0].config.firmware | default('bios') }}
-  no_log: true
-
-- name: Record the source VM guest OS
-  # vSphere's guest ID (e.g. debian12_64Guest): what VMware Tools reports for
-  # a running VM, else the configured one. Launches map it to the image's
-  # cloud-init default user for the printed SSH command
-  ansible.builtin.set_fact:
+    source_firmware: "{{ source_vm_record.config.firmware | default('bios') }}"
     source_guest_id: >-
-      {{ ((source_vm_info.stdout | from_json).virtualMachines[0].guest | default({}, true)).guestId
-         | default(((source_vm_info.stdout | from_json).virtualMachines[0].config | default({}, true)).guestId
+      {{ (source_vm_record.guest | default({}, true)).guestId
+         | default((source_vm_record.config | default({}, true)).guestId
                    | default('', true), true) }}
   no_log: true
 

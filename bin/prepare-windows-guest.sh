@@ -76,9 +76,34 @@ read_dword()
     echo $((16#$hex))
 }
 
+workdir=$(mktemp -d)
+trap 'rm -rf "$workdir"' EXIT
+reg="$workdir/guest.reg"
+
+# Dump HKLM\SYSTEM once so reading Select\Current and checking for VMware
+# Tools services share a single libguestfs appliance boot.
+if ! virt-win-reg --format "$format" "$disk" 'HKLM\SYSTEM' \
+        > "$workdir/system.reg" 2> "$workdir/system.err" ; then
+    echo "$name: cannot read the Windows registry on $disk: $(cat "$workdir/system.err")" >&2
+    exit 1
+fi
+tr -d '\r' < "$workdir/system.reg" > "$workdir/system.txt"
+
 # CurrentControlSet exists only in a running Windows; in the hive it is
 # ControlSet00N, where N is HKLM\SYSTEM\Select's Current value.
-current=$(read_dword 'HKLM\SYSTEM\Select' Current)
+current_hex=$(awk '
+    /^\[/ { in_select = (tolower($0) == "[hkey_local_machine\\system\\select]"); next }
+    in_select && tolower($0) ~ /^"current"=dword:[0-9a-f]{8}$/ {
+        sub(/^"[^"]*"=dword:/, "")
+        print
+        exit
+    }
+' "$workdir/system.txt")
+if [ -z "$current_hex" ] ; then
+    echo "$name: HKLM\\SYSTEM\\Select has no DWORD value Current" >&2
+    exit 1
+fi
+current=$((16#$current_hex))
 if [ "$current" -lt 1 ] || [ "$current" -gt 999 ] ; then
     echo "$name: unexpected HKLM\\SYSTEM\\Select Current value: $current" >&2
     exit 1
@@ -86,30 +111,16 @@ fi
 control_set=$(printf 'ControlSet%03d' "$current")
 system="HKEY_LOCAL_MACHINE\\SYSTEM\\$control_set"
 
-workdir=$(mktemp -d)
-trap 'rm -rf "$workdir"' EXIT
-reg="$workdir/guest.reg"
-
 # VMware Tools's user-mode services. Its drivers are left alone: Windows
 # loads them only for VMware devices, which a cloud VM does not have.
 vmware_services="VMTools VGAuthService vm3dservice VMwareCAFCommAmqpListener VMwareCAFManagementAgentHost"
 
 # Disable only the services this guest has: a merge would create the others
-# as empty service keys.
-if ! virt-win-reg --format "$format" "$disk" "HKLM\\SYSTEM\\$control_set\\Services" \
-        > "$workdir/services.reg" 2> "$workdir/services.err" ; then
-    echo "$name: cannot read the Windows services on $disk: $(cat "$workdir/services.err")" >&2
-    exit 1
-fi
-# grep reads a file, not a pipe: on a real guest the export is megabytes, and
-# grep -q stops at its first match, so a writer feeding it through a pipe
-# gets SIGPIPE, and under pipefail the pipeline fails exactly when the
-# service is there. That reported "no VMware Tools services found" on guests
-# with VMTools, VGAuthService and VM3DService.
-tr -d '\r' < "$workdir/services.reg" > "$workdir/services.txt"
+# as empty service keys. grep reads a file, not a pipe, so exiting early on
+# a match cannot trigger SIGPIPE under pipefail.
 present_services=()
 for service in $vmware_services ; do
-    if grep -qixF "[$system\\Services\\$service]" "$workdir/services.txt" ; then
+    if grep -qixF "[$system\\Services\\$service]" "$workdir/system.txt" ; then
         present_services+=("$service")
     fi
 done

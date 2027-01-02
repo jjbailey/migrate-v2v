@@ -29,9 +29,10 @@ requirements, Ansible collections, govc, AWS CLI, and Google Cloud CLI.
 - **Python and Ansible:** `python3`, `python3-venv`; create one venv for the
   repository's pinned Python requirements and Python scripts. Install pinned
   Ansible collections into `/opt/ansible/collections`.
-- **CA trust and download tools:** `ca-certificates` and `curl`. GnuPG and
-  `unzip` are used to verify and install AWS CLI during the image build, then
-  removed from the final image.
+- **CA trust and download tools:** `ca-certificates` and `curl`. GnuPG, `git`,
+  and `unzip` are installed only for the image build (to fetch Git-pinned
+  Ansible collections and verify/install AWS CLI), then removed from the final
+  image.
 - **Disk conversion:** `qemu-utils` (`qemu-img`) for Azure and OpenStack
   disk conversion and for unpacking and repacking the Google Cloud Windows
   boot VMDK.
@@ -106,7 +107,8 @@ dependencies.
   pip-tools lock with a sha256 hash for every package (`pip install
 --require-hashes`). Regenerate it with the command in its header whenever
   `requirements.txt`, `requirements-container-azure.txt` or the constraints
-  change; CI fails when a pin and the lock disagree. The container uses
+  change; CI fails when `requirements.txt` or `requirements-container-azure.txt`
+  disagrees with the lock. The container uses
   `azure-storage-blob==12.23.0`, the stable release of the beta that
   azure.azcollection 4.1.0 pins (12.23.0b1, same dependency ranges); host
   installs from the collection's own requirements still get the beta.
@@ -119,8 +121,9 @@ from `requirements.txt` remain direct pins and resolve their transitive
 dependencies at install time.
 
 Python 3.12 is the Ubuntu 24.04 host baseline. Keep the Ansible and collection
-pins together; the repository documents the `community.vmware` and
-`ansible-core` compatibility constraint in `requirements.yml`.
+pins together; `requirements.yml` documents why `community.vmware 5.10.0` is
+retained with `ansible-core 2.21.7` (pending migration from its deprecated
+snapshot module to `vmware.vmware`).
 
 ## Versioned External Tools
 

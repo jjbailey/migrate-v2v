@@ -268,5 +268,15 @@ class KeypairTests(unittest.TestCase):
             "id": "/x/publicIPAddresses/available",
         }])
 
+    def test_combined_flags_emit_all_requested_sections_in_one_call(self):
+        compute = FakeClient(keys=[key("cloud")], skus=[self.sized_sku("Standard_B2s_v2", 2, "standardBsv2Family")])
+        network = FakeNetworkClient([public_ip("available")])
+        with mock.patch.object(facts, "make_network_client", return_value=network):
+            data = json.loads(self.run_main(
+                ["--keypairs", "--vm-sizes", "--public-ips", "--json"], compute))
+        self.assertEqual([item["name"] for item in data["keypairs"]], ["cloud"])
+        self.assertEqual([item["name"] for item in data["vm_sizes"]], ["Standard_B2s_v2"])
+        self.assertEqual([item["name"] for item in data["public_ips"]], ["available"])
+
 if __name__ == "__main__":
     unittest.main()

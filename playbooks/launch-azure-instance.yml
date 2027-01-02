@@ -415,29 +415,12 @@
               guest_probe_port: "{{ guest_probe_port }}"
               guest_probe_checked_at: "{{ guest_probe_checked_at }}"
 
-        - name: Create a private temporary file for the catalog entry
-          ansible.builtin.tempfile:
-            state: file
-            prefix: .deployment-entry.
-            suffix: .json
-          register: catalog_entry_file
-
-        - name: Prepare the Azure deployment catalog entry
-          ansible.builtin.copy:
-            content: "{{ azure_deployment_entry | to_json }}"
-            dest: "{{ catalog_entry_file.path }}"
-            mode: "0600"
-
-        - name: Record the Azure deployment
-          ansible.builtin.command:
-            argv:
-              - python3
-              - "{{ playbook_dir }}/../bin/append-deployment-catalog.py"
-              - --catalog
-              - "{{ deployment_catalog_path }}"
-              - --entry
-              - "{{ catalog_entry_file.path }}"
-          changed_when: true
+        - name: Record the Azure deployment in the catalog
+          ansible.builtin.include_tasks: tasks/append-deployment-catalog.yml
+          vars:
+            deployment_entry: "{{ azure_deployment_entry }}"
+            deployment_platform: azure
+            deployment_record_id: "{{ azure_vm_name }}"
 
         - name: Show how to log in
           ansible.builtin.include_tasks: tasks/show-access-command.yml
@@ -447,12 +430,4 @@
             ssh_guest_id: "{{ azure_guest_id }}"
             ssh_key_name: "{{ azure_ssh_key_name }}"
             ssh_public_key_file: "{{ azure_ssh_public_key_file }}"
-
-      always:
-        - name: Remove the temporary Azure deployment entry
-          ansible.builtin.file:
-            path: "{{ catalog_entry_file.path }}"
-            state: absent
-          when: catalog_entry_file.path is defined
-          failed_when: false
 

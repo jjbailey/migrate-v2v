@@ -32,22 +32,8 @@
     - name: Select the AWS project for this run
       ansible.builtin.include_tasks: tasks/migration/aws/select-project.yml
 
-    - name: Check for a local AWS credentials file fallback
-      ansible.builtin.stat:
-        path: "{{ '~/.aws/credentials' | expanduser }}"
-      register: aws_cred_file
-
-    - name: Warn if AWS credentials are neither in the vault nor in ~/.aws
-      ansible.builtin.debug:
-        msg: >-
-          No AWS credentials resolved: {{ vault_dir }}/aws.yml has an empty
-          aws_secret_access_key and ~/.aws/credentials is absent. AWS tasks
-          will fail unless an instance profile provides credentials - run
-          bin/aws-vault.sh to add the secret key.
-      when:
-        - aws_task_env | length == 0
-        - aws_module_defaults | length == 0
-        - not aws_cred_file.stat.exists
+    - name: Check AWS credentials fallback
+      ansible.builtin.include_tasks: tasks/aws-credentials-notice.yml
 
     - name: Ensure the OVA staging bucket exists
       amazon.aws.s3_bucket:

@@ -36,45 +36,26 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from table_common import format_table  # noqa: E402
-from vault_common import default_vault_path, read_vault  # noqa: E402
+from vault_common import default_vault_path, read_vault, select_vault_project  # noqa: E402
 
 # Exported variables that select AWS credentials on purpose; boto3 reads them.
 AWS_ENVIRONMENT = ("AWS_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_WEB_IDENTITY_TOKEN_FILE")
 
+def _aws_legacy_match(data, projects, requested):
+    if not projects and data.get("aws_region"):
+        account = str(data.get("aws_account_id", "") or data.get("account_id", ""))
+        if requested in {account, "legacy"} or not account:
+            return "legacy", data
+    return None
+
 def select_vault_entry(vault, requested):
-    if not Path(vault).exists():
-        raise SystemExit(f"no vault at {vault}; use --vault or export credentials")
-    data = read_vault(vault)
-    projects = {str(key): value for key, value in (
-        data.get("aws_projects") or {}).items()}
-    if requested:
-        for key, entry in projects.items():
-            entry = entry or {}
-            if requested in {
-                key,
-                str(entry.get("aws_account_id", "")
-                    or entry.get("account_id", "")),
-                str(entry.get("aws_profile", "")
-                    or entry.get("profile", "")),
-            }:
-                return key, entry
-        if not projects and data.get("aws_region"):
-            account = str(data.get("aws_account_id", "")
-                           or data.get("account_id", ""))
-            if requested in {account, "legacy"} or not account:
-                return "legacy", data
-        raise SystemExit(
-            f"AWS project '{requested}' matches no vault key, account ID, "
-            f"or profile in {vault}. "
-            f"Available: {', '.join(projects) or '<none>'}"
-        )
-    if data.get("aws_region"):
-        return "legacy", data
-    if len(projects) == 1:
-        return next(iter(projects.items()))
-    raise SystemExit(
-        f"{vault} holds several projects; name one as the PROJECT argument "
-        f"({', '.join(projects) or '<none>'})"
+    return select_vault_project(
+        vault, requested, "aws_projects", "AWS project",
+        ("aws_account_id", "account_id", "aws_profile", "profile"),
+        legacy_match=_aws_legacy_match,
+        legacy_default=lambda data: ("legacy", data) if data.get("aws_region") else None,
+        reader=read_vault,
+        exists=lambda path: Path(path).exists(),
     )
 
 def make_session(entry, profile_override=None):
@@ -263,12 +244,15 @@ def main():
     parser.add_argument("--vault", default=str(default_vault_path("aws.yml")))
     parser.add_argument("--subnet",
                         help="filter groups to this subnet's VPC (e.g. subnet-abc)")
+    parser.add_argument("--security-groups", dest="list_security_groups",
+                        action="store_true",
+                        help="list security groups (default when no section flag is given)")
     parser.add_argument("--subnets", dest="list_subnets", action="store_true",
-                        help="list subnets instead of security groups")
+                        help="list subnets (combine with other section flags for more)")
     parser.add_argument("--keypairs", dest="list_keypairs", action="store_true",
-                        help="list keypairs instead of security groups")
+                        help="list keypairs (combine with other section flags for more)")
     parser.add_argument("--elastic-ips", dest="list_elastic_ips", action="store_true",
-                        help="list unassociated VPC Elastic IPs instead of security groups")
+                        help="list unassociated VPC Elastic IPs (combine with other section flags for more)")
     parser.add_argument("--region",
                         help="override the vault entry's aws_region")
     parser.add_argument("--profile", help="boto3 profile override")
@@ -302,84 +286,81 @@ def main():
     session = make_session(entry, args.profile)
     client = session.client("ec2", region_name=region)
 
+    any_section = any((args.list_subnets, args.list_keypairs,
+                       args.list_elastic_ips, args.list_security_groups))
+    want_security_groups = args.list_security_groups or not any_section
+
+    payload = {"project": key, "region": region}
+    subnet_info = None
+    if args.subnet and (want_security_groups or args.list_elastic_ips):
+        try:
+            described = client.describe_subnets(
+                SubnetIds=[args.subnet]).get("Subnets", [])
+            if len(described) == 1:
+                subnet_info = described[0]
+        except botocore.exceptions.ClientError:
+            subnet_info = None
+
     if args.list_subnets:
         try:
-            subnets = gather_subnets(client)
+            payload["subnets"] = gather_subnets(client)
         except (botocore.exceptions.ClientError,
                 botocore.exceptions.BotoCoreError) as error:
             raise SystemExit(f"could not list subnets: {error}")
-        if args.as_json:
-            json.dump({"project": key, "region": region,
-                       "subnets": subnets},
-                      sys.stdout, indent=2, default=str)
-            print()
-            return 0
-        print(f"AWS project: {key}, region {region}")
-        print_subnets_table(subnets)
-        return 0
 
     if args.list_keypairs:
         try:
-            pairs = gather_keypairs(client)
+            payload["keypairs"] = gather_keypairs(client)
         except (botocore.exceptions.ClientError,
                 botocore.exceptions.BotoCoreError) as error:
             raise SystemExit(f"could not list keypairs: {error}")
-        if args.as_json:
-            json.dump({"project": key, "region": region,
-                       "keypairs": pairs},
-                      sys.stdout, indent=2, default=str)
-            print()
-            return 0
-        print(f"AWS project: {key}, region {region}")
-        print_keypairs_table(pairs)
-        return 0
 
     if args.list_elastic_ips:
         try:
-            network_border_group = (
-                subnet_network_border_group(client, args.subnet)
-                if args.subnet else None)
-            addresses = gather_elastic_ips(client, network_border_group)
+            if args.subnet:
+                if subnet_info and subnet_info.get("AvailabilityZone"):
+                    zone = subnet_info["AvailabilityZone"]
+                    zones = client.describe_availability_zones(
+                        ZoneNames=[zone]).get("AvailabilityZones", [])
+                    if len(zones) != 1 or not zones[0].get("NetworkBorderGroup"):
+                        raise ValueError(
+                            f"Availability Zone {zone} did not resolve to one network border group")
+                    network_border_group = str(zones[0]["NetworkBorderGroup"])
+                else:
+                    network_border_group = subnet_network_border_group(client, args.subnet)
+            else:
+                network_border_group = None
+            payload["network_border_group"] = network_border_group
+            payload["elastic_ips"] = gather_elastic_ips(client, network_border_group)
         except (botocore.exceptions.ClientError,
                 botocore.exceptions.BotoCoreError, ValueError) as error:
             raise SystemExit(f"could not list Elastic IPs: {error}")
-        if args.as_json:
-            json.dump({"project": key, "region": region,
-                       "network_border_group": network_border_group,
-                       "elastic_ips": addresses},
-                      sys.stdout, indent=2, default=str)
-            print()
-            return 0
-        print(f"AWS project: {key}, region {region}")
-        print_elastic_ips_table(addresses)
-        return 0
 
     vpc_id = ""
-    if args.subnet:
+    if want_security_groups:
+        vpc_id = subnet_info.get("VpcId", "") if subnet_info else ""
         try:
-            subnets = client.describe_subnets(
-                SubnetIds=[args.subnet]).get("Subnets", [])
-            if subnets:
-                vpc_id = subnets[0].get("VpcId", "")
-        except botocore.exceptions.ClientError:
-            vpc_id = ""
-
-    try:
-        groups = gather_security_groups(client, vpc_id or None)
-    except (botocore.exceptions.ClientError,
-            botocore.exceptions.BotoCoreError) as error:
-        raise SystemExit(f"could not list security groups: {error}")
+            groups = gather_security_groups(client, vpc_id or None)
+        except (botocore.exceptions.ClientError,
+                botocore.exceptions.BotoCoreError) as error:
+            raise SystemExit(f"could not list security groups: {error}")
+        payload.update(vpc_id=vpc_id, subnet=args.subnet or "",
+                       security_groups=groups)
 
     if args.as_json:
-        json.dump({"project": key, "region": region, "vpc_id": vpc_id,
-                   "subnet": args.subnet or "",
-                   "security_groups": groups},
-                  sys.stdout, indent=2, default=str)
+        json.dump(payload, sys.stdout, indent=2, default=str)
         print()
         return 0
 
     print(f"AWS project: {key}, region {region}")
-    print_table(groups, vpc_id)
+    if "subnets" in payload:
+        print_subnets_table(payload["subnets"])
+    if "keypairs" in payload:
+        print_keypairs_table(payload["keypairs"])
+    if "elastic_ips" in payload:
+        print_elastic_ips_table(payload["elastic_ips"])
+    if "security_groups" in payload:
+        print_table(payload["security_groups"], vpc_id)
     return 0
 
 if __name__ == "__main__":

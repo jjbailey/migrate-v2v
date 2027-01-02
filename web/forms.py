@@ -4,6 +4,7 @@
 
 """Web form contract derived from the shell dialogs' exported job variables."""
 
+import functools
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -115,6 +116,7 @@ def dialog_path(mode: str, cloud: str, method: str = "standard") -> Path:
     suffix = "-vddk" if method == "vddk" else ""
     return BIN / f"{mode}-{cloud}{suffix}-dialog.sh"
 
+@functools.lru_cache(maxsize=None)
 def exported_fields(mode: str, cloud: str, method: str = "standard") -> tuple[str, ...]:
     path = dialog_path(mode, cloud, method)
     source = path.read_text()
@@ -147,6 +149,7 @@ def exported_fields(mode: str, cloud: str, method: str = "standard") -> tuple[st
         raise ValueError(f"Could not parse dialog exports: {path}")
     return tuple(names)
 
+@functools.lru_cache(maxsize=None)
 def wrapper_path(mode: str, cloud: str, method: str = "standard") -> Path:
     dialog = dialog_path(mode, cloud, method)
     source = dialog.read_text()

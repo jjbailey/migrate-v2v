@@ -381,3 +381,37 @@ def remove_migration_entries(path, stale, retired, target_platform, identity_fie
 def remove_deployment_entries(path, stale, retired, target_platform, identity_field, region=None, project_id=None):
     del target_platform, identity_field, region, project_id
     return _remove(path, "deployments", _requested_fingerprints(stale, retired))
+
+def finish_reconciliation(
+    args, platform, platform_label, *,
+    stale_migrations, stale_deployments,
+    retired_migrations, retired_deployments,
+    scope_total, migration_identity, deployment_identity,
+    region=None, project_id=None,
+):
+    """Apply the dry-run / >50%-stale safety guard and remove reconciled entries."""
+    stale_total = len(stale_migrations) + len(stale_deployments)
+    total = stale_total + len(retired_migrations) + len(retired_deployments)
+    if not total:
+        print(f"no stale {platform_label} catalog entries found")
+        return 0
+    if args.dry_run:
+        print(f"{total} entries would be removed (--dry-run, catalogs not written)")
+        return 0
+    # Deliberate: a lone stale row always trips this guard and needs --force.
+    if stale_total and scope_total and stale_total * 2 > scope_total and not args.force:
+        raise ValueError(
+            f"refusing to remove {stale_total} of {scope_total} scoped entries; "
+            "inspect --dry-run and rerun with --force if this is intentional"
+        )
+    migration_changed = remove_migration_entries(
+        args.migration_catalog, stale_migrations, retired_migrations,
+        platform, migration_identity, region, project_id)
+    deployment_changed = remove_deployment_entries(
+        args.deployment_catalog, stale_deployments, retired_deployments,
+        platform, deployment_identity, region, project_id)
+    print(
+        f"removed {migration_changed} migration and "
+        f"{deployment_changed} deployment entries"
+    )
+    return 0

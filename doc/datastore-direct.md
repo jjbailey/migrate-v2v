@@ -274,13 +274,14 @@ transports). VMware's own VDDK, where you are licensed for it, works the
 same way through `libdir`.
 
 With the OpenVDDK build that supports `OpenVDDK.nbd.sessions`, each disk
-uses **two parallel NFC sessions** over NBD/NBDSSL rather than the library's
-default of one. The conversion task writes `OpenVDDK.nbd.sessions = "2"` to a
-private per-disk configuration file and passes it to nbdkit's VDDK plugin with
-`config=`. This requires the OpenVDDK library to be installed in the selected
-`libdir`; the migration preflight installs it when it is missing. VMware's
-library does not implement this OpenVDDK-specific setting. The curl fallback
-and local-file tests are unchanged.
+uses **four parallel NFC sessions** by default over NBD/NBDSSL rather than the
+library's default of one (configurable with `-e vddk_nbd_sessions=<1-16>`). The
+conversion task writes `OpenVDDK.nbd.sessions = "<N>"` to a private per-disk
+configuration file and passes it to nbdkit's VDDK plugin with `config=`. This
+requires the OpenVDDK library to be installed in the selected `libdir`; the
+migration preflight installs it when it is missing. VMware's library does not
+implement this OpenVDDK-specific setting. The curl fallback and local-file
+tests are unchanged.
 
 ## Azure
 
@@ -364,7 +365,9 @@ spelling for existing settings. `vddk_plugin_path` selects the custom plugin
 `vddk_libdir` (defaults to
 `$OPENVDDK_INSTALL_DIR`, else `$ARTIFACT_ROOT/tools/openvddk`; set empty to use
 the plugin's built-in default),
-`vddk_transports` (default `nbdssl`), and
+`vddk_transports` (default `nbdssl`),
+`vddk_nbd_sessions` (default `4`, range `1`–`16`, sets `OpenVDDK.nbd.sessions`
+for parallel NFC sessions per disk), and
 `vddk_thumbprint` (empty reads the vCenter certificate in preflight;
 with `validate_certs` true the certificate must verify against this host's CAs
 first, because VixDiskLib trusts whatever thumbprint it is given; a supplied

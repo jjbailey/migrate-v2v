@@ -16,20 +16,14 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from playbook_support import needs_ansible_playbook  # noqa: E402
+from playbook_support import needs_ansible_playbook, task_named  # noqa: E402
 DISCARD_TASKS = yaml.safe_load(
     (ROOT / "playbooks/tasks/migration/azure/discard-vddk.yml").read_text())[0]["block"]
 BLOB_MODULE = (Path.home() / ".ansible/collections/ansible_collections/azure/azcollection"
                / "plugins/modules/azure_rm_storageblob_info.py")
 
-def task_named(name):
-    for task in DISCARD_TASKS:
-        if task.get("name") == name:
-            return copy.deepcopy(task)
-    raise LookupError(name)
-
-LIST_TASK = task_named("List the run's staged blobs")
-QUEUE_TASK = task_named("Queue the retained run's images, snapshots, and blobs for removal")
+LIST_TASK = task_named(DISCARD_TASKS, "List the run's staged blobs")
+QUEUE_TASK = task_named(DISCARD_TASKS, "Queue the retained run's images, snapshots, and blobs for removal")
 
 def listing_failing_with(message):
     """The blob listing task, with the module swapped for one that fails."""

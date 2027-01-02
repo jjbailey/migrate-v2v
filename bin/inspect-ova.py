@@ -230,9 +230,25 @@ def _inspect_descriptor(root, artifact_type, artifact_filename, ovf_filename,
         result["ova_filename"] = Path(artifact_filename).name
     return result
 
+def _validate_ovf_href(disk, file_entry):
+    href = file_entry["path"]
+    parsed = urlparse(href)
+    relative = PurePosixPath(href)
+    if (not href or parsed.scheme or parsed.netloc or parsed.query or
+            parsed.fragment or "\\" in href or relative.is_absolute() or
+            ".." in relative.parts):
+        raise ValueError(f"unsafe OVF disk reference: {href}")
+    compression = (file_entry.get("compression") or "").lower()
+    if compression and compression != "none":
+        raise ValueError(f"compressed OVF disk is unsupported ({compression}): {href}")
+    if href.lower().endswith(".gz") or "gzip" in (disk.get("format") or "").lower():
+        raise ValueError(f"gzip-compressed OVF disk is unsupported: {href}")
+    return href, relative
+
 def inspect_ova(path, boot_disk=None):
     with tarfile.open(path, "r:*") as archive:
-        ovf_members = [member for member in archive.getmembers() if member.name.lower().endswith(".ovf")]
+        all_members = archive.getmembers()
+        ovf_members = [member for member in all_members if member.name.lower().endswith(".ovf")]
         if len(ovf_members) != 1:
             raise ValueError(f"expected exactly one OVF descriptor, found {len(ovf_members)}")
         ovf_member = ovf_members[0]
@@ -240,7 +256,7 @@ def inspect_ova(path, boot_disk=None):
         if stream is None:
             raise ValueError(f"could not read OVF descriptor {ovf_member.name}")
         members = {}
-        for member in archive.getmembers():
+        for member in all_members:
             name = PurePosixPath(member.name)
             if name.is_absolute() or ".." in name.parts or "\\" in member.name:
                 raise ValueError(f"unsafe path in OVA archive: {member.name}")
@@ -252,18 +268,7 @@ def inspect_ova(path, boot_disk=None):
         descriptor_parent = PurePosixPath(ovf_member.name).parent
 
         def validate_file(disk, file_entry):
-            href = file_entry["path"]
-            parsed = urlparse(href)
-            relative = PurePosixPath(href)
-            if (not href or parsed.scheme or parsed.netloc or parsed.query or
-                    parsed.fragment or "\\" in href or relative.is_absolute() or
-                    ".." in relative.parts):
-                raise ValueError(f"unsafe OVF disk reference: {href}")
-            compression = (file_entry.get("compression") or "").lower()
-            if compression and compression != "none":
-                raise ValueError(f"compressed OVF disk is unsupported ({compression}): {href}")
-            if href.lower().endswith(".gz") or "gzip" in (disk.get("format") or "").lower():
-                raise ValueError(f"gzip-compressed OVF disk is unsupported: {href}")
+            href, relative = _validate_ovf_href(disk, file_entry)
             member_path = descriptor_parent.joinpath(relative)
             if member_path.is_absolute() or ".." in member_path.parts:
                 raise ValueError(f"OVF disk escapes package directory: {href}")
@@ -283,19 +288,8 @@ def inspect_ovf(path, boot_disk=None):
     base_dir = path.parent.resolve()
 
     def validate_file(disk, file_entry):
-        href = file_entry["path"]
-        relative = Path(href)
-        parsed = urlparse(href)
-        if (not href or parsed.scheme or parsed.netloc or parsed.query or
-                parsed.fragment or "\\" in href or relative.is_absolute() or ".." in relative.parts):
-            raise ValueError(f"unsafe OVF disk reference: {href}")
-        compression = (file_entry.get("compression") or "").lower()
-        if compression and compression != "none":
-            raise ValueError(
-                f"compressed OVF disk is unsupported ({compression}): {href}")
-        if href.lower().endswith(".gz") or "gzip" in (disk.get("format") or "").lower():
-            raise ValueError(f"gzip-compressed OVF disk is unsupported: {href}")
-        disk_path = (base_dir / relative).resolve()
+        href, relative = _validate_ovf_href(disk, file_entry)
+        disk_path = (base_dir / Path(relative)).resolve()
         try:
             disk_path.relative_to(base_dir)
         except ValueError as error:

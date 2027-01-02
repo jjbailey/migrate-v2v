@@ -60,8 +60,9 @@ def query(cloud, project, *flags):
            if flag in protected_options):
         return None
     environment = {name: os.environ[name] for name in (
-        "PATH", "HOME", "LANG", "LC_ALL", "DIB7_VENV_BIN", "MIGRATE_V2V_VAULT_DIR",
-        "VAULT_PASSWORD_FILE", "ANSIBLE_LOCAL_TEMP", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
+        "PATH", "HOME", "LANG", "LC_ALL", "DIB7_VENV_BIN", "ARTIFACT_ROOT",
+        "MIGRATE_V2V_VAULT_DIR", "VAULT_PASSWORD_FILE", "ANSIBLE_LOCAL_TEMP",
+        "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
         "https_proxy", "http_proxy", "no_proxy") if name in os.environ}
     command = [sys.executable, str(
         BIN / f"{cloud}-project-facts.py"), project, *flags, "--json"]
@@ -71,14 +72,14 @@ def query(cloud, project, *flags):
         data = json.loads(result.stdout)
         if not isinstance(data, dict):
             with _LOCK:
-                _cache_store(key, None, now)
+                _cache_store(key, None, time.monotonic())
             return None
     except (OSError, subprocess.SubprocessError, ValueError):
         with _LOCK:
-            _cache_store(key, None, now)
+            _cache_store(key, None, time.monotonic())
         return None
     with _LOCK:
-        _cache_store(key, data, now)
+        _cache_store(key, data, time.monotonic())
     return data
 
 def _rows(data, section, value="name", detail=(), units=None):
@@ -95,63 +96,33 @@ def _rows(data, section, value="name", detail=(), units=None):
         rows.append((name, f"{name} · {extra}" if extra else name))
     return rows
 
-def _elastic_ip_rows(data):
+def _address_rows(data, section, value_key, ip_key, detail_keys):
     rows = []
-    for item in (data or {}).get("elastic_ips") or []:
+    for item in (data or {}).get(section) or []:
         if not isinstance(item, dict):
             continue
-        allocation_id = str(item.get("allocation_id") or "").strip()
-        public_ip = str(item.get("public_ip") or "").strip()
-        if not allocation_id or not public_ip:
+        value = str(item.get(value_key) or "").strip()
+        address = str(item.get(ip_key) or "").strip()
+        if not value or not address:
             continue
-        detail = ", ".join(
-            str(item[field]) for field in ("name", "network_border_group")
-            if item.get(field))
-        rows.append((
-            allocation_id,
-            f"{public_ip} · {detail}" if detail else public_ip,
-        ))
-    return rows
-
-def _gcp_address_rows(data):
-    rows = []
-    for item in (data or {}).get("addresses") or []:
-        if not isinstance(item, dict):
-            continue
-        name = str(item.get("name") or "").strip()
-        address = str(item.get("address") or "").strip()
-        if not name or not address:
-            continue
-        detail = ", ".join(
-            str(item[field]) for field in ("name", "network_tier", "description")
-            if item.get(field))
-        rows.append((name, f"{address} · {detail}" if detail else address))
-    return rows
-
-def _azure_public_ip_rows(data):
-    rows = []
-    for item in (data or {}).get("public_ips") or []:
-        if not isinstance(item, dict):
-            continue
-        name = str(item.get("name") or "").strip()
-        address = str(item.get("ip_address") or "").strip()
-        if not name or not address:
-            continue
-        detail = ", ".join(
-            str(item[field]) for field in ("name", "sku", "version")
-            if item.get(field))
-        rows.append((name, f"{address} · {detail}" if detail else address))
+        detail = ", ".join(str(item[field]) for field in detail_keys if item.get(field))
+        rows.append((value, f"{address} · {detail}" if detail else address))
     return rows
 
 def choices(cloud, project, current):
     """Return (field options, field defaults, sections that could not load)."""
     options, defaults, unavailable = {}, {}, []
     if cloud == "aws":
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            subnets_future = pool.submit(query, cloud, project, "--subnets")
-            keys_future = pool.submit(query, cloud, project, "--keypairs")
-            subnets = subnets_future.result()
-            keys = keys_future.result()
+        combined = query(cloud, project, "--subnets", "--keypairs")
+        if combined is not None:
+            subnets = combined
+            keys = combined
+        else:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                subnets_future = pool.submit(query, cloud, project, "--subnets")
+                keys_future = pool.submit(query, cloud, project, "--keypairs")
+                subnets = subnets_future.result()
+                keys = keys_future.result()
         available = {str(row.get("id")) for row in (subnets or {}).get("subnets") or []
                      if row.get("state", "available") in ("", "available")}
         options["AWS_SUBNET_ID"] = [(sid, label) for sid, label in
@@ -168,20 +139,28 @@ def choices(cloud, project, current):
             options["AWS_SUBNET_ID"][0][0] if options["AWS_SUBNET_ID"] else "")
         if subnet:
             defaults["AWS_SUBNET_ID"] = subnet
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                groups_future = pool.submit(
-                    query, cloud, project, "--subnet", subnet)
-                eips_future = pool.submit(
-                    query, cloud, project, "--elastic-ips", "--subnet", subnet)
-                groups = groups_future.result()
-                eips = eips_future.result()
+            subnet_facts = query(
+                cloud, project, "--security-groups", "--elastic-ips", "--subnet", subnet)
+            if subnet_facts is not None:
+                groups = subnet_facts
+                eips = subnet_facts
+            else:
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    groups_future = pool.submit(
+                        query, cloud, project, "--subnet", subnet)
+                    eips_future = pool.submit(
+                        query, cloud, project, "--elastic-ips", "--subnet", subnet)
+                    groups = groups_future.result()
+                    eips = eips_future.result()
             options["AWS_SECURITY_GROUPS_JSON"] = _rows(
                 groups, "security_groups", "id", ("name", "rules", "vpc_id"))
             if groups is None:
                 unavailable.append("security groups")
         else:
             eips = None
-        options["AWS_ELASTIC_IP_ALLOCATION_ID"] = _elastic_ip_rows(eips)
+        options["AWS_ELASTIC_IP_ALLOCATION_ID"] = _address_rows(
+            eips, "elastic_ips", "allocation_id", "public_ip",
+            ("name", "network_border_group"))
         if subnets is None:
             unavailable.append("subnets")
         if keys is None:
@@ -189,18 +168,26 @@ def choices(cloud, project, current):
         if eips is None:
             unavailable.append("Elastic IPs")
     elif cloud == "azure":
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            keys_future = pool.submit(query, cloud, project, "--keypairs")
-            sizes_future = pool.submit(query, cloud, project, "--vm-sizes")
-            public_ips_future = pool.submit(query, cloud, project, "--public-ips")
-            keys = keys_future.result()
-            sizes = sizes_future.result()
-            public_ips = public_ips_future.result()
+        combined = query(cloud, project, "--keypairs", "--vm-sizes", "--public-ips")
+        if combined is not None:
+            keys = combined
+            sizes = combined
+            public_ips = combined
+        else:
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                keys_future = pool.submit(query, cloud, project, "--keypairs")
+                sizes_future = pool.submit(query, cloud, project, "--vm-sizes")
+                public_ips_future = pool.submit(query, cloud, project, "--public-ips")
+                keys = keys_future.result()
+                sizes = sizes_future.result()
+                public_ips = public_ips_future.result()
         options["AZURE_SSH_KEY_NAME"] = _rows(
             keys, "keypairs", detail=("type", "fingerprint"))
         options["AZURE_VM_SIZE"] = _rows(sizes, "vm_sizes", detail=("vcpus", "memory_gib"),
                                          units={"vcpus": " vCPU", "memory_gib": " GiB"})
-        options["AZURE_PUBLIC_IP_NAME"] = _azure_public_ip_rows(public_ips)
+        options["AZURE_PUBLIC_IP_NAME"] = _address_rows(
+            public_ips, "public_ips", "name", "ip_address",
+            ("name", "sku", "version"))
         if options["AZURE_VM_SIZE"]:
             defaults["AZURE_VM_SIZE"] = ""
         else:
@@ -210,11 +197,16 @@ def choices(cloud, project, current):
         if public_ips is None:
             unavailable.append("static Public IPs")
     elif cloud == "gcp":
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            zones_future = pool.submit(query, cloud, project, "--zones")
-            networks_future = pool.submit(query, cloud, project, "--networks")
-            zones = zones_future.result()
-            networks = networks_future.result()
+        global_facts = query(cloud, project, "--zones", "--networks")
+        if global_facts is not None:
+            zones = global_facts
+            networks = global_facts
+        else:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                zones_future = pool.submit(query, cloud, project, "--zones")
+                networks_future = pool.submit(query, cloud, project, "--networks")
+                zones = zones_future.result()
+                networks = networks_future.result()
         options["GCP_ZONE"] = _rows(zones, "zones", detail=("region",))
         options["GCP_NETWORK"] = _rows(
             networks, "networks", detail=("mode", "routing"))
@@ -225,21 +217,31 @@ def choices(cloud, project, current):
         network = current.get("GCP_NETWORK") or ("default" if "default" in known_networks
                                                  else options["GCP_NETWORK"][0][0] if known_networks else "default")
         defaults.update(GCP_ZONE=zone, GCP_NETWORK=network)
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            types_future = pool.submit(
-                query, cloud, project, "--machine-types", "--zone", zone)
-            subnets_future = pool.submit(
-                query, cloud, project, "--subnetworks", "--zone", zone, "--network", network)
-            addresses_future = pool.submit(
-                query, cloud, project, "--addresses", "--zone", zone)
-            types = types_future.result()
-            subnets = subnets_future.result()
-            addresses = addresses_future.result()
+        scoped_facts = query(
+            cloud, project, "--machine-types", "--subnetworks", "--addresses",
+            "--zone", zone, "--network", network)
+        if scoped_facts is not None:
+            types = scoped_facts
+            subnets = scoped_facts
+            addresses = scoped_facts
+        else:
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                types_future = pool.submit(
+                    query, cloud, project, "--machine-types", "--zone", zone)
+                subnets_future = pool.submit(
+                    query, cloud, project, "--subnetworks", "--zone", zone, "--network", network)
+                addresses_future = pool.submit(
+                    query, cloud, project, "--addresses", "--zone", zone)
+                types = types_future.result()
+                subnets = subnets_future.result()
+                addresses = addresses_future.result()
         options["GCP_MACHINE_TYPE"] = _rows(
             types, "machine_types", detail=("vcpus", "memory_mb"))
         options["GCP_SUBNETWORK"] = _rows(
             subnets, "subnetworks", detail=("cidr", "network"))
-        options["GCP_STATIC_ADDRESS"] = _gcp_address_rows(addresses)
+        options["GCP_STATIC_ADDRESS"] = _address_rows(
+            addresses, "addresses", "name", "address",
+            ("name", "network_tier", "description"))
         if options["GCP_SUBNETWORK"] and "GCP_SUBNETWORK" not in current:
             defaults["GCP_SUBNETWORK"] = options["GCP_SUBNETWORK"][0][0]
         for title, data in (("zones", zones), ("networks", networks), ("machine types", types),

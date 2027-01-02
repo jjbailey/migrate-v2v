@@ -12,9 +12,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from catalog_common import (add_reconcile_args, keep_partly_missing_migration,  # noqa: E402
-                            read_reconciliation_catalogs, remove_deployment_entries,
-                            remove_migration_entries)
+from catalog_common import (add_reconcile_args, finish_reconciliation,  # noqa: E402
+                            keep_partly_missing_migration,
+                            read_reconciliation_catalogs)
 from vault_common import (default_vault_path, environment_source, match_project,  # noqa: E402
                           vault_projects)
 
@@ -130,7 +130,7 @@ def preferred_project_identity(requested_projects, migration_catalog, deployment
     return sorted(requested_projects & recorded_ids or requested_projects)[0]
 
 def catalog_project_groups(migration_catalog, deployment_catalog):
-    """Group name/ID aliases so one project is not counted twice."""
+    """Group name/ID aliases transitively so one project is not counted twice."""
     groups = []
     for catalog, list_key in ((migration_catalog, "migrations"), (deployment_catalog, "deployments")):
         for entry in catalog[list_key]:
@@ -139,12 +139,15 @@ def catalog_project_groups(migration_catalog, deployment_catalog):
             identities = project_identity(entry)
             if not identities:
                 continue
+            merged = set(identities)
+            remaining = []
             for group in groups:
-                if group & identities:
-                    group.update(identities)
-                    break
-            else:
-                groups.append(set(identities))
+                if group & merged:
+                    merged.update(group)
+                else:
+                    remaining.append(group)
+            remaining.append(merged)
+            groups = remaining
     return groups
 
 def catalog_scope(migration_catalog, deployment_catalog):
@@ -548,47 +551,21 @@ def main():
             f"{entry.get('openstack_server_id', '<unknown>')}"
         )
 
-    stale_total = len(stale_migrations) + len(stale_deployments)
-    total = (
-        stale_total
-        + len(retired_migrations)
-        + len(retired_deployments)
-    )
-    if not total:
-        print("no stale OpenStack catalog entries found")
-        return 0
-    if args.dry_run:
-        print(
-            f"{total} entries would be removed "
-            "(--dry-run, catalogs not written)"
-        )
-        return 0
     scope_total = candidate_count(
         migration_catalog, deployment_catalog, authenticated_identities,
         region_name)
-    if (
-        stale_total
-        and scope_total
-        and stale_total * 2 > scope_total
-        and not args.force
-    ):
-        raise ValueError(
-            f"refusing to remove {stale_total} of {scope_total} "
-            "scoped entries; inspect --dry-run and rerun with --force "
-            "if this is intentional"
-        )
-
-    migration_changed = remove_migration_entries(
-        args.migration_catalog, stale_migrations, retired_migrations, "openstack", "clone_name", region_name, authenticated_identities
+    return finish_reconciliation(
+        args, "openstack", "OpenStack",
+        stale_migrations=stale_migrations,
+        stale_deployments=stale_deployments,
+        retired_migrations=retired_migrations,
+        retired_deployments=retired_deployments,
+        scope_total=scope_total,
+        migration_identity="clone_name",
+        deployment_identity="openstack_server_id",
+        region=region_name,
+        project_id=authenticated_identities,
     )
-    deployment_changed = remove_deployment_entries(
-        args.deployment_catalog, stale_deployments, retired_deployments, "openstack", "openstack_server_id", region_name, authenticated_identities
-    )
-    print(
-        f"removed {migration_changed} migration and "
-        f"{deployment_changed} deployment entries"
-    )
-    return 0
 
 if __name__ == "__main__":
     try:

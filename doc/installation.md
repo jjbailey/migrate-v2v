@@ -79,8 +79,8 @@ section assume the default artifact root, `/work/migrate-v2v`; see
 
 - Network access from the control host to vCenter and the selected cloud APIs.
 
-- Ansible, the `amazon.aws`, `azure.azcollection`, `community.vmware`, and
-  `openstack.cloud` collections; `govc`, `gcloud` (installed on demand by the
+- Ansible, the `amazon.aws`, `azure.azcollection`, `community.vmware`,
+  `vmware.vmware`, and `openstack.cloud` collections; `govc`, `gcloud` (installed on demand by the
   GCP plays if missing), the AWS CLI (`aws`),
   `qemu-img`, and the Python AWS/vSphere libraries. The `gcloud` and `aws`
   CLIs stage the large disk artifacts because both upload in parallel chunks

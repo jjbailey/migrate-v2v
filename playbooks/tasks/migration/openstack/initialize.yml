@@ -46,8 +46,16 @@
 
 - name: Derive OpenStack migration names and paths
   ansible.builtin.set_fact:
-    snapshot_name: "ansible-openstack-snap-{{ migration_run_id }}"
-    clone_name: "{{ vm_name }}-openstack-export-clone-{{ migration_run_id }}"
+    snapshot_name: >-
+      {{ 'ansible-openstack-vddk-snap-' ~ migration_run_id
+         if (export_format | default('ovf')) == 'datastore'
+         else 'ansible-openstack-snap-' ~ migration_run_id }}
+    # No clone VM exists on the datastore-direct path, but the catalog and its
+    # readers still key every migration on clone_name.
+    clone_name: >-
+      {{ vm_name ~ '-openstack-vddk-' ~ migration_run_id
+         if (export_format | default('ovf')) == 'datastore'
+         else vm_name ~ '-openstack-export-clone-' ~ migration_run_id }}
     ovf_local_path: "{{ migration_run_dir }}/export.ovf"
     artifact_manifest_path: "{{ migration_run_dir }}/artifact-manifest.json"
     openstack_staging_dir: "{{ migration_run_dir }}/disks"
@@ -73,4 +81,8 @@
     path: "{{ migration_run_dir }}"
     state: directory
     mode: "0700"
+
+- name: Prepare this attempt's private NBD socket directory
+  ansible.builtin.import_tasks: ../common/socket-dir-vddk.yml
+  when: (export_format | default('ovf')) == 'datastore'
 

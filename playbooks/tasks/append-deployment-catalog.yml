@@ -1,0 +1,81 @@
+---
+# playbooks/tasks/append-deployment-catalog.yml
+# vim: set tabstop=2 shiftwidth=2 expandtab:
+
+# Record one launched cloud instance in deployment-catalog.json.
+# If appending fails after the instance is already running, preserve the JSON
+# entry under artifact_root so the operator can append it once fixed.
+#
+# Required inputs:
+#   deployment_entry (dict), deployment_platform (str),
+#   deployment_record_id (str), deployment_catalog_path (str),
+#   artifact_root (str)
+# Optional input:
+#   deployment_failure_hint (str): extra cleanup/context sentence on failure.
+
+- name: Record the deployment in the deployment catalog
+  block:
+    - name: Create a private temporary file for the catalog entry
+      ansible.builtin.tempfile:
+        state: file
+        prefix: .deployment-entry.
+        suffix: .json
+      register: catalog_entry_file
+
+    - name: Prepare deployment catalog entry
+      ansible.builtin.copy:
+        content: "{{ deployment_entry | to_json }}"
+        dest: "{{ catalog_entry_file.path }}"
+        mode: "0600"
+
+    - name: Append the deployment catalog entry
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ playbook_dir }}/../bin/append-deployment-catalog.py"
+          - --catalog
+          - "{{ deployment_catalog_path }}"
+          - --entry
+          - "{{ catalog_entry_file.path }}"
+      changed_when: true
+
+  rescue:
+    - name: Keep the unrecorded deployment entry for a manual append
+      vars:
+        safe_record_id: "{{ deployment_record_id | string | regex_replace('[^A-Za-z0-9_.-]', '_') }}"
+      ansible.builtin.copy:
+        content: "{{ deployment_entry | to_json }}\n"
+        dest: "{{ artifact_root }}/{{ deployment_platform }}-deployment-entry-{{ safe_record_id }}.json"
+        mode: "0600"
+      register: unrecorded_deployment_entry
+      # ignore_errors, not failed_when: false, so the message below knows
+      # whether the file exists.
+      ignore_errors: true
+
+    - name: Fail with the running instance that has no catalog record
+      vars:
+        safe_record_id: "{{ deployment_record_id | string | regex_replace('[^A-Za-z0-9_.-]', '_') }}"
+        preserved_path: "{{ artifact_root }}/{{ deployment_platform }}-deployment-entry-{{ safe_record_id }}.json"
+      ansible.builtin.fail:
+        msg: >-
+          Instance '{{ deployment_record_id }}' is running on {{ deployment_platform }},
+          but it could not be recorded in {{ deployment_catalog_path }}:
+          {{ ((ansible_failed_result.stderr | default('', true))
+              or (ansible_failed_result.msg | default('')))
+             | trim | truncate(500) }}.
+          Fix the cause, then record it with:
+          python3 {{ (playbook_dir ~ '/../bin/append-deployment-catalog.py') | realpath }} --catalog
+          '{{ deployment_catalog_path }}' --entry
+          {{ ("'" ~ preserved_path ~ "'")
+             if (unrecorded_deployment_entry is succeeded)
+             else ('<file holding this entry: ' ~ (deployment_entry | to_json) ~ '>') }}.
+          {{ deployment_failure_hint | default('') }}
+
+  always:
+    - name: Remove temporary catalog entry file
+      ansible.builtin.file:
+        path: "{{ catalog_entry_file.path }}"
+        state: absent
+      when: catalog_entry_file is defined and catalog_entry_file.path is defined
+      failed_when: false
+

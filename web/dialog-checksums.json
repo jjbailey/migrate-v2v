@@ -1,10 +1,10 @@
 {
-  "launch-dialog-common.sh": "50e93ac4fbdd75d65fc6f1cd60873f13a04c7d9fead9950abe3f761f9efd04b0",
+  "launch-dialog-common.sh": "b105f6b998640801a01246c1a0168e06bcecc0e30736024a4c221093a2d6fefc",
   "migrate-dialog-common.sh": "9f26528584c0bcbe22be3bc7565f161d299be4746d8658e84437b95b404d7b5e",
   "launch-aws-dialog.sh": "716a480cbf1376362b7fd7572dd13758124e2118851e5e9142c3178c5d5ffe22",
   "launch-azure-dialog.sh": "4c782fac9d6c36bb8db5f09e92947dc89c593738f2cf6b1e8817db024a344c73",
   "launch-gcp-dialog.sh": "4dd40efcf30423ffbbc3c7ddeafac5537a054eaeb436a38080e83e85ec504b6c",
-  "launch-openstack-dialog.sh": "0f140dc8c4079714e56b7256b1887b18cfcda54d68f2c904dc782e928dc3d39d",
+  "launch-openstack-dialog.sh": "4777bbed48f2b2ba6689183b3efc822bb76687232be3ba7e9c064c00ea893583",
   "migrate-aws-dialog.sh": "6b5f4a13a1ea1ff05f55b7e6e835d18210e1cf0971ae59e18f99f65afc881bd9",
   "migrate-azure-dialog.sh": "846ae75cce781752fe7b3451577b6a7335f5e81d1392ca6bb0f29e9815e4fe7d",
   "migrate-azure-vddk-dialog.sh": "4c0bee3a401068882115f29ad0da3d11897b2b9160d93f4c8136567038906d93",

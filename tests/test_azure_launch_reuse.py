@@ -20,21 +20,10 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from playbook_support import needs_ansible_playbook  # noqa: E402
+from playbook_support import needs_ansible_playbook, task_named  # noqa: E402
 
 LAUNCH_TASKS = yaml.safe_load(
     (ROOT / "playbooks/launch-azure-instance.yml").read_text())[0]["tasks"]
-
-def task_named(tasks, name):
-    for task in tasks:
-        if task.get("name") == name:
-            return task
-        if "block" in task:
-            try:
-                return task_named(task["block"], name)
-            except LookupError:
-                pass
-    raise LookupError(name)
 
 # Only these parameters are accepted: any other could change a reused VM.
 VM_MODULE = """#!/usr/bin/python

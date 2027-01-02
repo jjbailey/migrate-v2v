@@ -17,21 +17,10 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from playbook_support import needs_ansible_playbook  # noqa: E402
+from playbook_support import needs_ansible_playbook, task_named  # noqa: E402
 DISK_TASKS = yaml.safe_load((ROOT / "playbooks/tasks/launch-gcp-data-disk-create.yml").read_text())
 ATTACH_TASKS = yaml.safe_load((ROOT / "playbooks/tasks/launch-gcp-data-disk-attach.yml").read_text())
 LAUNCH_TASKS = yaml.safe_load((ROOT / "playbooks/launch-gcp-instance.yml").read_text())[0]["tasks"]
-
-def task_named(tasks, name):
-    for task in tasks:
-        if task.get("name") == name:
-            return task
-        if "block" in task:
-            try:
-                return task_named(task["block"], name)
-            except LookupError:
-                pass
-    raise LookupError(name)
 
 @needs_ansible_playbook()
 class GcpLaunchGuardTests(unittest.TestCase):
@@ -158,7 +147,7 @@ esac
 
     def test_reuse_check_reads_the_instance_status(self):
         check = task_named(LAUNCH_TASKS, "Check whether the GCP instance already exists")
-        self.assertIn("--format=json(name,status,metadata.items)",
+        self.assertIn("--format=json(name,status,metadata.items,disks)",
                       check["ansible.builtin.command"]["argv"])
 
     def test_static_address_must_already_be_on_a_reused_instance(self):

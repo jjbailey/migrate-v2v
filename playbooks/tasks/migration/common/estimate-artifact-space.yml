@@ -3,41 +3,7 @@
 # vim: set tabstop=2 shiftwidth=2 expandtab:
 
 - name: Resolve the source VM for the capacity estimate
-  environment:
-    GOVC_URL: "{{ govc_url }}"
-    GOVC_USERNAME: "{{ govc_username }}"
-    GOVC_INSECURE: "{{ govc_insecure }}"
-  ansible.builtin.command:
-    stdin: "{{ govc_password }}"
-    argv:
-      - "{{ stdin_env_bin }}"
-      - GOVC_PASSWORD
-      - "--"
-      - "{{ govc_bin }}"
-      - find
-      - "/{{ datacenter }}/vm"
-      - -type
-      - m
-  register: preflight_vm_find
-  changed_when: false
-  failed_when: false
-  no_log: true
-
-- name: Select exact source VM matches for the capacity estimate
-  ansible.builtin.set_fact:
-    preflight_vm_matches: >-
-      {{ (preflight_vm_find.stdout_lines | default([]))
-         | select('match', '.*/' ~ (vm_name | regex_escape) ~ '$') | list }}
-
-- name: Require one source VM for the capacity estimate
-  ansible.builtin.assert:
-    that:
-      - preflight_vm_find.rc == 0
-      - preflight_vm_matches | length == 1
-    fail_msg: >-
-      Could not resolve '{{ vm_name }}' in datacenter '{{ datacenter }}' for
-      the artifact space estimate (govc exit {{ preflight_vm_find.rc }},
-      {{ preflight_vm_matches | length }} match(es)).
+  ansible.builtin.import_tasks: resolve-source-vm.yml
 
 - name: Read source disk capacities for the capacity estimate
   environment:
@@ -53,7 +19,7 @@
       - "{{ govc_bin }}"
       - vm.info
       - -json
-      - "{{ preflight_vm_matches | first }}"
+      - "{{ source_vm_path }}"
   register: preflight_vm_info
   changed_when: false
   no_log: true

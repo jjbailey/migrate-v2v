@@ -10,26 +10,8 @@
 # during later uploads. Staging uploads share one network link and gcloud
 # already parallelizes each upload, so keep them sequential.
 
-- name: Create a temporary file for the service account key
-  ansible.builtin.tempfile:
-    state: file
-    suffix: .json
-  register: gcp_sa_key_file
-
-- name: Write the service account key to the temporary file
-  ansible.builtin.copy:
-    content: "{{ service_account_key }}"
-    dest: "{{ gcp_sa_key_file.path }}"
-    mode: "0600"
-  no_log: true
-
-- name: Configure gcloud to use only the temporary service-account key
-  ansible.builtin.set_fact:
-    gcp_gcloud_env: >-
-      {{ (gcp_gcloud_env | default({})) | combine({
-        'CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE': gcp_sa_key_file.path
-      }) }}
-  no_log: true
+- name: Prepare temporary service-account key for gcloud
+  ansible.builtin.import_tasks: ../../gcp-setup-key.yml
 
 - name: Plan the staging object and image name for every disk
   # Deriving both names once removes the need for each phase to recompute them

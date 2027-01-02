@@ -12,8 +12,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from catalog_common import (add_reconcile_args, read_reconciliation_catalogs,
-                            remove_deployment_entries, remove_migration_entries)
+from catalog_common import (add_reconcile_args, finish_reconciliation,
+                            read_reconciliation_catalogs)
 from vault_common import (default_vault_path, environment_source, match_project,
                           vault_projects)
 
@@ -264,28 +264,20 @@ def main():
         print(
             f"removing previously retired deployment {entry.get('vm_name', '<unknown>')} {entry.get('instance_id', '<unknown>')}")
 
-    stale_total = len(stale_migrations) + len(stale_deployments)
-    total = stale_total + len(retired_migrations) + len(retired_deployments)
-    if not total:
-        print("no stale AWS catalog entries found")
-        return 0
-    if args.dry_run:
-        print(f"{total} entries would be removed (--dry-run, catalogs not written)")
-        return 0
     scope_total = candidate_count(
         migration_catalog, deployment_catalog, account_id, args.region)
-    # Deliberate: a lone stale row always trips this guard and needs --force.
-    if stale_total and scope_total and stale_total * 2 > scope_total and not args.force:
-        raise ValueError(
-            f"refusing to remove {stale_total} of {scope_total} scoped entries; inspect --dry-run and rerun with --force if this is intentional")
-
-    migration_changed = remove_migration_entries(
-        args.migration_catalog, stale_migrations, retired_migrations, "aws", "import_task_id", args.region, account_id)
-    deployment_changed = remove_deployment_entries(
-        args.deployment_catalog, stale_deployments, retired_deployments, "aws", "instance_id", args.region, account_id)
-    print(
-        f"removed {migration_changed} migration and {deployment_changed} deployment entries")
-    return 0
+    return finish_reconciliation(
+        args, "aws", "AWS",
+        stale_migrations=stale_migrations,
+        stale_deployments=stale_deployments,
+        retired_migrations=retired_migrations,
+        retired_deployments=retired_deployments,
+        scope_total=scope_total,
+        migration_identity="import_task_id",
+        deployment_identity="instance_id",
+        region=args.region,
+        project_id=account_id,
+    )
 
 if __name__ == "__main__":
     try:

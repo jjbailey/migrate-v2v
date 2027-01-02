@@ -113,6 +113,12 @@ class VaultCommonTests(unittest.TestCase):
             default = Path(home, ".dib-vault-pass")
             default.write_text("x")
             self.assertEqual(self.password_file_used(home), str(default))
+            # ANSIBLE_VAULT_* lets ansible-vault handle the password itself,
+            # taking precedence over ~/.dib-vault-pass (matching the shell wrappers).
+            self.assertIsNone(
+                self.password_file_used(home, {"ANSIBLE_VAULT_PASSWORD_FILE": "/tmp/ans-pass"}))
+            self.assertIsNone(
+                self.password_file_used(home, {"ANSIBLE_VAULT_IDENTITY_LIST": "prod@/tmp/id"}))
             explicit = Path(home, "explicit")
             explicit.write_text("x")
             self.assertEqual(
@@ -287,6 +293,57 @@ class EnableCbtCredentialTests(unittest.TestCase):
         self.assertIsNone(self.select(self.DATA, "elsewhere"))
         self.assertIsNone(self.select({}, None))
         self.assertIsNone(self.select(self.DATA, None, vault="/nonexistent/v.yml"))
+
+    def test_find_vm_uses_property_collector_and_pagination(self):
+        target_dc = SimpleNamespace(vmFolder="vm-folder-1")
+        target_vm = SimpleNamespace(id="vm-target")
+        other_vm = SimpleNamespace(id="vm-other")
+
+        class FakeView(enable_cbt.vim.view.ContainerView):
+            def __init__(self, mo_id, container):
+                super().__init__(mo_id)
+                self._container = container
+                self.destroyed = False
+
+            def Destroy(self):
+                self.destroyed = True
+
+        views = []
+
+        class FakeViewManager:
+            def CreateContainerView(self, container, obj_types, recursive):
+                view = FakeView(f"session-view-{len(views)}", container)
+                views.append(view)
+                return view
+
+        def obj_content(obj, name):
+            return SimpleNamespace(
+                obj=obj, propSet=[SimpleNamespace(name="name", val=name)])
+
+        class FakeCollector:
+            def RetrievePropertiesEx(self, specs, opts):
+                view = specs[0].objectSet[0].obj
+                if view._container == "root":
+                    return SimpleNamespace(
+                        objects=[obj_content(target_dc, "DC1")], token=None)
+                return SimpleNamespace(
+                    objects=[obj_content(other_vm, "other")], token="page-2")
+
+            def ContinueRetrievePropertiesEx(self, token):
+                if token != "page-2":
+                    raise AssertionError(f"unexpected token {token}")
+                return SimpleNamespace(
+                    objects=[obj_content(target_vm, "web")], token=None)
+
+        content = SimpleNamespace(
+            rootFolder="root",
+            viewManager=FakeViewManager(),
+            propertyCollector=FakeCollector(),
+        )
+        self.assertIs(enable_cbt.find_vm(content, "DC1", "web"), target_vm)
+        self.assertTrue(all(view.destroyed for view in views))
+        with self.assertRaisesRegex(ValueError, "expected exactly one VM"):
+            enable_cbt.find_vm(content, "DC1", "missing")
 
 if __name__ == "__main__":
     unittest.main()

@@ -168,26 +168,8 @@
               - gcp_project | length > 0
             fail_msg: "Provide gcp_boot_image_name or run migrate-gcp-vm.yml first."
 
-        - name: Create a temporary file for the service account key
-          ansible.builtin.tempfile:
-            state: file
-            suffix: .json
-          register: gcp_sa_key_file
-
-        - name: Write the service account key to the temporary file
-          ansible.builtin.copy:
-            content: "{{ service_account_key }}"
-            dest: "{{ gcp_sa_key_file.path }}"
-            mode: "0600"
-          no_log: true
-
-        - name: Configure gcloud to use only the temporary service-account key
-          ansible.builtin.set_fact:
-            gcp_gcloud_env: >-
-              {{ (gcp_gcloud_env | default({})) | combine({
-                'CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE': gcp_sa_key_file.path
-              }) }}
-          no_log: true
+        - name: Prepare temporary service-account key for gcloud
+          ansible.builtin.include_tasks: tasks/gcp-setup-key.yml
 
         # Fail before anything is created if a pruned or mistyped image would
         # otherwise surface after the instance already exists.
@@ -240,7 +222,7 @@
               - "{{ gcp_instance_name }}"
               - "--zone={{ gcp_zone }}"
               - "--project={{ gcp_project }}"
-              - "--format=json(name,status,metadata.items)"
+              - "--format=json(name,status,metadata.items,disks)"
           environment: "{{ gcp_gcloud_env }}"
           register: gcp_instance_check
           changed_when: false
@@ -492,14 +474,25 @@
                 msg: "Reusing existing GCP instance {{ gcp_instance_name }}."
               when: gcp_instance_check.rc == 0
 
-            # A new instance already has its disks (--disk above). A reused one, left
-            # by an earlier failed run, may lack some; attach only what is missing.
-            - name: Attach any migrated GCP data disk the instance lacks
+            # A new instance already received every data disk via --disk above,
+            # so record them directly without re-describing the instance.
+            - name: Record data disks attached during instance creation
+              ansible.builtin.set_fact:
+                gcp_data_disk_names: "{{ gcp_data_disk_specs | map(attribute='name') | list }}"
+              when: gcp_instance_check.rc != 0
+
+            # A reused instance, left by an earlier failed run, may lack some
+            # data disks; reuse gcp_instance_check's disk list and attach only
+            # what is missing.
+            - name: Attach any migrated GCP data disk the reused instance lacks
               ansible.builtin.include_tasks: tasks/launch-gcp-data-disk-attach.yml
+              vars:
+                gcp_attached_disks: "{{ gcp_instance_check }}"
               loop: "{{ gcp_data_disk_specs }}"
               loop_control:
                 loop_var: gcp_data_disk_spec
                 label: "{{ gcp_data_disk_spec.name }}"
+              when: gcp_instance_check.rc == 0
 
           rescue:
             # Once this run's instance exists the disks are attached to it
@@ -621,29 +614,12 @@
               guest_probe_port: "{{ guest_probe_port }}"
               guest_probe_checked_at: "{{ guest_probe_checked_at }}"
 
-        - name: Create a private temporary file for the catalog entry
-          ansible.builtin.tempfile:
-            state: file
-            prefix: .deployment-entry.
-            suffix: .json
-          register: catalog_entry_file
-
-        - name: Prepare the GCP deployment catalog entry
-          ansible.builtin.copy:
-            content: "{{ gcp_deployment_entry | to_json }}"
-            dest: "{{ catalog_entry_file.path }}"
-            mode: "0600"
-
-        - name: Record the GCP deployment
-          ansible.builtin.command:
-            argv:
-              - python3
-              - "{{ playbook_dir }}/../bin/append-deployment-catalog.py"
-              - --catalog
-              - "{{ deployment_catalog_path }}"
-              - --entry
-              - "{{ catalog_entry_file.path }}"
-          changed_when: true
+        - name: Record the GCP deployment in the catalog
+          ansible.builtin.include_tasks: tasks/append-deployment-catalog.yml
+          vars:
+            deployment_entry: "{{ gcp_deployment_entry }}"
+            deployment_platform: gcp
+            deployment_record_id: "{{ gcp_instance_name }}"
 
         - name: Show how to log in
           ansible.builtin.include_tasks: tasks/show-access-command.yml
@@ -657,13 +633,6 @@
             ssh_public_key_file: "{{ gcp_ssh_public_key_file }}"
 
       always:
-        - name: Remove the temporary GCP deployment entry
-          ansible.builtin.file:
-            path: "{{ catalog_entry_file.path }}"
-            state: absent
-          when: catalog_entry_file.path is defined
-          failed_when: false
-
         - name: Remove the temporary service account key file
           ansible.builtin.file:
             path: "{{ gcp_sa_key_file.path }}"

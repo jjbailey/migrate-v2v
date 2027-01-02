@@ -50,7 +50,7 @@
     - migration_resume_mode | bool
     - source_vm_unresolved | bool
 
-- name: List the source VM snapshots
+- name: List the source VM snapshots with their references
   environment:
     GOVC_URL: "{{ govc_url }}"
     GOVC_USERNAME: "{{ govc_username }}"
@@ -64,6 +64,7 @@
       - "{{ govc_bin }}"
       - snapshot.tree
       - "-vm={{ source_vm_path }}"
+      - -i
   no_log: true
   register: resume_snapshot_tree
   changed_when: false
@@ -71,14 +72,20 @@
     - migration_resume_mode | bool
     - not (source_vm_unresolved | bool)
 
-# snapshot.tree prints one snapshot name per line, indented for children; a
-# whole-line match keeps a longer name holding this one from passing for it.
-- name: Find the migration snapshot in the tree
-  ansible.builtin.set_fact:
-    resume_snapshot_present: >-
+# snapshot.tree -i prints lines like "[snapshot-88802]  <name>", indented for
+# children; matching both presence and reference here avoids a second
+# snapshot.tree call for the vddk backend.
+- name: Find the migration snapshot and its reference in the tree
+  vars:
+    resume_snapshot_lines: >-
       {{ (resume_snapshot_tree.stdout_lines | default([]))
-         | map('trim') | select('equalto', snapshot_name)
-         | list | length > 0 }}
+         | select('search', '[]] +' ~ (snapshot_name | regex_escape) ~ '$')
+         | list }}
+  ansible.builtin.set_fact:
+    resume_snapshot_present: "{{ resume_snapshot_lines | length > 0 }}"
+    source_snapshot_moref: >-
+      {{ (resume_snapshot_lines | map('regex_search', 'snapshot-[0-9]+')
+          | select | list | first) | default('') }}
   when: migration_resume_mode | bool
 
 - name: Fail if the migration snapshot is gone
@@ -148,7 +155,7 @@
       - vm.info
       - -json
       - "{{ source_vm_path }}"
-  register: source_vm_info
+  register: resume_source_vm_info
   changed_when: false
   no_log: true
   when:
@@ -158,15 +165,18 @@
 
 - name: Record the source VM reference for the resume
   ansible.builtin.set_fact:
-    source_vm_moref: "{{ (source_vm_info.stdout | from_json).virtualMachines[0].Self.value }}"
+    source_vm_moref: "{{ (resume_source_vm_info.stdout | from_json).virtualMachines[0].Self.value }}"
   no_log: true
   when:
     - migration_resume_mode | bool
     - not (migration_discard_only | bool)
     - vddk_backend_effective == 'vddk'
 
-- name: Resolve the migration snapshot reference for the resume
-  ansible.builtin.include_tasks: snapshot-ref-vddk.yml
+- name: Fail if the migration snapshot reference is unknown
+  ansible.builtin.assert:
+    that: source_snapshot_moref | default('') | length > 0
+    fail_msg: >-
+      Snapshot '{{ snapshot_name }}' was not found on '{{ vm_name }}'.
   when:
     - migration_resume_mode | bool
     - not (migration_discard_only | bool)

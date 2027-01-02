@@ -38,32 +38,19 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from catalog_common import normalize_azure_location  # noqa: E402
 from table_common import format_table  # noqa: E402
-from vault_common import default_vault_path, read_vault  # noqa: E402
+from vault_common import default_vault_path, read_vault, select_vault_project  # noqa: E402
 
 REQUIRED_KEYS = ("tenant_id", "subscription_id", "client_id",
                  "client_secret", "resource_group")
 
 def select_vault_entry(vault, requested):
-    if not Path(vault).exists():
-        raise SystemExit(f"no vault at {vault}; use --vault or export credentials")
-    data = read_vault(vault)
-    projects = {str(key): value or {} for key, value in (
-        data.get("azure_projects") or {}).items()}
-    if requested:
-        for key, entry in projects.items():
-            if requested in {key, str(entry.get("subscription_id", ""))}:
-                return key, entry
-        raise SystemExit(
-            f"Azure project '{requested}' matches no vault key or "
-            f"subscription ID in {vault}. "
-            f"Available: {', '.join(projects) or '<none>'}"
-        )
-    if len(projects) == 1:
-        return next(iter(projects.items()))
-    raise SystemExit(
-        f"{vault} holds {'no' if not projects else 'several'} projects; "
-        f"name one as the PROJECT argument ({', '.join(projects) or '<none>'})"
+    return select_vault_project(
+        vault, requested, "azure_projects", "Azure project",
+        ("subscription_id",),
+        reader=read_vault,
+        exists=lambda path: Path(path).exists(),
     )
 
 def require_entry(key, entry):
@@ -186,7 +173,7 @@ def enum_value(value):
 def gather_public_ips(client, resource_group, location):
     addresses = []
     for address in client.public_ip_addresses.list(resource_group):
-        if "".join(str(address.location or "").casefold().split()) != location:
+        if normalize_azure_location(address.location) != location:
             continue
         if enum_value(address.public_ip_allocation_method).casefold() != "static":
             continue
@@ -262,32 +249,35 @@ def main(argv=None):
     require_entry(key, entry)
     resource_group = (args.resource_group
                       or str(entry["resource_group"]).strip())
-    location = "".join(str(entry.get("location") or "").casefold().split())
-    if sum(bool(value) for value in (
-            args.keypairs, args.vm_sizes, args.public_ips)) > 1:
-        raise SystemExit("pick one of --keypairs/--vm-sizes/--public-ips")
+    location = normalize_azure_location(entry.get("location"))
+    want_keypairs = args.keypairs or not (args.vm_sizes or args.public_ips)
     if (args.vm_sizes or args.public_ips) and not re.fullmatch(r"[a-z0-9]+", location):
         raise SystemExit(f"vault entry '{key}' needs a valid Azure location")
 
     from azure.core.exceptions import AzureError
     data = {"project": key, "subscription_id": str(entry["subscription_id"]),
             "resource_group": resource_group}
+    compute_client = None
+    if want_keypairs:
+        try:
+            compute_client = make_client(entry)
+            data["keypairs"] = gather_keypairs(compute_client, resource_group)
+        except AzureError as error:
+            raise SystemExit(f"could not list SSH public keys: {error}")
+    if args.vm_sizes:
+        try:
+            if compute_client is None:
+                compute_client = make_client(entry)
+            data.update(location=location,
+                        vm_sizes=gather_vm_sizes(compute_client, location))
+        except AzureError as error:
+            raise SystemExit(f"could not list VM sizes for {location}: {error}")
     if args.public_ips:
         try:
             data.update(location=location, public_ips=gather_public_ips(
                 make_network_client(entry), resource_group, location))
         except AzureError as error:
             raise SystemExit(f"could not list Public IP resources: {error}")
-    elif args.keypairs or not args.vm_sizes:
-        try:
-            data["keypairs"] = gather_keypairs(make_client(entry), resource_group)
-        except AzureError as error:
-            raise SystemExit(f"could not list SSH public keys: {error}")
-    if args.vm_sizes:
-        try:
-            data.update(location=location, vm_sizes=gather_vm_sizes(make_client(entry), location))
-        except AzureError as error:
-            raise SystemExit(f"could not list VM sizes for {location}: {error}")
 
     if args.as_json:
         json.dump(data, sys.stdout, indent=2, default=str)

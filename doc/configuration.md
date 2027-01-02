@@ -20,14 +20,14 @@ account for wrappers, dialogs, and playbooks so each entry point can read and
 resume the others' runs. `examples/controller-v2v.sh` creates the root with
 mode `0750` and configures the service to use that account.
 
-| Path under the artifact root   | Contents                                                     | Override                                      |
-| ------------------------------ | ------------------------------------------------------------ | --------------------------------------------- |
-| `<target>/<vm-name>/<run-id>/` | migration run directories and exported disks                 | `-e migration_run_dir=`                       |
-| `vaults/`                      | encrypted vaults                                             | `MIGRATE_V2V_VAULT_DIR`                       |
-| `catalogs/`                    | migration and deployment catalogs                            | `MIGRATE_V2V_CATALOG_DIR`                     |
-| `tools/`                       | OVF Tool, nbdkit VDDK plugin, OpenVDDK, and Google Cloud CLI | `OVFTOOL_INSTALL_DIR`, `OPENVDDK_INSTALL_DIR` |
-| `libguestfs-appliance/`        | fixed appliance for datastore-direct OpenStack conversions   | `LIBGUESTFS_PATH`                             |
-| `web-state/`, `web-inputs/`    | web controller accounts, jobs, and inputs                    | `WEB_STATE_DIR`, `WEB_INPUT_DIR`              |
+| Path under the artifact root   | Contents                                                                      | Override                                      |
+| ------------------------------ | ----------------------------------------------------------------------------- | --------------------------------------------- |
+| `<target>/<vm-name>/<run-id>/` | migration run directories and exported disks                                  | `-e migration_run_dir=`                       |
+| `vaults/`                      | encrypted vaults                                                              | `MIGRATE_V2V_VAULT_DIR`                       |
+| `catalogs/`                    | migration and deployment catalogs                                             | `MIGRATE_V2V_CATALOG_DIR`                     |
+| `tools/`                       | OVF Tool, nbdkit VDDK plugin, OpenVDDK, and Google Cloud CLI                  | `OVFTOOL_INSTALL_DIR`, `OPENVDDK_INSTALL_DIR` |
+| `libguestfs-appliance/`        | fixed appliance for OpenStack guest-convert and Azure/GCP Windows preparation | `LIBGUESTFS_PATH`                             |
+| `web-state/`, `web-inputs/`    | web controller accounts, jobs, and inputs                                     | `WEB_STATE_DIR`, `WEB_INPUT_DIR`              |
 
 A run directory looks like `/work/migrate-v2v/openstack/my-vm/<run-id>/`.
 Override variables are only for keeping one directory outside the root;

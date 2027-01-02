@@ -264,7 +264,8 @@ Environment="OVFTOOL_ACCEPT_LICENSE=1"
 Environment="PYTHONUNBUFFERED=1"
 ExecStart=/usr/bin/env python3 web/app.py serve --host 127.0.0.1 --port 8080
 KillMode=mixed
-TimeoutStopSec=30s
+# Above WEB_STOP_TIMEOUT (default 90s) so a running job can clean up before stop.
+TimeoutStopSec=120s
 Restart=on-failure
 RestartSec=5s
 NoNewPrivileges=true

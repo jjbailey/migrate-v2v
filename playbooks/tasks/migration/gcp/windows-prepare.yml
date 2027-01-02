@@ -49,6 +49,9 @@
         argv:
           - qemu-img
           - convert
+          - -m
+          - "16"
+          - -W
           - -f
           - vmdk
           - -O

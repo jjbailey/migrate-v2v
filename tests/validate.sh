@@ -45,7 +45,10 @@ for playbook in playbooks/*.yml ; do
 done
 
 echo "== shell syntax =="
-mapfile -t shell_scripts < <(find -L bin local playbooks/templates -type f \( -name '*.sh' -o -name '*.sh.j2' \) 2> /dev/null)
+mapfile -t shell_scripts < <(find -L bin examples local playbooks/templates tests -maxdepth 2 -type f \( -name '*.sh' -o -name '*.sh.j2' \) 2> /dev/null)
+if [ -f container-entrypoint.sh ] ; then
+    shell_scripts+=(container-entrypoint.sh)
+fi
 if [ "${#shell_scripts[@]}" -eq 0 ] ; then
     fail "no shell scripts found to check"
 else
@@ -62,10 +65,10 @@ echo "== shellcheck =="
 # SC1007 is the intentional `CDPATH= builtin cd` idiom. local/ holds the
 # maintainer's lab test wrappers and is not held to this gate.
 if command -v shellcheck > /dev/null 2>&1 ; then
-    if shellcheck -S warning --exclude=SC1007 bin/*.sh ; then
-        echo "  ok   bin/*.sh"
+    if shellcheck -S warning --exclude=SC1007 bin/*.sh examples/*.sh tests/validate.sh container-entrypoint.sh ; then
+        echo "  ok   bin/*.sh examples/*.sh tests/validate.sh container-entrypoint.sh"
     else
-        fail "shellcheck reported warnings in bin/"
+        fail "shellcheck reported warnings in shell scripts"
     fi
     if shellcheck -S warning playbooks/templates/*.sh.j2 ; then
         echo "  ok   playbooks/templates/*.sh.j2"
@@ -192,7 +195,7 @@ while IFS= read -r script ; do
     else
         fail "$script failed py_compile"
     fi
-done < <(find bin local tests web playbooks/action_plugins -type f -name '*.py' -not -path '*/__pycache__/*' 2> /dev/null)
+done < <(find bin examples local tests web playbooks/action_plugins -type f -name '*.py' -not -path '*/__pycache__/*' 2> /dev/null)
 if [ "$python_checked" -eq 0 ] ; then
     fail "no Python files found to check"
 fi
@@ -201,7 +204,7 @@ echo "== pyflakes =="
 # Unused imports and variables, undefined names. CI installs pyflakes; a
 # local run without it skips the check, as with shellcheck.
 if command -v pyflakes > /dev/null 2>&1 ; then
-    if pyflakes bin local tests web playbooks/action_plugins ; then
+    if pyflakes bin examples local tests web playbooks/action_plugins ; then
         echo "  ok   no pyflakes warnings"
     else
         fail "pyflakes reported warnings"

@@ -75,8 +75,8 @@ static external IPv4 addresses for the selected zone. They display the IP
 address but pass the address resource name to GCP. Leave `GCP_STATIC_ADDRESS`
 blank to receive an ephemeral external address. Set `GCP_NO_ADDRESS=true`
 to create an instance without an external IP. With an external IP, the launch
-warns when a firewall rule on the network admits SSH from `0.0.0.0/0` to the
-instance (the `default` network's `default-allow-ssh` does): the migrated
+warns when a firewall rule on the network admits SSH (or RDP for a Windows
+guest) from `0.0.0.0/0` to the instance (the `default` network's `default-allow-ssh` does): the migrated
 guest keeps its source credentials. The clean-controller test launched
 `gcp-controller-test-ubuntu26041` as an `e2-standard-2` in `us-central1-a`
 this way; its private IP was `10.128.0.17`, and the serial console reached

@@ -26,6 +26,7 @@ def expected_errors():
                          ("azure.core.exceptions", "AzureError"),
                          ("google.auth.exceptions", "GoogleAuthError"),
                          ("requests", "RequestException"),
+                         ("keystoneauth1.exceptions", "ClientException"),
                          ("openstack.exceptions", "SDKException")):
         try:
             errors.append(getattr(importlib.import_module(module), name))
@@ -50,9 +51,11 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except expected_errors() as error:
+    except (OSError, ValueError) as error:
         raise SystemExit(f"Image deletion failed: {error}")
     except Exception as error:
+        if isinstance(error, expected_errors()):
+            raise SystemExit(f"Image deletion failed: {error}")
         # A programming error: keep the traceback so it can be fixed.
         traceback.print_exc()
         raise SystemExit(f"Image deletion failed unexpectedly: {error}")

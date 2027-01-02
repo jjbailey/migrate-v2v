@@ -121,7 +121,7 @@ generalized managed image that Azure provisions with cloud-init. A Windows
 disk has not been through sysprep, so it is a _specialized_ disk that Azure
 must not provision. Instead:
 
-- **Migration** records the boot disk as a managed snapshot tagged
+- **Migration** records the boot disk as a managed snapshot with
   `os_type=Windows` (data disks are snapshots as before). The catalog row
   carries `azure_os_type: Windows`, and its `azure_boot_image_id` names that
   snapshot. The Hyper-V generation follows the source firmware, as for Linux:
